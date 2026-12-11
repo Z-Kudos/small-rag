@@ -21,7 +21,7 @@ public final class RecursiveTextChunker {
     /**
      * @param text       原文
      * @param size       目标分块大小（全宽字符当量）
-     * @param overlap    相邻分块重叠（字符）
+     * @param overlap    相邻分块重叠（全宽字符当量）
      * @param separators 分隔符优先级列表，从粗到细
      * @return 按原文顺序排列的分块；空文本返回空列表
      */
@@ -100,7 +100,7 @@ public final class RecursiveTextChunker {
     }
 
     /**
-     * 把细碎片段合并到目标大小以内，并给相邻块保留 overlap 字符的重叠。
+     * 把细碎片段合并到目标大小以内，并给相邻块保留 overlap（全宽当量）的重叠。
      */
     private static List<String> merge(List<String> pieces, int size, int overlap) {
         List<String> merged = new ArrayList<>();

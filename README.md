@@ -6,7 +6,7 @@
 
 **v0.0.6 是单机轻量 + 可编辑知识库 + 分类标签/有效期版**：在 v0.0.5（AGENT 可浏览、编辑、删除 chunk）基础上，补齐双平台 CI/CD、文档分类标签与过滤检索、向量数据有效期（TTL）与内存优化。
 
-> **从 v0.0.5 升级**：`ChunkingSignature` 升 `v0.0.6`，升级后归档按当前签名触发一次全量重切（归档原文兜底，语料量越大重切越久）。
+> **从 v0.0.5 升级**：`ChunkingSignature` 升 `v0.0.6-r2`（overlap 统一为全宽当量、语义切分签名纳入 Embedding 模型名），升级后归档按当前签名触发一次全量重切（归档原文兜底，语料量越大重切越久）。切 Embedding 模型请走 `EMBEDDING_MODEL` 单一来源。
 
 
 ![Java](https://img.shields.io/badge/Java-25-orange)

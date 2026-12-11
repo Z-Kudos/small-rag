@@ -14,11 +14,11 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 
 ## 1. 当前阶段
 
-- 版本：`0.0.6`（**开发中**，2026-11-17 从 v0.0.5 切换；`ChunkingSignature = v0.0.6`，版本同步触发一次全量重切，切分口径不变）。
+- 版本：`0.0.6`（**开发中**；`ChunkingSignature = v0.0.6-r2`：overlap 统一全宽当量与 SEMANTIC 模型身份入签名，切分口径有变，升级触发一次全量重切）。
 - 上一版：`v0.0.5`（已发布 2026-11-12，`main` tag `v0.0.5`，切片图谱与编辑管理，MCP 19 工具）；`v0.0.4`（多形态部署）；`v0.0.3`（已封存，`cloud-rag`）。
 - 主题：**CI/CD 与分类打标签、向量数据有效期、内存优化**——补齐双平台流水线与镜像分类标签、文档标签过滤检索、TTL 定时/手动清理、容器与运行时内存治理；MCP 19 → 23。
 - 规划：[`docs/v0.0.6/plan.md`](docs/v0.0.6/plan.md)；ADR：[`docs/v0.0.6/adr/0001-ci-tagging-and-retention.md`](docs/v0.0.6/adr/0001-ci-tagging-and-retention.md)。
-- 状态：**v0.0.6 开发中**；2026-12-11 完成全量审计（分支 `feature/v0.0.6-audit-verification`）：`mvn clean package` 通过、**268** 单测全绿（较审计前 206 新增净 62 用例）、真实环境验证通过（container-it 3/3、JVM 双形态冒烟 16 项断言、tools/list 实测 23、语义校准实测）；v0.0.5 已发布并冻结（`main` + tag `v0.0.5`）。
+- 状态：**v0.0.6 开发中**；2026-12-11 完成全量审计与设计优化（`develop`）：`mvn clean package` 通过、**282** 单测全绿、真实环境验证通过（container-it 3/3、JVM SQLite+Ollama 冒烟 16 项断言、tools/list 实测 23）；v0.0.5 已发布并冻结（`main` + tag `v0.0.5`）。
 - 提交与推送：代码与版本切换提交 `c012524`（Conventional Commits）已推送 Gitee `origin/develop` 与 GitHub `github/develop`，两端 `refs/heads/develop` 一致；**未打 tag / Release**（本次是开始 0.0.6 开发，不是发布）。
 - 会话归档：本次开发会话在文档收尾后归档；后续接续从本文件、`docs/v0.0.6/plan.md` 与 ADR-0001 入手。
 - 文档：`README.md`（简体中文）/ `README.en.md`（English）；设计/ADR 在 `docs/v0.0.6/`（当前开发）；`docs/v0.0.5/`、`docs/v0.0.4/`、`docs/v0.0.3/` 冻结。
@@ -27,7 +27,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 ## 2. 构建与验证
 
 - JDK 25；`mvn clean package` 单模块产出 `target/small-rag-0.0.6.jar`。
-- 单测：`mvn test`，**268** 个测试全绿，不依赖外部服务。MCP 启动时注册 **23** 个工具（原 19 + 标签 2 + 有效期 2），已以 tools/list 实测核对。
+- 单测：`mvn test`，**282** 个测试全绿，不依赖外部服务。MCP 启动时注册 **23** 个工具（原 19 + 标签 2 + 有效期 2），已以 tools/list 实测核对。
 - 容器 E2E：`mvn verify -Pcontainer-it`，Qdrant Testcontainers **3** 个测试全绿（2026-12-11 本机 Podman 实测：`podman system service` socket + `DOCKER_HOST` + `TESTCONTAINERS_RYUK_DISABLED=true`）。
 - 本机 Docker Hub 受限时可用 `-Dsmallrag.qdrant.image=docker.1ms.run/qdrant/qdrant:latest` 覆盖镜像。
 
@@ -106,7 +106,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - **状态集合隔离**：`<collection>_reindex_state` 不并入主集合，否则污染空库探活、检索与 `rag_rebuild` 清理。
 - **MCP**：`McpSyncServerCustomizer` 已被 WebMVC 自动配置占用，不要自定义；instructions 走 `spring.ai.mcp.server.*`。
 - **Dockerfile** 无 `# syntax=`；`docker/*.sh` 必须 LF；`.env` 只放模板值。
-- **切分签名**：`ChunkingSignature` 版本与项目版本同步（当前 `v0.0.6`）；只改算法不升版本，旧索引不会自动重切。
+- **切分签名**：`ChunkingSignature` 版本 = 项目版本 + 同版本算法修订后缀（当前 `v0.0.6-r2`）；overlap 统一为全宽当量，SEMANTIC 分支含 Embedding 模型名（经 `EMBEDDING_MODEL` 单一来源）；只改算法不升版本，旧索引不会自动重切。
 - **Embedding 超时**：`EMBEDDING_CONNECT_TIMEOUT_MS=10000`、`EMBEDDING_READ_TIMEOUT_MS=120000`；`spring.http.client.*` 不生效。
 - **归档摘要索引**：启动时按文件指纹（size+mtime）比对重建，同 id 外部替换可检出；运行期外部改文件在重启前不可见。
 - **目录导入**：watcher 受 inotify 限制；label 变化生成新 id；`lastRun` 不持久化。
@@ -115,7 +115,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 
 - v0.0.6 全量审计已完成（2026-12-11，分支 `feature/v0.0.6-audit-verification`，未合并/未打 tag）：61 主代码 + 39 测试文件逐文件精读（8 组子代理 + 主代理复核），修复 Batch A–H（MCP 坏 JSON/NPE、配置 fail-fast、category 大小写、重试栅栏、TTL/归档指纹、force 透传、CI 版本提取等）；单测 206→268 全绿。真实验证：`mvn test`/`clean package`、container-it 3/3（Podman）、JVM 双形态冒烟（SQLite + Qdrant，均 + Ollama）16 项断言全过、tools/list 23 实测、语义校准实测。证据与结论见 [`docs/v0.0.6/design/audit-verification.md`](docs/v0.0.6/design/audit-verification.md) §10 与 [`docs/v0.0.6/plan.md`](docs/v0.0.6/plan.md) §7。
 - 未完成：CI/CD 平台侧实测（GitHub/Gitee 凭据与 Registry 未提供，工作流仅本地 YAML/脚本校验）。all-in-one 镜像已构建成功（`-DLLAMA_USE_PREBUILT_UI=OFF` 修复首轮 UI 资产失败）且默认形态容器冒烟全过；其余三形态在容器内未逐项执行（应用侧已由 JVM 双形态冒烟覆盖），镜像快照不含最后的并发 resume 修复（`30fc6e2`，已有单测覆盖）。
-- 延期项（已记录，不阻塞当前版本）：单篇写不走活动锁（limitations W1）、签名缺 Embedding 模型身份与 overlap 单位口径（W2，需版本决议）、`persistIndex` 全量 stat、`QDRANT_IMAGE` 钉版、Gitee token 传递方式、时序敏感测试容忍、归档运行时不可写降级、状态后端检查点写放大。
+- 延期项（已记录，不阻塞当前版本）：门控仅 MCP 边界（直接调服务层内部 API 不受保护）、签名不含 endpoint、`persistIndex` 增量指纹已落地（外部并发修改仍靠重启重建）、`QDRANT_IMAGE` 钉版、Gitee token 传递方式、时序敏感测试容忍、归档运行时不可写降级、状态后端检查点已节流（20 篇/5 秒）。
 - 需要多副本时使用 `~/Projects/cloud-rag`。
 - **不做镜像体积优化**：`jlink` 定制运行时、删 `/qdrant/static`、排除 QUIC native 等一律不实施。
 - 技术栈轻量化方向（依赖面收敛 / 嵌入式向量库 / 去 Spring Boot / 合并抽象层）已讨论：嵌入式向量库已以 **SQLite 可选后端**形式落地；其余（去 Spring AI / 去 Spring Boot）仍暂不实施。

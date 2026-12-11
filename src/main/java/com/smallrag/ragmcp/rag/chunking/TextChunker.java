@@ -20,7 +20,7 @@ public final class TextChunker {
     /**
      * @param text    原文
      * @param size    分块大小（全宽字符当量）
-     * @param overlap 相邻分块重叠（字符），非法时回落到 size/10
+     * @param overlap 相邻分块重叠（全宽字符当量），非法时回落到 size/10
      * @return 按原文顺序排列的分块；空文本返回空列表
      */
     public static List<String> chunk(String text, int size, int overlap) {

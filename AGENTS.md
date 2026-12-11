@@ -12,7 +12,7 @@
 | Resilience4j | 2.4.0 |
 
 - **解析现状（2026-11 验证）**：Boot GA 未发布，实际使用 `4.2.0-RC1`，依赖 `https://repo.spring.io/milestone`（pom 已配置）。**禁止降级到 Boot 3.x 来"修复"解析失败**。
-- 项目版本 `0.0.6`；`ChunkingSignature` 签名版本与项目版本同步（当前 `v0.0.6`）。
+- 项目版本 `0.0.6`；`ChunkingSignature` 签名版本与项目版本同步，同版本内算法变更追加修订后缀（当前 `v0.0.6-r2`）。
 - **不引入 Spring Cloud**（Gateway / Config Server / Consul / CircuitBreaker 包装 / LoadBalancer 均无）。
 
 ## 依赖与构建
@@ -49,7 +49,7 @@
 - `rag/archive`：`DocumentArchive` 按 `doc_id` 归档原文；`.archive/index.json` 摘要索引供 `rag_list`、启动重切、全文重建使用；索引缺失/版本不符/id 集合不一致时重建；归档不可写时降级关闭自动重切。
 - `config`：`QdrantConfig`（qdrant 后端）、`SqliteVectorStoreConfig`（sqlite 后端）、`CommonRagConfig`、`McpServerConfig`、`EmbeddingConfig`（OpenAI SDK/OkHttp 超时）、`RagProperties`、`QdrantProperties`。
 - **只使用向量模型**：`spring.ai.model.chat=none`；不新增 `ChatClient`/`ChatModel`。
-- **Embedding 配置**：`EMBEDDING_API_KEY` / `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` 回退对应 `OPENAI_*`；`EMBEDDING_DIMENSION` 回退 `QDRANT_DIMENSION`，缺省 1536；base-url 必须含 `/v1`（启动时校验，不含直接 fail-fast）；不支持 JVM 内 ONNX；HTTP 超时用 `EMBEDDING_CONNECT_TIMEOUT_MS` / `EMBEDDING_READ_TIMEOUT_MS`。
+- **Embedding 配置**：`EMBEDDING_API_KEY` / `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` 回退对应 `OPENAI_*`；`EMBEDDING_DIMENSION` 回退 `QDRANT_DIMENSION`，缺省 1536；base-url 必须含 `/v1`（启动时校验，不含直接 fail-fast）；不支持 JVM 内 ONNX；HTTP 超时用 `EMBEDDING_CONNECT_TIMEOUT_MS` / `EMBEDDING_READ_TIMEOUT_MS`；切模型请走 `EMBEDDING_MODEL` 单一来源（SEMANTIC 切分签名据此判定重切）。
 - **Qdrant 约束**（仅 `VECTOR_STORE_TYPE=qdrant`）：gRPC 端口 `6334`；`Document` id 必须是 UUID；`doSimilaritySearch` 先 Embedding 再查库，空库用 `KnowledgeBaseProbe` 短路；集合初始化 fail-soft，维度不一致 fail-fast；gRPC deadline 用 `rag.qdrant.request-timeout-ms`；状态集合独立，不并入主集合。切换为 `sqlite` 时：数据与任务状态落到 `SQLITE_PATH`（默认 `/data/smallrag.sqlite`，WAL 模式）；纯 Java 余弦检索，规模建议 <5 万片段，更大请用 Qdrant；**同一 sqlite 文件禁止被多个容器实例共享**。
 - **MCP**：`McpSyncServerCustomizer` 是单例且已被 WebMVC 自动配置占用，不要自定义；instructions 走 `spring.ai.mcp.server.*`。
 - `application.yml` 必须：`protocol=STREAMABLE`、`name=small-rag`、`version=0.0.6`，MCP 端点 `/mcp`，payload 正文字段名共用 `RagService.CONTENT_FIELD`（"content"）。

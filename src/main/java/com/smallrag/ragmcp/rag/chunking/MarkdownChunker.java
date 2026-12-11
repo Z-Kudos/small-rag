@@ -59,7 +59,7 @@ public final class MarkdownChunker {
     /**
      * @param markdown           Markdown 原文
      * @param maxChars           单块最大字符数
-     * @param overlap            相邻块重叠字符数（仅文本类块生效）
+     * @param overlap            相邻块重叠（全宽当量，仅文本类块生效）
      * @param headingSeparator   标题路径分隔符，例如 " > "
      * @param inheritedMetadata  从父块继承的元数据，可为空
      * @return 按原文顺序排列的片段

@@ -1,6 +1,6 @@
 ---
 title: v0.0.6 设计优化：切分口径、并发与检查点、整洁化
-status: review
+status: done
 version: 0.0.6
 updated: 2026-12-11
 owners: [zjk]
@@ -50,12 +50,12 @@ related: [docs/v0.0.6/plan.md, docs/v0.0.6/design/audit-verification.md, docs/v0
 
 - 现状：`ingest/update/delete/set_tags/chunk 编辑/单篇 reindex` 不参与 `IndexActivityGuard`，与重建/TTL 并发可致归档与向量分叉（审计 F3，limitations W1）。
 - 备选：
-  1. **MCP 边界门控（选）**：`RagMcpTools`/`TagMcpTools` 注入 `IndexActivityGuard`，对 7 个写工具整体包一层 `mcp-write:<kind>`；锁空闲才获取，被重建/导入/清理占用时快速失败并提示当前持有者。
+  1. **MCP 边界门控（选）**：`RagMcpTools`/`TagMcpTools` 注入 `IndexActivityGuard`，对 7 个写工具整体包一层 `mcp-write:<kind>`（共享助手 `McpToolSupport.guardedWrite`）；锁被重建/导入/清理占用时快速失败并提示当前持有者。
   2. `RagService` 内部门控：需给 9 参构造器加第 10 参，改动 30+ 测试构造点；且无法覆盖“归档保存→重切”这类跨方法的复合操作原子性。
   3. 分布式锁：违反单实例约束。
-- 选 1 的理由：复合操作（edit = 归档写 + 重切；set_tags = 元数据 + 更新）整体受保护；改动面最小；服务层内部调用（`SourceSyncService`/`ReindexTaskService`/`Retention` 已持锁）通过新增的 `heldByCurrentThread()` 判断自然放行，无重入死锁。
+- 选 1 的理由：复合操作（edit = 归档写 + 重切；set_tags = 元数据 + 更新）整体受保护；改动面最小；内部调用（`SourceSyncService`/`ReindexTaskService`/`Retention` 已持锁）直接调用服务而非 MCP 工具，不存在嵌套获取。
 - 语义：重建运行期间单篇写**快速失败**（不排队等待），提示“重建/导入/清理进行中，稍后重试”；这是有意的行为变更，更新 limitations W1。
-- `IndexActivityGuard` 增加 `holder` 线程记录与 `heldByCurrentThread()`；`tryAcquire` 成功记录持有线程，`release` 成功��空。
+- 修订（复核后裁决）：**不做同线程放行**。曾以 `holder` 线程记录实现放行，但 `ReindexTaskService.submit()` 在 MCP 线程取锁、worker 线程执行，线程复用后会把提交线程误判为持锁者而绕过门控；门控只存在于 MCP 入口，生产无嵌套调用，任何活动持锁时快速失败即为安全语义。`IndexActivityGuard` 保持原语义（仅 `owner` CAS）。
 
 ### B2 检查点写入节流
 
