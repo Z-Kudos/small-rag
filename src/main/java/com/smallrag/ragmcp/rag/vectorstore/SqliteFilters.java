@@ -108,7 +108,7 @@ final class SqliteFilters {
         Filter.ExpressionType type = expression.type();
         return switch (type) {
             case EQ -> equalsValue(metadata, keyOf(expression.left()), rightValue(expression.right()));
-            case NE -> compare(metadata, keyOf(expression.left()), rightValue(expression.right())) != 0;
+            case NE -> !equalsValue(metadata, keyOf(expression.left()), rightValue(expression.right()));
             case GT -> compare(metadata, keyOf(expression.left()), rightValue(expression.right())) > 0;
             case GTE -> compare(metadata, keyOf(expression.left()), rightValue(expression.right())) >= 0;
             case LT -> compare(metadata, keyOf(expression.left()), rightValue(expression.right())) < 0;
@@ -116,8 +116,11 @@ final class SqliteFilters {
             case IN, NIN -> {
                 Object raw = rightValue(expression.right());
                 String key = keyOf(expression.left());
-                boolean found = raw instanceof Collection<?> collection
-                        && collection.stream().anyMatch(item -> equalsValue(metadata, key, item));
+                java.util.List<Object> candidates = raw instanceof Collection<?> collection
+                        ? new ArrayList<>(collection)
+                        : raw instanceof Object[] array ? java.util.Arrays.asList(array)
+                        : raw == null ? List.of() : List.of(raw);
+                boolean found = candidates.stream().anyMatch(item -> equalsValue(metadata, key, item));
                 yield type == Filter.ExpressionType.IN == found;
             }
             case AND -> operandValue(expression.left(), metadata) && operandValue(expression.right(), metadata);
@@ -156,9 +159,20 @@ final class SqliteFilters {
      */
     private static boolean equalsValue(Map<String, Object> metadata, String key, Object expected) {
         Object actual = metadata.get(key);
+        if (expected == null) {
+            return actual == null;
+        }
         if (actual instanceof Collection<?> collection) {
             return collection.stream().map(String::valueOf)
                     .anyMatch(item -> item.equals(String.valueOf(expected)));
+        }
+        if (actual instanceof Object[] array) {
+            for (Object item : array) {
+                if (String.valueOf(expected).equals(String.valueOf(item))) {
+                    return true;
+                }
+            }
+            return false;
         }
         return compare(metadata, key, expected) == 0;
     }

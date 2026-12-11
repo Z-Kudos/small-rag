@@ -116,6 +116,82 @@ class QdrantReindexStateBackendTest {
         assertThat(backend.loadAll()).isEmpty();
     }
 
+    @Test
+    void loadAllRestoresInterruptFlag() throws Exception {
+        QdrantClient client = mock(QdrantClient.class);
+        when(client.collectionExistsAsync("small_rag_text_reindex_state"))
+                .thenReturn(Futures.immediateFuture(true));
+        var okInfo = io.qdrant.client.grpc.Collections.CollectionInfo.newBuilder()
+                .setConfig(io.qdrant.client.grpc.Collections.CollectionConfig.newBuilder()
+                        .setParams(io.qdrant.client.grpc.Collections.CollectionParams.newBuilder()
+                                .setVectorsConfig(io.qdrant.client.grpc.Collections.VectorsConfig.newBuilder()
+                                        .setParams(io.qdrant.client.grpc.Collections.VectorParams.newBuilder()
+                                                .setSize(1)
+                                                .setDistance(io.qdrant.client.grpc.Collections.Distance.Dot)
+                                                .build())
+                                        .build())
+                                .build())
+                        .build())
+                .build();
+        when(client.getCollectionInfoAsync("small_rag_text_reindex_state"))
+                .thenReturn(Futures.immediateFuture(okInfo));
+        when(client.scrollAsync(any(ScrollPoints.class)))
+                .thenReturn(com.google.common.util.concurrent.SettableFuture.create());
+        QdrantProperties properties = new QdrantProperties();
+        properties.setCollectionName("small_rag_text");
+        properties.setInitTimeoutMs(60_000);
+        properties.setRequestTimeoutMs(60_000);
+        QdrantReindexStateBackend slowBackend =
+                new QdrantReindexStateBackend(JsonMapper.builder().build(), properties, client);
+
+        java.util.concurrent.atomic.AtomicBoolean interruptedAfter = new java.util.concurrent.atomic.AtomicBoolean();
+        Thread thread = new Thread(() -> {
+            try {
+                slowBackend.loadAll();
+            } catch (RuntimeException expected) {
+                interruptedAfter.set(Thread.currentThread().isInterrupted());
+            }
+        });
+        thread.start();
+        Thread.sleep(300);
+        thread.interrupt();
+        thread.join(5_000);
+
+        assertThat(interruptedAfter.get()).isTrue();
+    }
+
+    @Test
+    void saveRejectsPreExistingStateCollectionWithWrongDimension() {
+        QdrantClient client = mock(QdrantClient.class);
+        when(client.collectionExistsAsync("small_rag_text_reindex_state"))
+                .thenReturn(Futures.immediateFuture(true));
+        var wrongParams = io.qdrant.client.grpc.Collections.CollectionInfo.newBuilder()
+                .setConfig(io.qdrant.client.grpc.Collections.CollectionConfig.newBuilder()
+                        .setParams(io.qdrant.client.grpc.Collections.CollectionParams.newBuilder()
+                                .setVectorsConfig(io.qdrant.client.grpc.Collections.VectorsConfig.newBuilder()
+                                        .setParams(io.qdrant.client.grpc.Collections.VectorParams.newBuilder()
+                                                .setSize(8)
+                                                .setDistance(io.qdrant.client.grpc.Collections.Distance.Dot)
+                                                .build())
+                                        .build())
+                                .build())
+                        .build())
+                .build();
+        when(client.getCollectionInfoAsync("small_rag_text_reindex_state"))
+                .thenReturn(Futures.immediateFuture(wrongParams));
+        QdrantProperties properties = new QdrantProperties();
+        properties.setCollectionName("small_rag_text");
+        QdrantReindexStateBackend strictBackend =
+                new QdrantReindexStateBackend(JsonMapper.builder().build(), properties, client);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> strictBackend.save(new ReindexStateStore.PersistedTask(
+                        view("task-1"), true, Set.of())))
+                .isInstanceOf(IllegalStateException.class)
+                .hasRootCauseInstanceOf(IllegalStateException.class)
+                .hasStackTraceContaining("维度");
+    }
+
     private RetrievedPoint toRetrieved(PointStruct point) {
         return RetrievedPoint.newBuilder()
                 .setId(point.getId())

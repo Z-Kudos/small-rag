@@ -18,16 +18,16 @@
 ## 依赖与构建
 
 - `pom.xml` 是单模块 `spring-boot-starter-parent` 项目；`spring-ai-bom` 以 `import` 引入。
-- Starter 清单：`spring-ai-starter-mcp-server-webmvc`、`spring-ai-starter-model-openai`（**不存在 `spring-ai-starter-model-embedding`**）、`spring-ai-starter-vector-store-qdrant`、`spring-boot-starter-web`、`spring-boot-starter-actuator`（仅 `/actuator/health`）、`resilience4j-circuitbreaker`、`lombok`（optional）。
+- Starter 清单：`spring-ai-starter-mcp-server-webmvc`、`spring-ai-starter-model-openai`（**不存在 `spring-ai-starter-model-embedding`**）、`spring-ai-starter-vector-store-qdrant`、`spring-boot-starter-web`、`spring-boot-starter-actuator`（仅 `/actuator/health`）、`resilience4j-circuitbreaker`、`lombok`（optional）、`org.xerial:sqlite-jdbc` 3.50.3.0（SQLite 后端运行必需）。
 - **不要**同时引入 STDIO 的 `spring-ai-starter-mcp-server` 与 webmvc starter——自动配置冲突。只用 webmvc，`protocol=STREAMABLE`。
 - **不要**引入 Redis / Redisson / Consul / Gateway / Config Server；单实例互斥使用进程内锁。
 - **JDK 23+ 默认不自动发现注解处理器**：必须 `<maven.compiler.proc>full</maven.compiler.proc>`，否则 Lombok "找不到符号"。
 - 本机构建：`JAVA_HOME=/opt/jdk/jdk25 mvn clean package`；单测 `mvn test`；容器 E2E `mvn verify -Pcontainer-it`。
-- **依赖源**：`pom.xml` 的 `<repositories>` / `<pluginRepositories>` 首位是 `aliyun-public`，其后才是 `spring-milestones`；容器构建额外用 `docker/maven-settings.xml`（`mirrorOf=*,!spring-milestones`）。
+- **依赖源**：`pom.xml` 的 `<repositories>` 首位是 `aliyun-public`、其后是 `spring-milestones`；`<pluginRepositories>` 仅 `aliyun-public`（插件构件均在中央仓）；容器构建额外用 `docker/maven-settings.xml`（`mirrorOf=*,!spring-milestones`）。
 
 ## 容器化
 
-- **只保留一个 all-in-one 镜像**：镜像包含应用、Qdrant、llama.cpp，`supervisord` 作为 PID 1；`docker/entrypoint.sh` 直接启动 `supervisord-all-in-one.conf`。
+- **只保留一个 all-in-one 镜像**：镜像包含应用、Qdrant、llama.cpp，`supervisord` 作为 PID 1；`docker/entrypoint.sh` 按 `QDRANT_ENABLED`/`LLAMA_ENABLED` 生成运行时配置副本后启动 supervisord（源文件 `docker/supervisord.conf`）。
 - **四种部署形态**（同一镜像，靠进程级开关切换）：① `qdrant` + `QDRANT_ENABLED=false` + `LLAMA_ENABLED=false`（远程 Qdrant + 远程 Embedding，最轻）；② `qdrant` + `QDRANT_ENABLED=true` + `LLAMA_ENABLED=true`（本地全量，默认）；③ `sqlite` + `QDRANT_ENABLED=false` + `LLAMA_ENABLED=false`；④ `sqlite` + `QDRANT_ENABLED=false` + `LLAMA_ENABLED=true`。`VECTOR_STORE_TYPE=sqlite|qdrant`（默认 `qdrant`）；`QDRANT_ENABLED=true|false`；`LLAMA_ENABLED=true|false`。
 - 只对外暴露 **18080**；Qdrant（6333/6334）与 Embedding 服务（11434）绑定 `127.0.0.1`。
 - 多阶段构建：`maven:3.9-eclipse-temurin-25` 构建 → 以 `qdrant/qdrant` 为基底从源码编译 llama-server（`LLAMA_CPP_TAG`，默认 `v0.9.0`）→ 拷入 Temurin JRE；基础镜像可用 `MAVEN_IMAGE` / `QDRANT_IMAGE` / `JRE_IMAGE` 替换。
@@ -49,7 +49,7 @@
 - `rag/archive`：`DocumentArchive` 按 `doc_id` 归档原文；`.archive/index.json` 摘要索引供 `rag_list`、启动重切、全文重建使用；索引缺失/版本不符/id 集合不一致时重建；归档不可写时降级关闭自动重切。
 - `config`：`QdrantConfig`（qdrant 后端）、`SqliteVectorStoreConfig`（sqlite 后端）、`CommonRagConfig`、`McpServerConfig`、`EmbeddingConfig`（OpenAI SDK/OkHttp 超时）、`RagProperties`、`QdrantProperties`。
 - **只使用向量模型**：`spring.ai.model.chat=none`；不新增 `ChatClient`/`ChatModel`。
-- **Embedding 配置**：`EMBEDDING_API_KEY` / `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` / `EMBEDDING_DIMENSION`（回退 `OPENAI_*`）；base-url 必须含 `/v1`；不支持 JVM 内 ONNX；HTTP 超时用 `EMBEDDING_CONNECT_TIMEOUT_MS` / `EMBEDDING_READ_TIMEOUT_MS`。
+- **Embedding 配置**：`EMBEDDING_API_KEY` / `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` 回退对应 `OPENAI_*`；`EMBEDDING_DIMENSION` 回退 `QDRANT_DIMENSION`，缺省 1536；base-url 必须含 `/v1`（启动时校验，不含直接 fail-fast）；不支持 JVM 内 ONNX；HTTP 超时用 `EMBEDDING_CONNECT_TIMEOUT_MS` / `EMBEDDING_READ_TIMEOUT_MS`。
 - **Qdrant 约束**（仅 `VECTOR_STORE_TYPE=qdrant`）：gRPC 端口 `6334`；`Document` id 必须是 UUID；`doSimilaritySearch` 先 Embedding 再查库，空库用 `KnowledgeBaseProbe` 短路；集合初始化 fail-soft，维度不一致 fail-fast；gRPC deadline 用 `rag.qdrant.request-timeout-ms`；状态集合独立，不并入主集合。切换为 `sqlite` 时：数据与任务状态落到 `SQLITE_PATH`（默认 `/data/smallrag.sqlite`，WAL 模式）；纯 Java 余弦检索，规模建议 <5 万片段，更大请用 Qdrant；**同一 sqlite 文件禁止被多个容器实例共享**。
 - **MCP**：`McpSyncServerCustomizer` 是单例且已被 WebMVC 自动配置占用，不要自定义；instructions 走 `spring.ai.mcp.server.*`。
 - `application.yml` 必须：`protocol=STREAMABLE`、`name=small-rag`、`version=0.0.6`，MCP 端点 `/mcp`，payload 正文字段名共用 `RagService.CONTENT_FIELD`（"content"）。

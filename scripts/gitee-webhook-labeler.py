@@ -12,7 +12,7 @@ Gitee Webhook（hook_name: issue_hooks / merge_request_hooks），按标题/正�
   GITEE_OWNER          必填，仓库拥有者
   GITEE_REPO           必填，仓库名
   GITEE_WEBHOOK_SECRET 可选，Webhook 中配置的密码，用于校验 X-Gitee-Token
-  LABEL_HOST / LABEL_PORT  监听地址，默认 0.0.0.0 / 18081
+  LABEL_HOST / LABEL_PORT  监听地址，默认 127.0.0.1（未设密钥时）/ 0.0.0.0（已设密钥时）/ 18081
 
 运行：
   python3 scripts/gitee-webhook-labeler.py
@@ -125,7 +125,9 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     if not all((TOKEN, OWNER, REPO)):
         raise SystemExit("请设置 GITEE_TOKEN / GITEE_OWNER / GITEE_REPO")
-    host = os.environ.get("LABEL_HOST", "0.0.0.0")
+    host = os.environ.get("LABEL_HOST") or ("0.0.0.0" if SECRET else "127.0.0.1")
+    if not SECRET and not os.environ.get("LABEL_HOST"):
+        print("警告: 未设置 GITEE_WEBHOOK_SECRET，仅绑回环地址监听（无鉴权端点不对外暴露）")
     port = int(os.environ.get("LABEL_PORT", "18081"))
     print(f"Gitee labeler listening on {host}:{port}")
     ThreadingHTTPServer((host, port), Handler).serve_forever()

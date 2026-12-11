@@ -23,8 +23,14 @@ public record ArchivedDocument(
         String updatedAt) {
 
     public ArchivedDocument {
-        metadata = metadata == null
-                ? Map.of()
-                : Collections.unmodifiableMap(new LinkedHashMap<>(metadata));
+        Map<String, String> filtered = new LinkedHashMap<>();
+        if (metadata != null) {
+            metadata.forEach((key, value) -> {
+                if (key != null && value != null) {
+                    filtered.put(key, value);
+                }
+            });
+        }
+        metadata = Collections.unmodifiableMap(filtered);
     }
 }

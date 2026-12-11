@@ -1,5 +1,6 @@
 package com.smallrag.ragmcp.rag.archive;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -21,7 +22,15 @@ public record ArchivedDocumentSummary(
         int textLength) {
 
     public ArchivedDocumentSummary {
-        metadata = metadata == null ? Map.of() : Map.copyOf(metadata);
+        Map<String, String> filtered = new LinkedHashMap<>();
+        if (metadata != null) {
+            metadata.forEach((key, value) -> {
+                if (key != null && value != null) {
+                    filtered.put(key, value);
+                }
+            });
+        }
+        metadata = Map.copyOf(filtered);
     }
 
     /**

@@ -43,6 +43,9 @@ public class SqliteVectorStore implements VectorStore {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final ReentrantLock writeLock = new ReentrantLock();
 
+    /** IN 删除分批大小：避免超长 id 列表触达 SQLite 变量上限（重建清空路径可达数万） */
+    private static final int DELETE_BATCH_SIZE = 500;
+
     public SqliteVectorStore(RagProperties properties, EmbeddingModel embeddingModel) {
         this.path = properties.getVectorStore().getSqlite().getPath();
         this.dimension = properties.getVectorStore().getSqlite().getDimension();
@@ -139,13 +142,17 @@ public class SqliteVectorStore implements VectorStore {
         writeLock.lock();
         try (Connection connection = SqliteSupport.open(path)) {
             SqliteSupport.ensureSchema(connection);
-            String placeholders = String.join(",", idList.stream().map(id -> "?").toList());
-            try (PreparedStatement delete = connection.prepareStatement(
-                    "DELETE FROM small_rag_chunks WHERE id IN (" + placeholders + ")")) {
-                for (int i = 0; i < idList.size(); i++) {
-                    delete.setString(i + 1, idList.get(i));
+            for (int from = 0; from < idList.size(); from += DELETE_BATCH_SIZE) {
+                List<String> chunk = idList.subList(from,
+                        Math.min(idList.size(), from + DELETE_BATCH_SIZE));
+                String placeholders = String.join(",", chunk.stream().map(id -> "?").toList());
+                try (PreparedStatement delete = connection.prepareStatement(
+                        "DELETE FROM small_rag_chunks WHERE id IN (" + placeholders + ")")) {
+                    for (int i = 0; i < chunk.size(); i++) {
+                        delete.setString(i + 1, chunk.get(i));
+                    }
+                    delete.executeUpdate();
                 }
-                delete.executeUpdate();
             }
         } catch (SQLException e) {
             throw new IllegalStateException("SQLite 删除失败: " + path + "，原因=" + e.getMessage(), e);
@@ -187,13 +194,17 @@ public class SqliteVectorStore implements VectorStore {
             if (doomed.isEmpty()) {
                 return;
             }
-            String placeholders = String.join(",", doomed.stream().map(id -> "?").toList());
-            try (PreparedStatement delete = connection.prepareStatement(
-                    "DELETE FROM small_rag_chunks WHERE id IN (" + placeholders + ")")) {
-                for (int i = 0; i < doomed.size(); i++) {
-                    delete.setString(i + 1, doomed.get(i));
+            for (int from = 0; from < doomed.size(); from += DELETE_BATCH_SIZE) {
+                List<String> chunk = doomed.subList(from,
+                        Math.min(doomed.size(), from + DELETE_BATCH_SIZE));
+                String placeholders = String.join(",", chunk.stream().map(id -> "?").toList());
+                try (PreparedStatement delete = connection.prepareStatement(
+                        "DELETE FROM small_rag_chunks WHERE id IN (" + placeholders + ")")) {
+                    for (int i = 0; i < chunk.size(); i++) {
+                        delete.setString(i + 1, chunk.get(i));
+                    }
+                    delete.executeUpdate();
                 }
-                delete.executeUpdate();
             }
         } catch (SQLException e) {
             throw new IllegalStateException("SQLite 删除失败: " + path + "，原因=" + e.getMessage(), e);

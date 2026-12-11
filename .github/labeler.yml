@@ -27,4 +27,4 @@
 
 'area/build':
   - changed-files:
-      - any-glob-to-any-file: ['pom.xml', '.mvn/**', 'maven-settings.xml']
+      - any-glob-to-any-file: ['pom.xml', '.mvn/**', '**/maven-settings.xml']

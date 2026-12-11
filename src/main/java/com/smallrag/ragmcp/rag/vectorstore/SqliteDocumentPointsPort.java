@@ -25,6 +25,8 @@ import java.util.Set;
 @Slf4j
 public class SqliteDocumentPointsPort implements DocumentPointsPort {
 
+    private static final int DELETE_BATCH_SIZE = 500;
+
     private final String path;
 
     public SqliteDocumentPointsPort(String path) {
@@ -62,14 +64,19 @@ public class SqliteDocumentPointsPort implements DocumentPointsPort {
         }
         try (Connection connection = SqliteSupport.open(path)) {
             SqliteSupport.ensureSchema(connection);
-            String placeholders = String.join(",", pointIds.stream().map(id -> "?").toList());
-            try (PreparedStatement delete = connection.prepareStatement(
-                    "DELETE FROM small_rag_chunks WHERE id IN (" + placeholders + ")")) {
-                int index = 1;
-                for (String id : pointIds) {
-                    delete.setString(index++, id);
+            List<String> allIds = new ArrayList<>(pointIds);
+            for (int from = 0; from < allIds.size(); from += DELETE_BATCH_SIZE) {
+                List<String> chunk = allIds.subList(from,
+                        Math.min(allIds.size(), from + DELETE_BATCH_SIZE));
+                String placeholders = String.join(",", chunk.stream().map(id -> "?").toList());
+                try (PreparedStatement delete = connection.prepareStatement(
+                        "DELETE FROM small_rag_chunks WHERE id IN (" + placeholders + ")")) {
+                    int index = 1;
+                    for (String id : chunk) {
+                        delete.setString(index++, id);
+                    }
+                    delete.executeUpdate();
                 }
-                delete.executeUpdate();
             }
         } catch (Exception e) {
             throw new IllegalStateException("SQLite 删除旧片段失败: " + pointIds.size() + "，原因=" + e.getMessage(), e);
@@ -79,8 +86,10 @@ public class SqliteDocumentPointsPort implements DocumentPointsPort {
     /** {@inheritDoc} */
     @Override
     public CleanupResult cleanupOrphans() throws IllegalStateException {
-        try (Connection connection = SqliteSupport.open(path)) {
+        Connection connection = SqliteSupport.open(path);
+        try {
             SqliteSupport.ensureSchema(connection);
+            connection.setAutoCommit(false);
             try (PreparedStatement legacy = connection.prepareStatement("""
                     DELETE FROM small_rag_chunks
                     WHERE (chunk_type IS NULL OR chunk_type = '')
@@ -114,21 +123,36 @@ public class SqliteDocumentPointsPort implements DocumentPointsPort {
                     orphans.add(entry.getKey());
                 }
             }
-            if (!orphans.isEmpty()) {
-                String placeholders = String.join(",", orphans.stream().map(id -> "?").toList());
+            for (int from = 0; from < orphans.size(); from += DELETE_BATCH_SIZE) {
+                List<String> chunk = orphans.subList(from,
+                        Math.min(orphans.size(), from + DELETE_BATCH_SIZE));
+                String placeholders = String.join(",", chunk.stream().map(id -> "?").toList());
                 try (PreparedStatement delete = connection.prepareStatement(
                         "DELETE FROM small_rag_chunks WHERE id IN (" + placeholders + ")")) {
-                    for (int i = 0; i < orphans.size(); i++) {
-                        delete.setString(i + 1, orphans.get(i));
+                    for (int i = 0; i < chunk.size(); i++) {
+                        delete.setString(i + 1, chunk.get(i));
                     }
                     delete.executeUpdate();
                 }
             }
+            connection.commit();
             log.info("SQLite 孤儿片段清理完成: parents={}, orphanParents={}",
                     parents.size(), orphans.size());
             return new CleanupResult(parents.size(), orphans.size());
         } catch (Exception e) {
+            try {
+                connection.rollback();
+            } catch (Exception ignored) {
+                // 回滚失败不掩盖原始清理失败
+            }
             throw new IllegalStateException("SQLite 孤儿片段清理失败: " + path + "，原因=" + e.getMessage(), e);
+        } finally {
+            try {
+                connection.close();
+            } catch (Exception ignored) {
+                // 关连接失败仅记录在调试日志层级，不影响清理结论
+                log.debug("关闭 SQLite 连接失败: path={}", path, ignored);
+            }
         }
     }
 
@@ -141,7 +165,6 @@ public class SqliteDocumentPointsPort implements DocumentPointsPort {
         Map<String, ParentPoint> result = new HashMap<>();
         try (Connection connection = SqliteSupport.open(path)) {
             SqliteSupport.ensureSchema(connection);
-            String placeholders = String.join(",", parentIds.stream().map(id -> "?").toList());
             Map<String, String> pointIds = new HashMap<>();
             for (String parentId : parentIds) {
                 pointIds.put(PointIds.parentPointUuid(parentId).toString(), parentId);
@@ -163,8 +186,9 @@ public class SqliteDocumentPointsPort implements DocumentPointsPort {
                         if (content == null || content.isBlank()) {
                             continue;
                         }
+                        float[] vector = SqliteSupport.decodeVector(rows.getBytes("embedding"));
                         result.put(parentId, new ParentPoint(parentId, rows.getString("id"),
-                                content, SqliteSupport.decodeVector(rows.getBytes("embedding"))));
+                                content, vector.length == 0 ? null : vector));
                     }
                 }
             }

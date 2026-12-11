@@ -77,4 +77,18 @@ class LinkExtractorTest {
         assertThat(LinkExtractor.extract("")).isEmpty();
         assertThat(LinkExtractor.extract("no links here")).isEmpty();
     }
+
+    @Test
+    void plusInFileNameIsNotDecodedToSpace() {
+        List<String> links = LinkExtractor.extract("[a](a+b.md)");
+
+        assertThat(links).containsExactly("a+b.md");
+    }
+
+    @Test
+    void encodedFragmentCharInFileNameIsNotTruncated() {
+        List<String> links = LinkExtractor.extract("[a](a%23b.md)");
+
+        assertThat(links).containsExactly("a#b.md");
+    }
 }

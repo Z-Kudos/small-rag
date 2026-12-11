@@ -246,4 +246,38 @@ class SqliteVectorStoreTest {
         assertThat(store.countOrphanParents()).isZero();
     }
 
+    @Test
+    void deleteByIdListBatchesBeyondSqliteVariableLimit() {
+        EmbeddingModel model = TestEmbeddingModels.hashing(32);
+        SqliteVectorStore store = new SqliteVectorStore(properties(32), model);
+        store.ensureReady();
+
+        // 超过 SQLite 变量上限（32766）的 id 列表必须分批删除，不得抛 'too many SQL variables'
+        java.util.List<String> ids = java.util.stream.IntStream.range(0, 40_000)
+                .mapToObj(i -> UUID.randomUUID().toString())
+                .toList();
+        org.assertj.core.api.Assertions.assertThatCode(() -> store.delete(ids))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void cosineWithNaNComponentIsNegativeInfinity() {
+        assertThat(SqliteSupport.cosineSimilarity(new float[]{Float.NaN, 1f}, new float[]{1f, 1f}))
+                .isEqualTo(Double.NEGATIVE_INFINITY);
+    }
+
+    @Test
+    void blankDocIdCatalogBehavesLikeQdrantUnfiltered() {
+        EmbeddingModel model = TestEmbeddingModels.hashing(32);
+        SqliteVectorStore store = new SqliteVectorStore(properties(32), model);
+        store.ensureReady();
+        store.add(List.of(document("d1", "child", "p1", "片段正文")));
+
+        SqliteChunkCatalog catalog = new SqliteChunkCatalog(dbPath);
+
+        assertThat(catalog.listChunks("")).hasSize(1);
+        assertThat(catalog.listChunks("d1")).hasSize(1);
+        assertThat(catalog.listChunks("missing")).isEmpty();
+    }
+
 }

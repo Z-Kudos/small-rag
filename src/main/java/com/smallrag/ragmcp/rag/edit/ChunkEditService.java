@@ -8,6 +8,7 @@ import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import com.smallrag.ragmcp.rag.chunking.ChunkingService;
 import com.smallrag.ragmcp.rag.chunking.ChunkingSignature;
 import com.smallrag.ragmcp.rag.chunking.TextChunk;
+import com.smallrag.ragmcp.rag.sources.SourceSyncService;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkSummary;
 import com.smallrag.ragmcp.rag.vectorstore.IndexNamespaces;
@@ -45,6 +46,7 @@ public class ChunkEditService {
     private final RagProperties properties;
     private final QdrantProperties qdrantProperties;
     private final ObjectMapper objectMapper;
+    private final SourceSyncService sourceSyncService;
 
     /**
      * @return 单个 chunk 的视图（pointId / docId / chunkType / 正文 / metadata）
@@ -101,6 +103,10 @@ public class ChunkEditService {
     private EditResult doEdit(String pointId, String replacement, String expectedText) {
         ChunkSummary target = find(pointId)
                 .orElseThrow(() -> new IllegalArgumentException("chunk 不存在: " + pointId));
+        if ("parent".equals(stringField(target.metadata(), "chunk_type"))) {
+            throw new IllegalArgumentException(
+                    "父块（chunk_type=parent）不可直接编辑，请编辑其子块（用 rag_chunks 查看子块 pointId），或用 rag_update 更新整篇文档");
+        }
         if (expectedText != null && !expectedText.isEmpty()
                 && !expectedText.equals(target.text())) {
             throw new IllegalArgumentException(
@@ -153,8 +159,9 @@ public class ChunkEditService {
                 + archivedText.substring(spanStart + spanLength);
 
         if (rebuilt == null || rebuilt.isBlank()) {
-            // 删空后文档不再有任何 chunk：直接整篇删除，保持与 rag_delete 一致
+            // 删空后文档不再有任何 chunk：直接整篇删除，保持与 rag_delete 一致（含导入墓碑）
             ragService.delete(docId);
+            sourceSyncService.removeFromState(docId);
             return new EditResult(docId, 0, 0, null);
         }
 

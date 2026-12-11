@@ -281,7 +281,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 
 - GitHub Actions: `.github/workflows/ci.yml` (classification + unit tests + Testcontainers E2E), `publish-image.yml` (build and push to GHCR), `release.yml` (tag/pom version check + GitHub Release), `auto-label.yml` (PR/Issue auto-labeling; rules in `.github/labeler.yml`).
 - Gitee Go: `.workflow/CIPipeline.yml` and `.workflow/LabelPipeline.yml`; JDK 25 builds run inside `maven:3.9-eclipse-temurin-25`. PR/Issue labeling can also run `scripts/gitee-webhook-labeler.py`.
-- Tag classification: `develop` → `<version>-SNAPSHOT` / `dev-<sha>`; `release/*` → `<version>-rc.<build>`; `main` → `<version>`; tag `vX.Y.Z` → `<version>` + `latest`. Production should pin a version tag, not `latest`.
+- Tag classification: `develop` → `<version>-SNAPSHOT` / `dev-<sha>`; `release/*` → `<version>-rc.<build>`; `main` → `<version>`; tag `vX.Y.Z` → `<version>` + `v<version>` + `latest`. Production should pin a version tag, not `latest`.
 
 ## Client access
 

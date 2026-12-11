@@ -20,6 +20,7 @@ services:
       - "${APP_PORT:-18080}:18080"
     environment:
       # JVM 各内存池上限：覆盖镜像默认值，remote-only 部署可调低到 -Xmx768m
+      # 注意：此值与 Dockerfile ENV JAVA_OPTS 同源，改一处须同步另一处
       JAVA_OPTS: ${JAVA_OPTS:--Xmx1024m -XX:MaxMetaspaceSize=256m -XX:MaxDirectMemorySize=256m -Xss512k -XX:+ExitOnOutOfMemoryError}
       # llama.cpp：KV Cache q8 + 有限线程 + 4096 上下文（显存/内存优化）
       EMBEDDING_CTX_SIZE: ${EMBEDDING_CTX_SIZE:-4096}
@@ -75,7 +76,7 @@ services:
       SMALL_RAG_SOURCES_DELETE_MISSING: ${SMALL_RAG_SOURCES_DELETE_MISSING:-false}
       SMALL_RAG_SOURCES_DELETE_ORPHAN_ROOTS: ${SMALL_RAG_SOURCES_DELETE_ORPHAN_ROOTS:-false}
       SMALL_RAG_SOURCES_STATE_FILE: ${SMALL_RAG_SOURCES_STATE_FILE:-}
-      # 向量数据有效期（TTL）：默认关闭；开启后按 ingested_at 定期清理过期向量与归档
+      # 向量数据有效期（TTL）：默认关闭；开启后按归档 updatedAt 判定过期并清理向量与归档
       RAG_RETENTION_ENABLED: ${RAG_RETENTION_ENABLED:-false}
       RAG_RETENTION_TTL_SECONDS: ${RAG_RETENTION_TTL_SECONDS:-7776000}
       RAG_RETENTION_SCAN_INTERVAL_SECONDS: ${RAG_RETENTION_SCAN_INTERVAL_SECONDS:-86400}
@@ -108,7 +109,7 @@ services:
       interval: 30s
       timeout: 3s
       retries: 3
-      start_period: 300s
+      start_period: 960s
 
 volumes:
   small_rag_data:

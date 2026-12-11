@@ -126,6 +126,13 @@ public class ReindexTaskService {
         if (candidate == null) {
             return;
         }
+        // 其余未终态任务（正常单互斥下不可达）逐个放弃，避免陈旧状态残留且无人可续接
+        for (Task other : tasks.values()) {
+            if (other != candidate && !other.isTerminal()) {
+                other.abandon();
+                log.warn("恢复时发现多个未终态重建任务，放弃非最新任务: taskId={}", other.taskId);
+            }
+        }
         if (candidate.isRevoked()) {
             candidate.abortRevoked();
             log.warn("重启前重建任务写权限已撤销，直接置为 failed: taskId={}", candidate.taskId);
@@ -136,12 +143,15 @@ public class ReindexTaskService {
             log.info("重启前已请求取消重建任务，直接置为 cancelled: taskId={}", candidate.taskId);
             return;
         }
+        candidate.markInterrupted();
         if (!activity.tryAcquire(activityLabel(candidate.taskId))) {
+            // 锁被他者占用：快照已落盘为 interrupted，但不自称持锁、不占 runningTaskId，
+            // 待锁释放后由 resume() 的 ensureActivity 补取（否则与“持有锁”宣称矛盾）
             log.warn("恢复重建任务时索引活动锁已被占用: taskId={}, owner={}",
                     candidate.taskId, activity.activeOwner().orElse("unknown"));
+            return;
         }
         runningTaskId.set(candidate.taskId);
-        candidate.markInterrupted();
         recoveredTask = candidate;
         log.warn("恢复未完成的重建任务，等待续接: taskId={}, mode={}, processed={}/{}",
                 candidate.taskId, candidate.mode, candidate.processed, candidate.total);
@@ -186,7 +196,7 @@ public class ReindexTaskService {
         try {
             resume(task.taskId);
         } catch (Exception e) {
-            // 不取消任务：租约仍在续租，用户可以稍后手动 rag_task_resume 或 rag_task_cancel
+            // 不取消任务：活动锁仍由任务持有，用户可以稍后手动 rag_task_resume 或 rag_task_cancel
             log.error("自动续接重建任务失败，任务保持 interrupted（可手动续接或放弃）: taskId={}, 原因={}",
                     task.taskId, e.toString());
         }
@@ -246,17 +256,32 @@ public class ReindexTaskService {
             throw new IllegalStateException("只有 interrupted 状态的任务可以续接，当前: "
                     + task.snapshot().status());
         }
-        ensureActivity(task.taskId);
-        if (!Objects.equals(runningTaskId.get(), task.taskId)
-                && !runningTaskId.compareAndSet(null, task.taskId)) {
-            activity.release(activityLabel(task.taskId));
-            throw new IllegalStateException(busyMessage(runningTaskId.get()));
-        }
-        if (!task.beginResume()) {
-            activity.release(activityLabel(task.taskId));
-            runningTaskId.set(null);
-            throw new IllegalStateException("只有 interrupted 状态的任务可以续接，当前: "
-                    + task.snapshot().status());
+        // 并发重复 resume 以 interrupted→queued 的原子认领为准：失败者不得释放胜者锁/标记
+        synchronized (task) {
+            boolean acquiredHere = ensureActivity(task.taskId);
+            boolean claimedRunningHere = false;
+            if (!Objects.equals(runningTaskId.get(), task.taskId)) {
+                claimedRunningHere = runningTaskId.compareAndSet(null, task.taskId);
+                if (!claimedRunningHere) {
+                    if (acquiredHere) {
+                        activity.release(activityLabel(task.taskId));
+                    }
+                    throw new IllegalStateException(busyMessage(runningTaskId.get()));
+                }
+            }
+            if (!task.beginResume()) {
+                if (acquiredHere) {
+                    activity.release(activityLabel(task.taskId));
+                }
+                if (claimedRunningHere) {
+                    runningTaskId.compareAndSet(task.taskId, null);
+                }
+                throw new IllegalStateException("只有 interrupted 状态的任务可以续接，当前: "
+                        + task.snapshot().status());
+            }
+            if (recoveredTask == task) {
+                recoveredTask = null;
+            }
         }
         boolean clearFirst = "rebuild".equals(task.mode) && !task.isCleared();
         log.info("续接重建任务: taskId={}, mode={}, 跳过已完成 {} 篇, clearFirst={}",
@@ -267,16 +292,19 @@ public class ReindexTaskService {
 
     /**
      * 续接前确保索引活动锁可用（与目录导入互斥）；不持有则尝试获取。
+     *
+     * @return true 表示本次调用获取了锁（失败回滚时可释放）；false 表示锁已由本任务持有
      */
-    private void ensureActivity(String taskId) {
+    private boolean ensureActivity(String taskId) {
         String label = activityLabel(taskId);
         if (activity.isHeldBy(label)) {
-            return;
+            return false;
         }
         if (!activity.tryAcquire(label)) {
             throw new IllegalStateException("其他索引活动正在执行，请稍后重试: "
                     + activity.activeOwner().orElse("unknown"));
         }
+        return true;
     }
 
     /**
@@ -372,7 +400,8 @@ public class ReindexTaskService {
             try {
                 RagService.RebuildResult result =
                         ragService.reindexArchived(clearFirst, task, task.completedDocumentIds());
-                if ("rebuild".equals(task.mode) && !result.aborted() && !task.isCancelled()) {
+                if ("rebuild".equals(task.mode) && !result.aborted() && !task.isCancelled()
+                        && task.isWritable()) {
                     cleanupOrphans(task);
                 }
                 task.finish();
@@ -491,7 +520,20 @@ public class ReindexTaskService {
                 task.taskId, idleSeconds);
 
         long joinMs = TimeUnit.SECONDS.toMillis(Math.max(1, config.getJoinTimeoutSeconds()));
-        if (task.awaitTerminal(joinMs)) {
+        // 等待worker线程真实退出（终态可能先于孤儿清理等收尾工作置位，不能以终态代替线程退出）
+        Thread worker = task.workerThread();
+        boolean exited;
+        if (worker == null) {
+            exited = task.awaitTerminal(joinMs);
+        } else {
+            try {
+                worker.join(joinMs);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            exited = !worker.isAlive();
+        }
+        if (exited) {
             releaseLock(task);
             log.error("重建任务已被看门狗终止: taskId={}", task.taskId);
             trim();
@@ -541,11 +583,14 @@ public class ReindexTaskService {
             if (task != null && !task.isTerminal()) {
                 return;
             }
+            if (!stateStore.delete(oldest)) {
+                // 后端删除失败：保留内存条目，下轮 trim 重试，避免重启后残留行复活
+                return;
+            }
             taskOrder.removeFirst();
             if (task != null) {
                 tasks.remove(oldest, task);
             }
-            stateStore.delete(oldest);
         }
     }
 
@@ -747,6 +792,10 @@ public class ReindexTaskService {
             workerThread = thread;
         }
 
+        private synchronized Thread workerThread() {
+            return workerThread;
+        }
+
         private synchronized void bindScope(CancellationScope cancellationScope) {
             scope = cancellationScope;
         }
@@ -809,8 +858,8 @@ public class ReindexTaskService {
             finishedAt = null;
             error = null;
             stalled = false;
-            cancelRequested = false;
-            revoked = false;
+            // cancelRequested/revoked 保留不重置：关停前用户已请求的取消意图必须跨重启存活，
+            // 否则恢复后会被当作可续接任务重新执行
             hardTimeoutTriggered = false;
             lastProgressAtMillis = System.currentTimeMillis();
             if (scope != null) {
@@ -834,8 +883,8 @@ public class ReindexTaskService {
             int percent = total <= 0 ? 0 : (int) Math.round(processed * 100.0 / total);
             return new ReindexTaskView(taskId, mode, STATUS_INTERRUPTED, total, processed,
                     succeeded, failed, percent, currentDocumentId,
-                    Instant.now().toString(), false, false, startedAt, null, false, null,
-                    false, null);
+                    Instant.now().toString(), false, cancelRequested, startedAt, null, false, null,
+                    revoked, null);
         }
 
         /**
@@ -942,9 +991,11 @@ public class ReindexTaskService {
          * 放弃（重启时中断的任务）：直接进入 cancelled 终态。
          */
         private synchronized void abandon() {
-            if (terminal) {
+            if (terminal || workerThread != null) {
+                // 仅无工作线程挂起/待续接的任务可被放弃；运行中任务走协作取消路径
                 return;
             }
+            cancelRequested = true;
             markTerminal("cancelled");
         }
 
@@ -952,6 +1003,9 @@ public class ReindexTaskService {
             status = finalStatus;
             finishedAt = Instant.now().toString();
             terminal = true;
+            if (recoveredTask == this) {
+                recoveredTask = null;
+            }
             notifyAll();
             persist(this);
         }

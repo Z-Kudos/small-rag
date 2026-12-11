@@ -104,4 +104,45 @@ class ChunkGraphTest {
         assertThat(expanded.get().nodes()).extracting(ChunkGraph.GraphNode::id)
                 .contains(parentPoint);
     }
+
+    @Test
+    void bareHeadingPathSeedResolvesToSection() {
+        Map<String, Object> metadata = new java.util.LinkedHashMap<>(Map.of(
+                "doc_id", "docA",
+                "chunk_type", "chunk",
+                "chunk_index", 0,
+                "heading_path", "指南 > 安装",
+                "source_path", "/data/notes/a.md"));
+        ChunkGraph.BuildResult result = ChunkGraph.build(List.of(
+                new ChunkSummary(UUID.randomUUID().toString(), "正文片段", metadata)));
+
+        assertThat(ChunkGraph.resolveSeed(result, "指南 > 安装"))
+                .isEqualTo("section|docA|指南 > 安装");
+    }
+
+    @Test
+    void duplicateLinksProduceSingleEdge() {
+        ChunkGraph.BuildResult result = ChunkGraph.build(List.of(
+                chunk("c1", "docA", "chunk", null, null, "0", "正文", "/data/notes/a.md",
+                        List.of("b.md", "b.md")),
+                chunk("c2", "docB", "chunk", null, null, "0", "另一篇", "/data/notes/b.md", null)));
+
+        assertThat(result.edges()).filteredOn(edge -> "links_to".equals(edge.type()))
+                .hasSize(1);
+    }
+
+    @Test
+    void expandFiltersWarningsToVisitedChunks() {
+        ChunkGraph.BuildResult result = ChunkGraph.build(List.of(
+                chunk("x1", "docX", "chunk", null, null, "0", "X 篇", "/x/same.md", null),
+                chunk("y1", "docY", "chunk", null, null, "0", "Y 篇", "/y/same.md", null),
+                chunk("a1", "docA", "chunk", null, null, "0", "A 篇", "/data/a.md",
+                        List.of("same.md"))));
+        assertThat(result.warnings()).isNotEmpty();
+
+        Optional<ChunkGraph.BuildResult> expanded = ChunkGraph.expand(result, "doc:docX", 1, 100);
+
+        assertThat(expanded).isPresent();
+        assertThat(expanded.get().warnings()).isEmpty();
+    }
 }

@@ -3,10 +3,11 @@ package com.smallrag.ragmcp.rag.reindex;
 import java.util.List;
 
 /**
- * 重建任务状态与任务锁的底层存储。
+ * 重建任务状态（快照 + 检查点）的底层存储。
  *
- * <p>生产实现是 {@link QdrantReindexStateBackend}：状态跟随 Qdrant 持久化，
- * 不依赖应用容器的文件系统。测试可注入内存实现。
+ * <p>重建任务状态的底层存储（单机不含任何锁状态，互斥由进程内活动锁完成）。
+ * 生产实现：{@link QdrantReindexStateBackend}（独立状态集合）、
+ * {@link SqliteReindexStateBackend}（同文件独立表）。测试可注入内存实现。
  *
  * @author zjk
  */

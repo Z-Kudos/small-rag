@@ -51,6 +51,14 @@ public final class SqliteSupport {
                 // 内存优化：限制页面缓存约 4MB，禁用 mmap，避免 native 内存随数据规模膨胀
                 pragma.execute("PRAGMA cache_size=-4000");
                 pragma.execute("PRAGMA mmap_size=0");
+            } catch (Exception e) {
+                // PRAGMA 失败必须关连接，否则 WAL 文件锁残留
+                try {
+                    connection.close();
+                } catch (Exception ignored) {
+                    // 关连接失败不掩盖原始失败
+                }
+                throw e;
             }
             return connection;
         } catch (Exception e) {
@@ -135,6 +143,8 @@ public final class SqliteSupport {
         if (normA == 0d || normB == 0d) {
             return Double.NEGATIVE_INFINITY;
         }
-        return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+        double result = dot / (Math.sqrt(normA) * Math.sqrt(normB));
+        // NaN/∞ 输入（如损坏向量）不得以 NaN 混入结果（阈值过滤 NaN < t 恒 false 会放行）
+        return Double.isFinite(result) ? result : Double.NEGATIVE_INFINITY;
     }
 }

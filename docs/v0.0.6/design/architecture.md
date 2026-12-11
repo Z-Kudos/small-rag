@@ -2,7 +2,7 @@
 title: v0.0.6 架构与设计要点（CI/CD、标签、有效期、内存）
 status: draft
 version: 0.0.6
-updated: 2026-11-17
+updated: 2026-12-11
 owners: [zjk]
 template: docs/templates/design.md
 related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-retention.md]
@@ -30,7 +30,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 
 - GitHub Actions：`ci.yml` 先输出 version / environment / image_tags；`publish-image.yml` 推 GHCR；`release.yml` 校验 tag 与 pom 一致后建 Release；`auto-label.yml` 给 PR/Issue 打标签。
 - Gitee Go：流水线位于 `.workflow/`（非 `.gitee/workflows/`）；JDK 25 通过 `maven:3.9-eclipse-temurin-25` 容器构建；PR 打标签调 Gitee Open API，Issue 由 `scripts/gitee-webhook-labeler.py` 处理。
-- 镜像分类：`develop` → `<version>-SNAPSHOT` / `dev-<sha>`；`release/*` → `<version>-rc.<build>`；`main` → `<version>`；tag `vX.Y.Z` → `<version>` + `latest`。
+- 镜像分类：`develop` → `<version>-SNAPSHOT` / `dev-<sha>`；`release/*` → `<version>-rc.<build>`；`main` → `<version>`；tag `vX.Y.Z` → `<version>` + `v<version>` + `latest`（GitHub/Gitee 双平台一致；工作流提取项目版本时必须锚定 `small-rag` artifactId，`grep -m1` 会命中父 POM 版本）。
 
 ### 3.2 文档标签与过滤
 

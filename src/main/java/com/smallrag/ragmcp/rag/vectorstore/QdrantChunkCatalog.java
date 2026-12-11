@@ -74,7 +74,13 @@ public class QdrantChunkCatalog implements ChunkCatalog {
                         result.add(summary);
                     }
                 }
-                offset = response.hasNextPageOffset() ? response.getNextPageOffset() : null;
+                PointId next = response.hasNextPageOffset() ? response.getNextPageOffset() : null;
+                if (next != null && next.equals(offset)) {
+                    log.warn("scroll offset 重复，停止枚举避免死循环: 集合={}",
+                            properties.getCollectionName());
+                    break;
+                }
+                offset = next;
             } while (offset != null);
         } catch (Exception e) {
             throw new IllegalStateException("Qdrant 枚举 chunk 失败: 集合=" + properties.getCollectionName()

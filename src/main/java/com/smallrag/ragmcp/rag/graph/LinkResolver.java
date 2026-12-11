@@ -60,20 +60,14 @@ public final class LinkResolver {
         if (exact != null) {
             return Result.single(exact);
         }
-        // 2) 以当前文档所在目录为基准解析相对路径
+        // 2) 以当前文档所在目录为基准解析相对路径：先拼原始目标再统一归一化，
+        //    预归一化会吞掉 ../ 的上跳语义（normalize 对孤立 .. 是丢弃）
         if (currentSourcePath != null && !currentSourcePath.isBlank()) {
             String parent = Path.of(currentSourcePath).getParent() == null
                     ? "" : Path.of(currentSourcePath).getParent().toString();
-            String resolved = normalize(join(parent, normalizedTarget));
-            String fromCurrentDir = lookupByPath(pathsByDocId, resolved);
+            String fromCurrentDir = lookupByPath(pathsByDocId, join(parent, target));
             if (fromCurrentDir != null) {
                 return Result.single(fromCurrentDir);
-            }
-            // 相对当前目录也可能带 ./
-            String resolvedFromDot = normalize(join(parent, "./" + normalizedTarget));
-            String dotted = lookupByPath(pathsByDocId, resolvedFromDot);
-            if (dotted != null) {
-                return Result.single(dotted);
             }
         }
         // 3) 后缀匹配（按 "/" + target 结尾）

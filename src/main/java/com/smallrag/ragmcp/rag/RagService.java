@@ -115,6 +115,9 @@ public class RagService {
         List<Document> documents;
         try {
             documents = search(query, topK, true, tags, category);
+        } catch (QueryUnavailableException e) {
+            // 熔断打开的专用提示直接透传，不拼展开根因英文信息
+            return e.getMessage();
         } catch (Exception e) {
             log.warn("知识库检索失败: query={}, 原因={}", query, e.toString());
             return "知识库检索失败，请确认 Qdrant 与 Embedding 模型可用：" + rootMessage(e);
@@ -151,10 +154,10 @@ public class RagService {
         if (query == null || query.isBlank()) {
             return List.of();
         }
-        if (knowledgeBaseProbe.isEmpty()) {
-            return List.of();
-        }
-        return queryBreaker.execute(() -> searchInternal(query, topK, expandParents, tags, category));
+        // 探针纳入熔断：探针 RPC 慢/失败也不拖住每次请求（异常时探针自身 fail-open）
+        return queryBreaker.execute(() -> knowledgeBaseProbe.isEmpty()
+                ? List.of()
+                : searchInternal(query, topK, expandParents, tags, category));
     }
 
     /**
@@ -191,23 +194,26 @@ public class RagService {
                 .topK(fetchTopK)
                 .similarityThreshold(properties.getMinScore());
 
-        // Parent-Child 只把子块写入向量库；过滤条件防止混入父块与其它类型的记录
+        // Parent-Child 只把子块写入向量库；过滤条件防止混入父块与其它类型的记录。
+        // 非 Parent-Child 策略排除父块点（PC 切换残留），使过滤与数据形态绑定而非当前配置。
         FilterExpressionBuilder builder = new FilterExpressionBuilder();
-        FilterExpressionBuilder.Op filter = null;
+        FilterExpressionBuilder.Op filter;
         if (parentChild) {
             filter = builder.eq(ChunkingService.FIELD_CHUNK_TYPE, ChunkingService.CHUNK_TYPE_CHILD);
+        } else {
+            filter = builder.in(ChunkingService.FIELD_CHUNK_TYPE,
+                    ChunkingService.CHUNK_TYPE_CHUNK, ChunkingService.CHUNK_TYPE_CHILD);
         }
         if (category != null && !category.isBlank()) {
-            FilterExpressionBuilder.Op categoryFilter = builder.eq(DocumentTags.FIELD_CATEGORY, category.trim());
-            filter = filter == null ? categoryFilter : builder.and(filter, categoryFilter);
+            FilterExpressionBuilder.Op categoryFilter = builder.eq(DocumentTags.FIELD_CATEGORY,
+                    DocumentTags.canonicalCategory(category));
+            filter = builder.and(filter, categoryFilter);
         }
         if (!effectiveTags.isEmpty()) {
             FilterExpressionBuilder.Op tagFilter = builder.in(DocumentTags.FIELD_TAGS, effectiveTags.toArray());
-            filter = filter == null ? tagFilter : builder.and(filter, tagFilter);
+            filter = builder.and(filter, tagFilter);
         }
-        if (filter != null) {
-            request.filterExpression(filter.build());
-        }
+        request.filterExpression(filter.build());
 
         List<Document> documents = vectorStore.similaritySearch(request.build());
         if (documents == null || documents.isEmpty()) {
@@ -287,7 +293,7 @@ public class RagService {
         if (oldPointIds.isPresent()) {
             // 先写新片段：写入失败时旧片段仍然可检索
             requireWritable(progress, "写入新片段");
-            vectorStore.add(documents);
+            addWithRetry(documents, documentId, progress);
             Set<String> stale = new HashSet<>(oldPointIds.get());
             stale.removeAll(newPointIds);
             if (!stale.isEmpty()) {
@@ -299,7 +305,7 @@ public class RagService {
             requireWritable(progress, "删除旧片段");
             vectorStore.delete(new FilterExpressionBuilder().eq("doc_id", documentId).build());
             requireWritable(progress, "写入新片段");
-            vectorStore.add(documents);
+            addWithRetry(documents, documentId, progress);
         }
         log.info("文档已重切: docId={}, strategy={}, chunks={}, parents={}",
                 documentId, chunkingService.strategy(), chunked.chunks().size(), chunked.parentCount());
@@ -392,7 +398,9 @@ public class RagService {
     public void delete(String documentId) {
         requireDocumentId(documentId);
         vectorStore.delete(new FilterExpressionBuilder().eq("doc_id", documentId).build());
-        documentArchive.delete(documentId);
+        if (!documentArchive.delete(documentId)) {
+            log.warn("删除文档时归档删除失败，摘要索引可能残留幽灵条目: docId={}", documentId);
+        }
         log.info("文档已删除: docId={}", documentId);
     }
 
@@ -593,6 +601,21 @@ public class RagService {
     }
 
     /**
+     * 批量写入失败时用确定性 point id 幂等重试一次：覆盖同一批 point，
+     * 避免瞬时故障留下新旧混合态（或先删后写路径下整篇消失）。
+     * 重试前必须复查写栅栏：首次失败后看门狗可能已撤销写权限。
+     */
+    private void addWithRetry(List<Document> documents, String documentId, ReindexListener progress) {
+        try {
+            vectorStore.add(documents);
+        } catch (RuntimeException e) {
+            log.warn("文档写入失败，重试一次: docId={}, 原因={}", documentId, e.toString());
+            requireWritable(progress, "重试写入新片段");
+            vectorStore.add(documents);
+        }
+    }
+
+    /**
      * 写栅栏：看门狗撤销写权限后，旧任务不得再发起 Qdrant 变更。
      */
     private static void requireWritable(ReindexListener progress, String action) {
@@ -716,7 +739,8 @@ public class RagService {
             }
             context.append(' ').append(text).append('\n');
         }
-        return context.toString();
+        // 全部命中都装不进预算（如 maxContextChars < maxChunkChars）时回退友好提示，而非空串
+        return context.isEmpty() ? properties.getEmptyContextAnswer() : context.toString();
     }
 
     /**

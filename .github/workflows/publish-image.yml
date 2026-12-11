@@ -27,6 +27,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Verify tag matches pom version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n '/<artifactId>small-rag<\/artifactId>/{n;s/.*<version>\([^<]*\)<\/version>.*/\1/p}' pom.xml | head -n1)
+          TAG="${GITHUB_REF#refs/tags/v}"
+          if [[ "$VERSION" != "$TAG" ]]; then
+            echo "::error::tag v${TAG} 与 pom 版本 ${VERSION} 不一致"
+            exit 1
+          fi
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -49,7 +61,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION=$(grep -m1 -oP '(?<=<version>)[^<]+' pom.xml)
+          VERSION=$(sed -n '/<artifactId>small-rag<\/artifactId>/{n;s/.*<version>\([^<]*\)<\/version>.*/\1/p}' pom.xml | head -n1)
           SHORT_SHA="${GITHUB_SHA::7}"
           REF="${GITHUB_REF}"
           TAGS=""

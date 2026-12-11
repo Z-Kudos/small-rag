@@ -1,6 +1,5 @@
 package com.smallrag.ragmcp.rag.chunking;
 
-import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -13,10 +12,10 @@ import java.util.Locale;
 /**
  * 从 Markdown 文本中提取链接目标（保留原文，仅作为 metadata 输出）。
  *
- * <p>只提取指向 .md/.markdown 文件的链接（排除绝对 URL、mail/ftp 等），
- * 剥离锚点与查询参数、URL decode、去前导 {@code ./}，按出现顺序去重并
- * 截断到 {@value #MAX_LINKS} 个。提取结果用于图查询（`links_to` 边），
- * 不参与任何切分决策。
+ * <p>inline 链接只保留指向 .md/.markdown 的目标（排除绝对 URL、mail/ftp 等）；
+ * wikilink 保留任意目标（Obsidian 笔记名）。先剥离锚点与查询参数，再做
+ * 百分号解码、去前导 {@code ./}，inline 优先扫描、跨类型统一保序去重并截断到 {@value #MAX_LINKS} 个。
+ * 提取结果用于图查询（`links_to` 边），不参与任何切分决策。
  *
  * @author zjk
  */
@@ -46,7 +45,7 @@ public final class LinkExtractor {
         }
         Set<String> seen = new LinkedHashSet<>();
         for (Matcher matcher = INLINE_LINK.matcher(text); matcher.find();) {
-            normalize(decode(matcher.group(1)), true).ifPresent(seen::add);
+            normalize(matcher.group(1), true).ifPresent(seen::add);
             if (seen.size() >= MAX_LINKS) {
                 return List.copyOf(seen);
             }
@@ -60,12 +59,34 @@ public final class LinkExtractor {
         return List.copyOf(seen);
     }
 
-    private static String decode(String value) {
-        try {
-            return URLDecoder.decode(value, StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException e) {
+    /** 纯百分号解码：仅处理 %XX（UTF-8 字节序），保留 '+'，不做表单解码。 */
+    private static String percentDecode(String value) {
+        if (value == null || !value.contains("%")) {
             return value;
         }
+        StringBuilder result = new StringBuilder(value.length());
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '%' && i + 2 < value.length()) {
+                int hi = Character.digit(value.charAt(i + 1), 16);
+                int lo = Character.digit(value.charAt(i + 2), 16);
+                if (hi >= 0 && lo >= 0) {
+                    bytes.write((hi << 4) + lo);
+                    i += 2;
+                    continue;
+                }
+            }
+            if (bytes.size() > 0) {
+                result.append(bytes.toString(StandardCharsets.UTF_8));
+                bytes.reset();
+            }
+            result.append(c);
+        }
+        if (bytes.size() > 0) {
+            result.append(bytes.toString(StandardCharsets.UTF_8));
+        }
+        return result.toString();
     }
 
     private static Optional<String> normalize(String target, boolean requireMarkdown) {
@@ -81,7 +102,8 @@ public final class LinkExtractor {
         if (query >= 0) {
             trimmed = trimmed.substring(0, query);
         }
-        trimmed = trimmed.strip();
+        // 先剥离原始串上的锚点/查询再解码，避免文件名中编码的 %23/%3F 被误截断
+        trimmed = percentDecode(trimmed.strip()).strip();
         if (trimmed.isEmpty()) {
             return Optional.empty();
         }

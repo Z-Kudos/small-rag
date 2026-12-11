@@ -83,6 +83,10 @@ public class ChunkingReindexRunner implements ApplicationRunner {
             int failed = 0;
             int consecutiveFailures = 0;
             for (ArchivedDocumentSummary summary : pending) {
+                if (Thread.currentThread().isInterrupted()) {
+                    log.warn("启动自动重切被中断，剩余文档留到下次启动");
+                    break;
+                }
                 if (!activity.isHeldBy(label)) {
                     log.error("索引活动锁已丢失，停止启动自动重切，剩余文档留到下次启动");
                     break;

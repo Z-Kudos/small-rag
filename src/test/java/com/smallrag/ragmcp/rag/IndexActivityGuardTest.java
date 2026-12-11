@@ -50,4 +50,11 @@ class IndexActivityGuardTest {
         assertThat(guard.isHeldBy(IndexActivityGuard.SOURCES)).isTrue();
         assertThat(guard.isHeldBy(IndexActivityGuard.reindex("task-1"))).isFalse();
     }
+
+    @Test
+    void isHeldByNullNeverMatches() {
+        assertThat(guard.isHeldBy(null)).isFalse();
+        assertThat(guard.tryAcquire(IndexActivityGuard.SOURCES)).isTrue();
+        assertThat(guard.isHeldBy(null)).isFalse();
+    }
 }

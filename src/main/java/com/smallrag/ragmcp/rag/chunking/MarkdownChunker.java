@@ -43,7 +43,7 @@ public final class MarkdownChunker {
             "^\\s*(?:(?:\\*\\s*){3,}|(?:-\\s*){3,}|(?:_\\s*){3,})$");
     private static final Pattern TABLE_SEPARATOR = Pattern.compile(
             "^\\s*\\|?\\s*:?-{3,}:?\\s*(?:\\|\\s*:?-{3,}:?\\s*)+\\|?\\s*$");
-    private static final Pattern WIKILINK = Pattern.compile("\\[\\[([^\\]|#]+)(?:[#|][^\\]]*)?]]");
+    private static final Pattern WIKILINK = Pattern.compile("\\[\\[([^\\]|#]{1,512})(?:[#|][^\\]]*)?]]");
     private static final Pattern CALLOUT = Pattern.compile("^\\s*>\\s*\\[!.*");
 
     /**
@@ -193,6 +193,8 @@ public final class MarkdownChunker {
             for (Block block : section.blocks()) {
                 float[] vector = vectorByText.get(block.text());
                 if (vector == null) {
+                    // 受保护/超长/标题块不参与分位样本：重置相邻基线，避免跨界对污染阈值
+                    previous = null;
                     continue;
                 }
                 if (previous != null) {
@@ -731,6 +733,7 @@ public final class MarkdownChunker {
         return sections;
     }
 
+    // 仅由标题构成、无非标题块的 section 不产出片段（标题文字仍进入后续 section 的 heading_path）
     private static boolean hasContent(List<Block> blocks) {
         return blocks.stream().anyMatch(block -> block.type() != BlockType.HEADING);
     }

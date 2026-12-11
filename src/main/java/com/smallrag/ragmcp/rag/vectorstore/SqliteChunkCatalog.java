@@ -30,12 +30,12 @@ public class SqliteChunkCatalog implements ChunkCatalog {
     @Override
     public List<ChunkSummary> listChunks(String docId) throws IllegalStateException {
         String sql = "SELECT id, content, metadata FROM small_rag_chunks"
-                + (docId == null ? "" : " WHERE doc_id = ?");
+                + (docId == null || docId.isBlank() ? "" : " WHERE doc_id = ?");
         List<ChunkSummary> result = new ArrayList<>();
         try (Connection connection = SqliteSupport.open(path)) {
             SqliteSupport.ensureSchema(connection);
             try (PreparedStatement select = connection.prepareStatement(sql)) {
-                if (docId != null) {
+                if (docId != null && !docId.isBlank()) {
                     select.setString(1, docId);
                 }
                 try (ResultSet rows = select.executeQuery()) {

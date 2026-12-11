@@ -28,6 +28,8 @@ import java.util.stream.Collectors;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 /**
  * 分位数断点真实语料校准（仅手动运行，不进入常规测试生命周期）：
  *
@@ -93,6 +95,9 @@ class BreakpointPercentileCalibration {
                 }
             }
             weights.sort(Comparator.naturalOrder());
+            // 守卫断言：每档阈值都应切出非空块集（防止空语料/全跳过静默通过）
+            assertThat(weights).as("percentile=%s 的块集不应为空", percentile).isNotEmpty();
+            assertThat(weights).as("percentile=%s 应至少切出 10 块", percentile).hasSizeGreaterThanOrEqualTo(10);
             double mean = weights.stream().mapToInt(Integer::intValue).average().orElse(0);
             int median = weights.isEmpty() ? 0 : weights.get(weights.size() / 2);
             int p90 = weights.isEmpty() ? 0 : weights.get((int) Math.min(weights.size() - 1, weights.size() * 0.9));

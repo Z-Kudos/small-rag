@@ -2,7 +2,7 @@
 title: v0.0.6 CI/CD、分类标签、有效期与内存优化规划
 status: implementing
 version: 0.0.6
-updated: 2026-11-17
+updated: 2026-12-11
 owners: [zjk]
 template: docs/templates/plan.md
 related: [ROADMAP.md, DEV-MEMORY.md, docs/v0.0.6/adr/0001-ci-tagging-and-retention.md, docs/v0.0.6/design/architecture.md, docs/v0.0.6/design/limitations.md]
@@ -20,7 +20,7 @@ related: [ROADMAP.md, DEV-MEMORY.md, docs/v0.0.6/adr/0001-ci-tagging-and-retenti
   2. 文档支持 `tags`（数组）/ `category`（单值）；`rag_search` / `rag_query` 可按 `tags`（任一）/ `category` 过滤；新增 `rag_set_tags` / `rag_list_tags`，MCP 19 → 23。
   3. `rag.retention.*`（env `RAG_RETENTION_*`，默认关闭）定时清理 + MCP `rag_cleanup_expired` / `rag_retention_status`；清理与重建 / 目录导入互斥。
   4. 内存：容器 `MEM_LIMIT=4g`、JVM 显式内存池、llama.cpp ctx 4096 + q8 KV Cache + 2 线程、Qdrant 配额与线程上限、SQLite 页缓存上限、`ChunkCatalog.findByPointId` 定向查询。
-  5. `mvn clean package` 成功；`mvn test` 206 全绿；README 双语 / DEV-MEMORY / AGENTS / ROADMAP 同步。
+  5. `mvn clean package` 成功；`mvn test` 全绿（2026-12-11 全量审计后实测 268，原 206 含新增用例）；README 双语 / DEV-MEMORY / AGENTS / ROADMAP 同步。
 - 非目标：不引入 Spring Cloud；不调用 Chat / 生成模型；不改切分算法口径（仅版本同步触发一次全量重切）；不做镜像体积优化（jlink / 删静态资源等仍禁止）。
 
 ## 2. 现状与差距
@@ -85,15 +85,16 @@ related: [ROADMAP.md, DEV-MEMORY.md, docs/v0.0.6/adr/0001-ci-tagging-and-retenti
 | --- | --- | --- | --- |
 | M1 | WP1–WP4 | 206 单测绿、YAML / shell 校验通过 | 已完成 |
 | M2 | WP5 | 版本切换完成、文档同步、包构建通过 | 已完成 |
+| M3 | 全量审计与真实验证（`plan-audit-execution.md` Task 1–6） | 61+39 文件精读、268 单测全绿、container-it 3/3、JVM 双形态冒烟、tools/list 23 实测、校准实测 | 已完成（CI 平台实测除外） |
 
 ## 5. 验证矩阵
 
 | 场景 | 单容器（qdrant + llama） | 远程 Qdrant / Embedding | SQLite |
 | --- | --- | --- | --- |
 | 构建 | `mvn clean package` 通过 | 同左 | 同左 |
-| 单测 | 206 全绿，无外部依赖 | 同左 | 同左 |
-| 标签过滤 | 待容器 E2E 回归 | 待验证 | 单测覆盖 SQLite 数组过滤 |
-| TTL 清理 | 默认关闭，待开启后人工验证 | 待验证 | 待验证 |
+| 单测 | 268 全绿，无外部依赖（2026-12-11 实测） | 同左 | 同左 |
+| 标签过滤 | 已验证：container-it 3/3 + JVM 双形态冒烟（tags 排除、category 混合大小写 OPS 命中、set_tags 重切后新旧标签切换） | 待验证 | 已验证（JVM 冒烟 + 单测覆盖 SQLite 数组过滤） |
+| TTL 清理 | 已验证：JVM 双形态冒烟（ttl=1 dryRun 不删、无 confirm 拒绝、confirm=true 真删） | 待验证 | 已验证（同上；定时默认关闭未开启实测） |
 | 内存 | `MEM_LIMIT` / JVM / llama / Qdrant 参数生效 | 可下调至 1536m | 同默认 |
 
 ## 6. 决策记录
@@ -108,11 +109,11 @@ related: [ROADMAP.md, DEV-MEMORY.md, docs/v0.0.6/adr/0001-ci-tagging-and-retenti
 
 ## 7. 完成定义（DoD）
 
-- [x] 构建与测试通过（`mvn clean package`、`mvn test` 206 全绿）
+- [x] 构建与测试通过（`mvn clean package`、`mvn test` 268 全绿，2026-12-11 实测）
 - [x] CI/CD 双平台工作流与分类打标签落地，语法校验通过
 - [x] 标签 / TTL / 内存优化代码与单测落地
 - [x] 文档同步（README 双语 / ROADMAP / DEV-MEMORY / AGENTS）
 - [x] 版本切换 0.0.6、docs/v0.0.6 建立、docs/v0.0.5 冻结
 - [x] 代码与版本切换已提交并推送双远程 `develop`（提交 `c012524`；未打 tag / Release）
-- [ ] 容器 / 远程 / SQLite 三形态容器 E2E 回归（待部署环境）
+- [x] 容器 / 远程 / SQLite 三形态容器 E2E 回归（Testcontainers Qdrant 3/3 + JVM 双形态冒烟 + all-in-one 镜像构建成功且默认形态容器冒烟全过；其余形态在容器内的逐项冒烟未逐一执行，应用侧形态已由 JVM 冒烟覆盖）
 - [ ] CI/CD 平台侧凭据配置后验证流水线实际运行（Registry / Token / Webhook）

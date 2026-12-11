@@ -84,12 +84,15 @@ public class ReindexStateStore {
      * 删除任务状态（保留窗口之外的旧任务）。
      *
      * @param taskId 任务 id
+     * @return true 表示后端删除成功；失败只告警并返回 false，保留窗口外的旧任务靠下轮 trim 重试
      */
-    public synchronized void delete(String taskId) {
+    public synchronized boolean delete(String taskId) {
         try {
             backend.delete(taskId);
+            return true;
         } catch (Exception e) {
             log.warn("删除重建任务状态失败: taskId={}, 原因={}", taskId, e.toString());
+            return false;
         }
     }
 }

@@ -78,9 +78,9 @@ public class TagService {
             for (String tag : tags) {
                 tagCounts.merge(tag, 1, Integer::sum);
             }
-            String category = metadata.get(DocumentTags.FIELD_CATEGORY);
-            if (category != null && !category.isBlank()) {
-                categoryCounts.merge(category.trim(), 1, Integer::sum);
+            String category = DocumentTags.canonicalCategory(metadata.get(DocumentTags.FIELD_CATEGORY));
+            if (!category.isEmpty()) {
+                categoryCounts.merge(category, 1, Integer::sum);
             }
         }
 

@@ -137,4 +137,58 @@ class QdrantDocumentPointsPortTest {
         assertThat(result).containsKey("doc-1#p0");
         assertThat(result.get("doc-1#p0").text()).isEqualTo("父块正文");
     }
+
+    @Test
+    void deletePointsGuardsNullEmptyAndInvalidIds() {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantDocumentPointsPort port = new QdrantDocumentPointsPort(client, new QdrantProperties());
+
+        org.assertj.core.api.Assertions.assertThatCode(() -> port.deletePoints(null))
+                .doesNotThrowAnyException();
+        org.assertj.core.api.Assertions.assertThatCode(() -> port.deletePoints(Set.of()))
+                .doesNotThrowAnyException();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> port.deletePoints(Set.of("not-a-uuid")))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void findPointIdsStopsOnRepeatedScrollOffset() {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        UUID pointId = UUID.randomUUID();
+        when(client.scrollAsync(any(Points.ScrollPoints.class)))
+                .thenReturn(Futures.immediateFuture(Points.ScrollResponse.newBuilder()
+                        .addResult(RetrievedPoint.newBuilder()
+                                .setId(PointIdFactory.id(pointId))
+                                .build())
+                        .setNextPageOffset(PointIdFactory.id(pointId))
+                        .build()));
+        QdrantDocumentPointsPort port = new QdrantDocumentPointsPort(client, properties);
+
+        Optional<Set<String>> result = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+                java.time.Duration.ofSeconds(5), () -> port.findPointIds("doc-1"));
+
+        // 重复 offset 中止枚举并回退空集（先删后写），不得在截断集上继续
+        assertThat(result).isEmpty();
+    }
+
+    @Test
+    void cleanupOrphansAbortsOnRepeatedScrollOffset() {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        when(client.deleteAsync(anyString(), any(Filter.class)))
+                .thenReturn(Futures.immediateFuture(Points.UpdateResult.getDefaultInstance()));
+        UUID pointId = UUID.randomUUID();
+        when(client.scrollAsync(any(Points.ScrollPoints.class)))
+                .thenReturn(Futures.immediateFuture(Points.ScrollResponse.newBuilder()
+                        .addResult(point(pointId, "parent", "doc-1#p0"))
+                        .setNextPageOffset(PointIdFactory.id(pointId))
+                        .build()));
+        QdrantDocumentPointsPort port = new QdrantDocumentPointsPort(client, properties);
+
+        // 截断扫描不得驱动删除判定（防误删存活父块）：重复 offset 直接中止清理
+        org.assertj.core.api.Assertions.assertThatThrownBy(port::cleanupOrphans)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("中止孤儿清理");
+    }
 }

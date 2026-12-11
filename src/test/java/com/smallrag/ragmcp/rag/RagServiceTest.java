@@ -818,4 +818,125 @@ class RagServiceTest {
                 .isEqualTo(List.of("rag", "检索"));
         assertThat(captor.getValue().get(0).getMetadata().get("category")).isEqualTo("技术");
     }
+
+    @Test
+    void searchCategoryFilterValueIsLowerCased() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.FIXED);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
+                new QdrantProperties(), () -> false, chunkingService(properties),
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+
+        service.search("任意问题", 4, true, null, "Arch");
+
+        ArgumentCaptor<SearchRequest> request = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(vectorStore).similaritySearch(request.capture());
+        // 存储侧 category 经 DocumentTags 小写化，查询侧必须同步小写才不落空
+        assertThat(request.getValue().getFilterExpression().toString())
+                .contains("arch").doesNotContain("Arch");
+        // 非 Parent-Child 策略也排除父块点（过滤与数据形态绑定）
+        assertThat(request.getValue().getFilterExpression().toString()).contains("chunk_type");
+    }
+
+    @Test
+    void queryReturnsBreakerMessageWhenCircuitOpen() {
+        QueryCircuitBreaker breaker = mock(QueryCircuitBreaker.class);
+        when(breaker.execute(any())).thenThrow(new QueryUnavailableException(
+                "知识库检索暂时不可用（熔断已打开，请稍后重试）", new RuntimeException("call not permitted")));
+        RagProperties properties = new RagProperties();
+        RagService service = new RagService(mock(VectorStore.class), properties, breaker,
+                new QdrantProperties(), () -> false, chunkingService(properties),
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+
+        assertThat(service.query("任意问题", 3))
+                .isEqualTo("知识库检索暂时不可用（熔断已打开，请稍后重试）");
+    }
+
+    @Test
+    void queryFallsBackToEmptyAnswerWhenContextBudgetTooSmall() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        properties.setMaxContextChars(1);
+        Document document = Document.builder()
+                .id(UUID.randomUUID().toString())
+                .text("一段超过预算的正文内容用于触发上下文拼装回退")
+                .metadata(Map.of("source", "unit-test"))
+                .score(0.9)
+                .build();
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(document));
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
+                new QdrantProperties(), () -> false, chunkingService(properties),
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+
+        assertThat(service.query("任意问题", 3)).isEqualTo(properties.getEmptyContextAnswer());
+    }
+
+    @Test
+    void reindexRetriesAddOnceWhenFirstWriteFails() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        when(archive.isEnabled()).thenReturn(true);
+        String docId = UUID.randomUUID().toString();
+        stubArchive(archive, new ArchivedDocument(docId, "重切正文内容，足够形成分块。", Map.of(), null, "2026-12-11T00:00:00Z"));
+        FakeDocumentPointsPort pointsPort = new FakeDocumentPointsPort();
+        pointsPort.findPointIdsResult = Optional.of(Set.of());
+        doThrow(new IllegalStateException("transient write failure")).doNothing()
+                .when(vectorStore).add(anyList());
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
+                new QdrantProperties(), () -> false, chunkingService(properties),
+                archive, pointsPort, mock(EmbeddingModel.class));
+
+        RagService.IngestResult result = service.reindexDocument(docId);
+
+        assertThat(result.documentId()).isEqualTo(docId);
+        verify(vectorStore, times(2)).add(anyList());
+    }
+
+    @Test
+    void reindexRetryRespectsRevokedWriteFence() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        when(archive.isEnabled()).thenReturn(true);
+        String docId = UUID.randomUUID().toString();
+        stubArchive(archive, new ArchivedDocument(docId, "重切正文内容，足够形成分块。", Map.of(), null, "2026-12-11T00:00:00Z"));
+        FakeDocumentPointsPort pointsPort = new FakeDocumentPointsPort();
+        pointsPort.findPointIdsResult = Optional.of(Set.of());
+        doThrow(new IllegalStateException("transient write failure"))
+                .when(vectorStore).add(anyList());
+        ReindexListener listener = mock(ReindexListener.class);
+        when(listener.isWritable()).thenReturn(true, false);
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
+                new QdrantProperties(), () -> false, chunkingService(properties),
+                archive, pointsPort, mock(EmbeddingModel.class));
+
+        // 首次写入前栅栏放行、失败后看门狗撤销：重试必须撞栅栏，不得发出第二次写入
+        assertThatThrownBy(() -> service.reindexArchived(false, listener))
+                .isInstanceOf(ReindexRevokedException.class);
+        verify(vectorStore, times(1)).add(anyList());
+    }
+
+    @Test
+    void reindexFallbackPathRetriesAddAfterDelete() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        when(archive.isEnabled()).thenReturn(true);
+        String docId = UUID.randomUUID().toString();
+        stubArchive(archive, new ArchivedDocument(docId, "回退路径重切正文，足够形成分块。", Map.of(), null, "2026-12-11T00:00:00Z"));
+        // FakeDocumentPointsPort 默认 findPointIdsResult=empty → 走先删后写回退路径
+        doThrow(new IllegalStateException("transient write failure")).doNothing()
+                .when(vectorStore).add(anyList());
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
+                new QdrantProperties(), () -> false, chunkingService(properties),
+                archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+
+        RagService.IngestResult result = service.reindexDocument(docId);
+
+        assertThat(result.documentId()).isEqualTo(docId);
+        verify(vectorStore, times(2)).add(anyList());
+    }
 }

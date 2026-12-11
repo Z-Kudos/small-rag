@@ -166,6 +166,11 @@ public final class SemanticTextChunker {
             if (batch == null || batch.size() != to - from) {
                 throw new IllegalStateException("语义切分失败：Embedding 返回的向量数量与句子数量不一致");
             }
+            for (float[] vector : batch) {
+                if (vector == null) {
+                    throw new IllegalStateException("语义切分失败：Embedding 返回了空向量");
+                }
+            }
             vectors.addAll(batch);
         }
         return vectors;
@@ -294,7 +299,12 @@ public final class SemanticTextChunker {
         }
         char left = current.charAt(current.length() - 1);
         char right = next.charAt(0);
-        return isAsciiWordChar(left) && isAsciiWordChar(right);
+        if (isAsciiWordChar(left) && isAsciiWordChar(right)) {
+            return true;
+        }
+        // 英文句末标点结尾与下句拼接时补空格，避免 "Hello world.Next" 粘连
+        return (left == '.' || left == '!' || left == '?' || left == ';' || left == ':')
+                && isAsciiWordChar(right);
     }
 
     private static boolean isAsciiWordChar(char value) {

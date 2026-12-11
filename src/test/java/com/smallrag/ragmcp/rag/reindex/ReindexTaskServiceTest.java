@@ -442,6 +442,150 @@ class ReindexTaskServiceTest {
         assertThat(failed.finishedAt()).isNotNull();
     }
 
+    @Test
+    void restoreDoesNotClaimRecoveredTaskWhenActivityLockHeldByOthers() throws Exception {
+        String taskId = UUID.randomUUID().toString();
+        stateBackend.save(new ReindexStateStore.PersistedTask(
+                view(taskId, "reindex", "reindexing", 2, 1, 1, 0, "doc-1", null),
+                false, Set.of("doc-1")));
+        when(archive.isEnabled()).thenReturn(true);
+        when(ragService.reindexArchived(anyBoolean(), any(), any()))
+                .thenReturn(new RagService.RebuildResult(2, 2, 0, false));
+
+        IndexActivityGuard guard = new IndexActivityGuard();
+        assertThat(guard.tryAcquire(IndexActivityGuard.SOURCES)).isTrue();
+        try {
+            service = new ReindexTaskService(ragService, archive, properties, qdrantProperties,
+                    new ReindexStateStore(stateBackend), guard);
+
+            // 锁被目录导入占用时不得自称持有恢复任务，但状态仍落盘为 interrupted 可续接
+            assertThat(service.hasRecoveredTask()).isFalse();
+            assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("interrupted");
+        } finally {
+            guard.release(IndexActivityGuard.SOURCES);
+        }
+
+        assertThat(service.resume(taskId).status()).isIn("queued", "reindexing", "completed");
+        assertThat(awaitTerminal(taskId, 5).status()).isEqualTo("completed");
+        verify(ragService).reindexArchived(eq(false), any(), eq(Set.of("doc-1")));
+    }
+
+    @Test
+    void recoveredTaskFlagClearedAfterCancel() {
+        String taskId = UUID.randomUUID().toString();
+        stateBackend.save(new ReindexStateStore.PersistedTask(
+                view(taskId, "reindex", "reindexing", 2, 1, 1, 0, "doc-1", null),
+                false, Set.of("doc-1")));
+        when(archive.isEnabled()).thenReturn(true);
+
+        service = newService();
+        assertThat(service.hasRecoveredTask()).isTrue();
+
+        service.cancel(taskId);
+
+        assertThat(service.hasRecoveredTask()).isFalse();
+    }
+
+    @Test
+    void concurrentDuplicateResumeDoesNotReleaseWinnerLock() throws Exception {
+        properties.getReindex().setStallTimeoutSeconds(1);
+        properties.getReindex().setCheckIntervalSeconds(1);
+        for (int round = 0; round < 3; round++) {
+            String taskId = UUID.randomUUID().toString();
+            InMemoryReindexStateBackend freshBackend = new InMemoryReindexStateBackend();
+            freshBackend.save(new ReindexStateStore.PersistedTask(
+                    view(taskId, "reindex", "reindexing", 1, 0, 0, 0, "doc-1", null),
+                    false, Set.of()));
+            IndexActivityGuard sharedGuard = new IndexActivityGuard();
+            CountDownLatch workerEntered = new CountDownLatch(1);
+            CountDownLatch releaseWorker = new CountDownLatch(1);
+            AtomicInteger executions = new AtomicInteger();
+            when(archive.isEnabled()).thenReturn(true);
+            when(ragService.reindexArchived(anyBoolean(), any(), any())).thenAnswer(invocation -> {
+                executions.incrementAndGet();
+                workerEntered.countDown();
+                releaseWorker.await(10, TimeUnit.SECONDS);
+                return new RagService.RebuildResult(1, 1, 0, false);
+            });
+            ReindexTaskService concurrent = new ReindexTaskService(ragService, archive, properties,
+                    qdrantProperties, new ReindexStateStore(freshBackend), sharedGuard);
+            try {
+                java.util.concurrent.CyclicBarrier barrier = new java.util.concurrent.CyclicBarrier(16);
+                java.util.concurrent.atomic.AtomicInteger successes = new java.util.concurrent.atomic.AtomicInteger();
+                java.util.concurrent.atomic.AtomicInteger rejected = new java.util.concurrent.atomic.AtomicInteger();
+                List<Thread> threads = new java.util.ArrayList<>();
+                for (int i = 0; i < 16; i++) {
+                    Thread t = new Thread(() -> {
+                        try {
+                            barrier.await(5, TimeUnit.SECONDS);
+                            concurrent.resume(taskId);
+                            successes.incrementAndGet();
+                        } catch (IllegalStateException e) {
+                            rejected.incrementAndGet();
+                        } catch (Exception e) {
+                            throw new RuntimeException(e);
+                        }
+                    });
+                    threads.add(t);
+                    t.start();
+                }
+                for (Thread t : threads) {
+                    t.join(10_000);
+                }
+                assertThat(workerEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(successes.get()).isEqualTo(1);
+                assertThat(executions.get()).isEqualTo(1);
+                // 胜者执行期间活动锁必须仍由该任务持有（并发失败者不得释放）
+                assertThat(sharedGuard.isHeldBy(IndexActivityGuard.reindex(taskId))).isTrue();
+                // 看门狗不得被并发失败者致盲：停滞标记须能出现（runningTaskId 未被清除）
+                long stalledDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
+                boolean stalledSeen = false;
+                while (System.nanoTime() < stalledDeadline && !stalledSeen) {
+                    stalledSeen = concurrent.status(taskId).orElseThrow().stalled();
+                    if (!stalledSeen) {
+                        Thread.sleep(100);
+                    }
+                }
+                assertThat(stalledSeen).as("重复 resume 后看门狗仍应标记停滞").isTrue();
+                releaseWorker.countDown();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (System.nanoTime() < deadline
+                        && !"completed".equals(concurrent.status(taskId).orElseThrow().status())) {
+                    Thread.sleep(50);
+                }
+                assertThat(concurrent.status(taskId).orElseThrow().status()).isEqualTo("completed");
+            } finally {
+                releaseWorker.countDown();
+                concurrent.shutdown();
+            }
+        }
+    }
+
+    @Test
+    void shutdownPreservesPendingCancelRequest() throws Exception {        when(archive.isEnabled()).thenReturn(true);
+        when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
+
+        CountDownLatch started = new CountDownLatch(1);
+        when(ragService.reindexArchived(anyBoolean(), any(), any())).thenAnswer(invocation -> {
+            ReindexListener listener = invocation.getArgument(1);
+            listener.onProgress(new ReindexProgress(
+                    ReindexProgress.Stage.REINDEXING, 1, 0, 0, 0, "doc-1", false));
+            started.countDown();
+            Thread.sleep(30_000);
+            return new RagService.RebuildResult(1, 1, 0, false);
+        });
+
+        service = newService();
+        String taskId = service.submit("reindex", false).taskId();
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+        service.cancel(taskId);
+        service.shutdown();
+
+        service = newService();
+        // 关停时已请求取消的意图不得丢失：恢复后应直接 cancelled 而非可续接的 interrupted
+        assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("cancelled");
+    }
+
     private ReindexTaskService.ReindexTaskView awaitTerminal(String taskId, int seconds)
             throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);

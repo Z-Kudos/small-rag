@@ -10,9 +10,7 @@ import com.smallrag.ragmcp.rag.vectorstore.SqliteDocumentPointsPort;
 import com.smallrag.ragmcp.rag.vectorstore.SqliteVectorStore;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.embedding.EmbeddingModel;
-import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.SmartInitializingSingleton;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -33,7 +31,6 @@ import tools.jackson.databind.ObjectMapper;
 public class SqliteVectorStoreConfig {
 
     @Bean
-    @ConditionalOnMissingBean(VectorStore.class)
     public SqliteVectorStore sqliteVectorStore(RagProperties properties, EmbeddingModel embeddingModel) {
         log.info("向量库后端: sqlite {}", properties.getVectorStore().getSqlite().getPath());
         return new SqliteVectorStore(properties, embeddingModel);

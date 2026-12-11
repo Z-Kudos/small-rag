@@ -132,7 +132,9 @@ public final class ChunkGraph {
             }
         }
 
-        return new BuildResult(nodes.values().stream().toList(), edges, warnings);
+        return new BuildResult(nodes.values().stream().toList(),
+                new ArrayList<>(new LinkedHashSet<>(edges)),
+                new ArrayList<>(new LinkedHashSet<>(warnings)));
     }
 
     /**
@@ -148,7 +150,7 @@ public final class ChunkGraph {
             byId.put(node.id(), node);
         }
         String start = resolveSeed(full, seed);
-        if (start == null) {
+        if (start == null || !byId.containsKey(start)) {
             return Optional.empty();
         }
         Map<String, Set<String>> adjacency = new LinkedHashMap<>();
@@ -179,7 +181,17 @@ public final class ChunkGraph {
         List<GraphEdge> edges = full.edges().stream()
                 .filter(e -> visited.contains(e.from()) && visited.contains(e.to()))
                 .toList();
-        return Optional.of(new BuildResult(nodes, edges, full.warnings()));
+        // warnings 只保留访问到 chunk 的（格式 links_ambiguous: chunk=<id> ...），无关文档的不带出
+        List<String> warnings = full.warnings().stream().filter(warning -> {
+            int marker = warning.indexOf("chunk=");
+            if (marker < 0) {
+                return true;
+            }
+            int end = warning.indexOf(' ', marker);
+            String chunkId = warning.substring(marker + 6, end < 0 ? warning.length() : end);
+            return visited.contains(chunkId);
+        }).toList();
+        return Optional.of(new BuildResult(nodes, edges, warnings));
     }
 
     /** 按 seed 字符串解析出节点 id；找不到返回 null。 */
@@ -208,10 +220,10 @@ public final class ChunkGraph {
         if (full.nodes().stream().anyMatch(n -> n.id().equals("document:" + trimmed))) {
             return "document:" + trimmed;
         }
-        // heading_path 模糊匹配 section 节点（含 " > "）
+        // heading_path 模糊匹配 section 节点（含 " > "）；section id 以 "|" 分隔各段
         for (GraphNode node : full.nodes()) {
             if ("section".equals(node.type())
-                    && node.id().endsWith("#" + trimmed)) {
+                    && node.id().endsWith("|" + trimmed)) {
                 return node.id();
             }
         }

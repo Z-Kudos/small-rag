@@ -19,7 +19,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION=$(grep -m1 -oP '(?<=<version>)[^<]+' pom.xml)
+          VERSION=$(sed -n '/<artifactId>small-rag<\/artifactId>/{n;s/.*<version>\([^<]*\)<\/version>.*/\1/p}' pom.xml | head -n1)
           TAG="${GITHUB_REF#refs/tags/v}"
           if [[ "$VERSION" != "$TAG" ]]; then
             echo "::error::tag v${TAG} 与 pom 版本 ${VERSION} 不一致"

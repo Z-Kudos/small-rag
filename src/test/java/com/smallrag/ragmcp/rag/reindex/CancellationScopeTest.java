@@ -99,4 +99,20 @@ class CancellationScopeTest {
 
         verify(chain).proceed(REQUEST);
     }
+
+    @Test
+    void nestedOpenCancelsPreviousScope() {
+        CancellationScope outer = CancellationScope.open();
+        try {
+            CancellationScope inner = CancellationScope.open();
+            try {
+                // 同线程嵌套 open 必须先取消旧作用域，避免旧作用域的在途调用失管
+                assertThat(outer.isCancelled()).isTrue();
+            } finally {
+                inner.close();
+            }
+        } finally {
+            outer.close();
+        }
+    }
 }

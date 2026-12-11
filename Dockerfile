@@ -4,7 +4,7 @@
 ARG MAVEN_IMAGE=docker.io/library/maven:3.9-eclipse-temurin-25
 ARG QDRANT_IMAGE=docker.io/qdrant/qdrant:latest
 ARG JRE_IMAGE=docker.io/library/eclipse-temurin:25-jre
-# llama.cpp 源码版本（GitHub tag）；源码包经 gh-proxy 加速下载
+# llama.cpp 源码版本（GitHub tag）；源码包优先直连 GitHub，代理仅作回退
 ARG LLAMA_CPP_TAG=v0.9.0
 
 # ---------- 构建应用 ----------
@@ -32,14 +32,17 @@ RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.li
 
 RUN set -eu; \
     url="https://github.com/ggml-org/llama.cpp/archive/refs/tags/${LLAMA_CPP_TAG}.tar.gz"; \
-    curl -fL --retry 3 -o /tmp/llama-src.tar.gz "https://gh-proxy.com/${url}" \
-      || curl -fL --retry 3 -o /tmp/llama-src.tar.gz "${url}"; \
+    curl -fL --retry 3 -o /tmp/llama-src.tar.gz "${url}" \
+      || curl -fL --retry 3 -o /tmp/llama-src.tar.gz "https://gh-proxy.com/${url}"; \
     mkdir -p /src && tar -xzf /tmp/llama-src.tar.gz -C /src --strip-components=1
 
 # 只构建 llama-server（Embedding 推理服务）；不需要 libcurl 下载能力（模型由启动脚本提供）
+# GGML_NATIVE=OFF：不把构建机 CPU 指令集编译进产物（镜像分发到异构 CPU 时避免 SIGILL）
+# LLAMA_USE_PREBUILT_UI=OFF：不下载/校验预置 Web UI 资产（纯 Embedding API 用途，构建不依赖 HF 桶可用性）
 RUN cmake -S /src -B /build \
       -DCMAKE_BUILD_TYPE=Release \
-      -DGGML_NATIVE=ON \
+      -DGGML_NATIVE=OFF \
+      -DLLAMA_USE_PREBUILT_UI=OFF \
       -DLLAMA_CURL=OFF \
       -DLLAMA_BUILD_EXAMPLES=OFF \
       -DLLAMA_BUILD_TESTS=OFF \
@@ -114,7 +117,7 @@ USER root
 
 EXPOSE 18080
 
-HEALTHCHECK --interval=30s --timeout=3s --start-period=300s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=3s --start-period=960s --retries=3 \
     CMD bash -c 'exec 3<>/dev/tcp/127.0.0.1/18080' || exit 1
 
 ENTRYPOINT ["/app/entrypoint.sh"]

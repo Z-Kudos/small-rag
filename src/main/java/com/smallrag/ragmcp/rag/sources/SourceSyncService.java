@@ -101,6 +101,7 @@ public class SourceSyncService {
     private volatile boolean running;
     private volatile boolean queued;
     private volatile boolean pendingScan;
+    private volatile boolean pendingForce;
     private volatile Summary lastRun;
     private volatile String lastError;
     private volatile String lastTrigger;
@@ -196,7 +197,7 @@ public class SourceSyncService {
             throw new IllegalStateException("原始文档归档不可用，无法执行目录导入");
         }
         String runId = UUID.randomUUID().toString();
-        if (!scheduleScan("手动")) {
+        if (!scheduleScan("手动", force)) {
             return new Accepted(false, runId, "目录导入已在运行或排队，请稍后用 rag_sync_status 查询");
         }
         return new Accepted(true, runId, "已提交，请用 rag_sync_status 查询进度");
@@ -282,21 +283,33 @@ public class SourceSyncService {
     }
 
     private boolean scheduleScan(String trigger) {
+        return scheduleScan(trigger, false);
+    }
+
+    private boolean scheduleScan(String trigger, boolean force) {
         synchronized (runLock) {
             if (running || queued) {
                 pendingScan = true;
+                if (force) {
+                    pendingForce = true;
+                }
                 log.debug("目录导入已在运行/排队，{} 触发将在本轮后补扫", trigger);
                 return false;
             }
             queued = true;
+            // 或运算保留：运行中 syncAsync(true) 已登记的 force 升级不得被补扫的 false 冲掉
+            pendingForce = pendingForce || force;
         }
         lastTrigger = trigger;
         try {
             scheduler.execute(() -> {
+                boolean scanForce;
                 synchronized (runLock) {
                     queued = false;
+                    scanForce = pendingForce;
+                    pendingForce = false;
                 }
-                runScheduled(trigger);
+                runScheduled(trigger, scanForce);
             });
         } catch (RejectedExecutionException e) {
             synchronized (runLock) {
@@ -308,9 +321,9 @@ public class SourceSyncService {
         return true;
     }
 
-    private void runScheduled(String trigger) {
+    private void runScheduled(String trigger, boolean force) {
         try {
-            Summary summary = sync(false);
+            Summary summary = sync(force);
             log.info("{}目录导入完成: {}", trigger, summary);
         } catch (Exception e) {
             log.warn("{}目录导入失败: {}", trigger, e.toString());
@@ -358,7 +371,7 @@ public class SourceSyncService {
 
         for (Candidate candidate : candidates) {
             if (!activity.isHeldBy(ACTIVITY_LABEL)) {
-                // 分布式模式下租约可能已被其他副本接管；立即停止，避免双写
+                // 进程内活动锁已被释放/接管（看门狗撤销或关停）时立即停止，避免双写
                 throw new IllegalStateException("索引活动锁已丢失，停止目录导入");
             }
             if (limit > 0 && processed >= limit) {
@@ -395,7 +408,7 @@ public class SourceSyncService {
 
                 byte[] bytes = Files.readAllBytes(candidate.path());
                 String sha256 = sha256(bytes);
-                if (!force && known != null && known.sha256().equals(sha256)) {
+                if (!force && known != null && sha256.equals(known.sha256())) {
                     // 内容未变，只更新时间戳，避免下一轮反复读取
                     files.put(candidate.key(), new SourceStateStore.FileState(
                             known.documentId(), candidate.rootKey(), candidate.rootPath(),
@@ -403,7 +416,7 @@ public class SourceSyncService {
                     skipped++;
                     continue;
                 }
-                if (!force && tombstone != null && tombstone.sha256().equals(sha256)) {
+                if (!force && tombstone != null && sha256.equals(tombstone.sha256())) {
                     // 手动删除后源文件未变：保持删除状态，只更新墓碑时间戳
                     ignored.put(candidate.key(), new SourceStateStore.IgnoredFile(
                             tombstone.documentId(), candidate.rootKey(), candidate.rootPath(),
@@ -411,18 +424,18 @@ public class SourceSyncService {
                     skipped++;
                     continue;
                 }
-                if (tombstone != null) {
-                    ignored.remove(candidate.key());
-                }
-
                 String text = new String(bytes, StandardCharsets.UTF_8);
                 if (text.startsWith("\uFEFF")) {
                     text = text.substring(1);
                 }
                 if (text.isBlank()) {
+                    // 先判空白再摘墓碑：已墓碑文件变空时保留墓碑，避免空文件被当新文件反复尝试
                     skipped++;
                     log.debug("跳过空白源文件: {}", candidate.path());
                     continue;
+                }
+                if (tombstone != null) {
+                    ignored.remove(candidate.key());
                 }
 
                 String documentId = known != null

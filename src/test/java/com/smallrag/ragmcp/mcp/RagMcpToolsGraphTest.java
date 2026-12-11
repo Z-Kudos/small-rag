@@ -144,4 +144,33 @@ class RagMcpToolsGraphTest {
 
         assertThat(json).contains("confirm=true");
     }
+
+    @Test
+    void ragGraphSeedMissReturnsParseableErrorJson() throws Exception {
+        String json = tools.ragGraph("doc:不存在的文档-id", 1, null);
+
+        // seed 未命中必须返回合法 JSON 且带回 seed（此前返回未拼接的字面量文本）
+        var node = new tools.jackson.databind.ObjectMapper().readTree(json);
+        assertThat(node.path("error").stringValue()).contains("不存在的文档-id");
+    }
+
+    @Test
+    void ragSearchExpandGraphToleratesMissingHeadingMetadata() {
+        var hit = org.springframework.ai.document.Document.builder()
+                .id("point-1").text("正文片段")
+                .metadata(Map.of("doc_id", "doc-1")).build();
+        when(ragService.search("q", 4, true, null, null)).thenReturn(List.of(hit));
+
+        String json = tools.ragSearch("q", 4, true, true, null, null);
+
+        assertThat(json).contains("\"graph\"").contains("\"hitCount\":1")
+                .doesNotContain("\"error\"");
+    }
+
+    @Test
+    void ragChunksBlankDocumentIdRejected() {
+        String json = tools.ragChunks(" ", null);
+
+        assertThat(json).contains("documentId 不能为空");
+    }
 }

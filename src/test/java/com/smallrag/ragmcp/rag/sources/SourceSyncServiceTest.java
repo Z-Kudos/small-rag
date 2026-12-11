@@ -279,6 +279,52 @@ class SourceSyncServiceTest {
     }
 
     @Test
+    void syncAsyncForceReindexesUnchangedFiles() throws Exception {
+        write(notes, "a.md", "AAA");
+        assertThat(service.sync(false).indexed()).isEqualTo(1);
+
+        // force=true 必须透传到异步扫描：未变更文件也要重新切分（此前被丢弃为增量）
+        assertThat(service.syncAsync(true).accepted()).isTrue();
+        SourceSyncService.Status status = awaitLastRun(5);
+        // awaitLastRun 可能先拿到上一轮同步结果，继续等到本轮 updated 出现
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline
+                && (status.lastRun() == null || status.lastRun().updated() != 1)) {
+            Thread.sleep(50);
+            status = service.status();
+        }
+        assertThat(status.lastRun().updated()).isEqualTo(1);
+        verify(ragService, times(2)).upsert(anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void syncAsyncForceRequestedDuringRunningScanIsNotLost() throws Exception {
+        write(notes, "a.md", "AAA");
+        java.util.concurrent.CountDownLatch upsertEntered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch releaseUpsert = new java.util.concurrent.CountDownLatch(1);
+        when(ragService.upsert(anyString(), anyString(), anyMap())).thenAnswer(invocation -> {
+            upsertEntered.countDown();
+            releaseUpsert.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            return new RagService.IngestResult(invocation.getArgument(0), 1, 0);
+        });
+
+        assertThat(service.syncAsync(false).accepted()).isTrue();
+        assertThat(upsertEntered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        // 扫描运行中请求 force：已在运行则排队补扫，force 升级不得在补扫调度时丢失
+        service.syncAsync(true);
+        releaseUpsert.countDown();
+
+        SourceSyncService.Status status = awaitLastRun(5);
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline
+                && (status.lastRun() == null || status.lastRun().updated() != 1)) {
+            Thread.sleep(50);
+            status = service.status();
+        }
+        assertThat(status.lastRun().updated()).as("补扫必须以 force 执行").isEqualTo(1);
+    }
+
+    @Test
     void watcherTriggersScanOnFileChanges() throws Exception {
         properties.getSources().setScanOnStartup(false);
         properties.getSources().setScanIntervalSeconds(0);

@@ -162,6 +162,24 @@ class RagMcpToolsTest {
                 .contains("\"textLength\":12");
     }
 
+    @Test
+    void reindexBlankDocumentIdIsRejectedNotFullRebuild() {
+        assertThat(tools.ragReindex(" ")).contains("documentId");
+        verifyNoInteractions(ragService, reindexTaskService);
+    }
+
+    @Test
+    void searchBreakerOpenReturnsFriendlyMessageWithoutRootCause() {
+        when(ragService.search("q", 4, true, null, null)).thenThrow(
+                new com.smallrag.ragmcp.rag.QueryUnavailableException(
+                        "知识库检索暂时不可用（熔断已打开，请稍后重试）",
+                        new RuntimeException("call not permitted in breaker")));
+
+        assertThat(tools.ragSearch("q", 4, true, null, null, null))
+                .contains("熔断已打开")
+                .doesNotContain("call not permitted");
+    }
+
     private static ReindexTaskService.ReindexTaskView taskView(String taskId, String status, int percent) {
         return new ReindexTaskService.ReindexTaskView(taskId, "rebuild", status, 4, 2, 2, 0,
                 percent, "doc-1", "2026-11-06T12:00:00Z", false, false,

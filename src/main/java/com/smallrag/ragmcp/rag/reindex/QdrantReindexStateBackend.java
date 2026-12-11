@@ -3,8 +3,11 @@ package com.smallrag.ragmcp.rag.reindex;
 import com.smallrag.ragmcp.config.QdrantProperties;
 import io.qdrant.client.PointIdFactory;
 import io.qdrant.client.QdrantClient;
+import io.qdrant.client.grpc.Collections.CollectionInfo;
+import io.qdrant.client.grpc.Collections.CollectionParams;
 import io.qdrant.client.grpc.Collections.Distance;
 import io.qdrant.client.grpc.Collections.VectorParams;
+import io.qdrant.client.grpc.Collections.VectorsConfig;
 import io.qdrant.client.grpc.Common.Condition;
 import io.qdrant.client.grpc.Common.FieldCondition;
 import io.qdrant.client.grpc.Common.Filter;
@@ -27,6 +30,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -59,7 +63,8 @@ public final class QdrantReindexStateBackend implements ReindexStateBackend {
     private final QdrantClient client;
     private final ObjectMapper objectMapper;
     private final String collection;
-    private final long timeoutMs;
+    private final long initTimeoutMs;
+    private final long requestTimeoutMs;
     private final AtomicBoolean collectionReady = new AtomicBoolean();
 
     public QdrantReindexStateBackend(ObjectMapper objectMapper, QdrantProperties properties,
@@ -67,7 +72,8 @@ public final class QdrantReindexStateBackend implements ReindexStateBackend {
         this.objectMapper = objectMapper;
         this.client = client;
         this.collection = properties.getCollectionName() + COLLECTION_SUFFIX;
-        this.timeoutMs = Math.max(2_000L, properties.getInitTimeoutMs());
+        this.initTimeoutMs = Math.max(2_000L, properties.getInitTimeoutMs());
+        this.requestTimeoutMs = Math.max(2_000L, properties.getRequestTimeoutMs());
     }
 
     @Override
@@ -90,8 +96,8 @@ public final class QdrantReindexStateBackend implements ReindexStateBackend {
                 if (offset != null) {
                     request.setOffset(offset);
                 }
-                ScrollResponse response = client.scrollAsync(request.build())
-                        .get(timeoutMs, TimeUnit.MILLISECONDS);
+                ScrollResponse response = await(client.scrollAsync(request.build()),
+                        requestTimeoutMs, "读取重建任务状态失败");
                 for (RetrievedPoint point : response.getResultList()) {
                     ReindexStateStore.PersistedTask task = readTask(point);
                     if (task != null) {
@@ -130,8 +136,8 @@ public final class QdrantReindexStateBackend implements ReindexStateBackend {
     public void delete(String taskId) {
         ensureCollection();
         try {
-            client.deleteAsync(collection, List.of(PointIdFactory.id(taskPointId(taskId))))
-                    .get(timeoutMs, TimeUnit.MILLISECONDS);
+            await(client.deleteAsync(collection, List.of(PointIdFactory.id(taskPointId(taskId)))),
+                    requestTimeoutMs, "删除重建任务状态失败: " + taskId);
         } catch (Exception e) {
             invalidate();
             throw new IllegalStateException("删除重建任务状态失败: " + taskId, e);
@@ -140,7 +146,7 @@ public final class QdrantReindexStateBackend implements ReindexStateBackend {
 
     private void upsert(PointStruct point) {
         try {
-            client.upsertAsync(collection, List.of(point)).get(timeoutMs, TimeUnit.MILLISECONDS);
+            await(client.upsertAsync(collection, List.of(point)), requestTimeoutMs, "写入重建任务状态失败");
         } catch (Exception e) {
             invalidate();
             throw new IllegalStateException("写入重建任务状态失败: " + collection, e);
@@ -171,25 +177,58 @@ public final class QdrantReindexStateBackend implements ReindexStateBackend {
         }
     }
 
+    /**
+     * 等待异步结果；中断时恢复中断标志再抛出（裸 Future.get 会清除标志，
+     * 上层只告警会延迟到下一篇才发现撤销）。
+     */
+    private <T> T await(Future<T> future, long timeout, String action) {
+        try {
+            return future.get(timeout, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(action + ": " + collection, e);
+        } catch (Exception e) {
+            throw new IllegalStateException(action + ": " + collection, e);
+        }
+    }
+
+    /** 已存在状态集合时校验向量配置（期望 1 维 Dot），不符快速失败避免检查点无限失败循环。 */
+    private void verifyStateCollection() {
+        CollectionInfo info = await(client.getCollectionInfoAsync(collection), initTimeoutMs, "读取状态集合信息失败");
+        VectorParams params = null;
+        if (info.hasConfig()) {
+            CollectionParams collectionParams = info.getConfig().getParams();
+            if (collectionParams.hasVectorsConfig()
+                    && collectionParams.getVectorsConfig().getConfigCase() == VectorsConfig.ConfigCase.PARAMS) {
+                params = collectionParams.getVectorsConfig().getParams();
+            }
+        }
+        if (params == null || params.getSize() != 1 || params.getDistance() != Distance.Dot) {
+            throw new IllegalStateException(
+                    "重建任务状态集合维度/距离不符（期望 1 维 Dot，实际 size="
+                            + (params == null ? "null" : params.getSize()) + "）: " + collection);
+        }
+    }
+
     private void ensureCollection() {
         if (collectionReady.get()) {
             return;
         }
         try {
-            Boolean exists = client.collectionExistsAsync(collection)
-                    .get(timeoutMs, TimeUnit.MILLISECONDS);
-            if (!Boolean.TRUE.equals(exists)) {
+            Boolean exists = await(client.collectionExistsAsync(collection), initTimeoutMs, "检查状态集合失败");
+            if (Boolean.TRUE.equals(exists)) {
+                verifyStateCollection();
+            } else {
                 try {
-                    client.createCollectionAsync(collection, VectorParams.newBuilder()
+                    await(client.createCollectionAsync(collection, VectorParams.newBuilder()
                                     .setSize(1)
                                     .setDistance(Distance.Dot)
-                                    .build())
-                            .get(timeoutMs, TimeUnit.MILLISECONDS);
+                                    .build()), initTimeoutMs, "创建状态集合失败");
                     log.info("重建任务状态集合创建成功: {}", collection);
                 } catch (Exception createError) {
                     // 并发创建：另一个实例已经建好，视为成功
-                    boolean nowExists = Boolean.TRUE.equals(client.collectionExistsAsync(collection)
-                            .get(timeoutMs, TimeUnit.MILLISECONDS));
+                    boolean nowExists = Boolean.TRUE.equals(
+                            await(client.collectionExistsAsync(collection), initTimeoutMs, "检查状态集合失败"));
                     if (!nowExists) {
                         throw createError;
                     }

@@ -2,7 +2,7 @@
 title: DEV-MEMORY
 status: done
 version: 0.0.6
-updated: 2026-11-17
+updated: 2026-12-11
 owners: [zjk]
 related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 ---
@@ -18,7 +18,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - 上一版：`v0.0.5`（已发布 2026-11-12，`main` tag `v0.0.5`，切片图谱与编辑管理，MCP 19 工具）；`v0.0.4`（多形态部署）；`v0.0.3`（已封存，`cloud-rag`）。
 - 主题：**CI/CD 与分类打标签、向量数据有效期、内存优化**——补齐双平台流水线与镜像分类标签、文档标签过滤检索、TTL 定时/手动清理、容器与运行时内存治理；MCP 19 → 23。
 - 规划：[`docs/v0.0.6/plan.md`](docs/v0.0.6/plan.md)；ADR：[`docs/v0.0.6/adr/0001-ci-tagging-and-retention.md`](docs/v0.0.6/adr/0001-ci-tagging-and-retention.md)。
-- 状态：**v0.0.6 开发中**；`mvn clean package` 通过、206 单测全绿、YAML / shell 语法校验通过；v0.0.5 已发布并冻结（`main` + tag `v0.0.5`）。
+- 状态：**v0.0.6 开发中**；2026-12-11 完成全量审计（分支 `feature/v0.0.6-audit-verification`）：`mvn clean package` 通过、**268** 单测全绿（较审计前 206 新增净 62 用例）、真实环境验证通过（container-it 3/3、JVM 双形态冒烟 16 项断言、tools/list 实测 23、语义校准实测）；v0.0.5 已发布并冻结（`main` + tag `v0.0.5`）。
 - 提交与推送：代码与版本切换提交 `c012524`（Conventional Commits）已推送 Gitee `origin/develop` 与 GitHub `github/develop`，两端 `refs/heads/develop` 一致；**未打 tag / Release**（本次是开始 0.0.6 开发，不是发布）。
 - 会话归档：本次开发会话在文档收尾后归档；后续接续从本文件、`docs/v0.0.6/plan.md` 与 ADR-0001 入手。
 - 文档：`README.md`（简体中文）/ `README.en.md`（English）；设计/ADR 在 `docs/v0.0.6/`（当前开发）；`docs/v0.0.5/`、`docs/v0.0.4/`、`docs/v0.0.3/` 冻结。
@@ -27,8 +27,8 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 ## 2. 构建与验证
 
 - JDK 25；`mvn clean package` 单模块产出 `target/small-rag-0.0.6.jar`。
-- 单测：`mvn test`，**206** 个测试全绿，不依赖外部服务。MCP 启动时注册 **23** 个工具（原 19 + 标签 2 + 有效期 2）。
-- 容器 E2E：`mvn verify -Pcontainer-it`，Qdrant Testcontainers **3** 个测试全绿。
+- 单测：`mvn test`，**268** 个测试全绿，不依赖外部服务。MCP 启动时注册 **23** 个工具（原 19 + 标签 2 + 有效期 2），已以 tools/list 实测核对。
+- 容器 E2E：`mvn verify -Pcontainer-it`，Qdrant Testcontainers **3** 个测试全绿（2026-12-11 本机 Podman 实测：`podman system service` socket + `DOCKER_HOST` + `TESTCONTAINERS_RYUK_DISABLED=true`）。
 - 本机 Docker Hub 受限时可用 `-Dsmallrag.qdrant.image=docker.1ms.run/qdrant/qdrant:latest` 覆盖镜像。
 
 ## 3. 运行形态
@@ -71,7 +71,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 
 - GitHub Actions：`.github/workflows/ci.yml`（版本/环境/镜像标签分类 + 单测 + Testcontainers E2E）、`publish-image.yml`（GHCR 分类打标签）、`release.yml`（tag 校验 + GitHub Release）、`auto-label.yml`（PR 路径 + Conventional Commit / Issue 关键词打标签，配置 `.github/labeler.yml`）。
 - Gitee Go：`.workflow/CIPipeline.yml`、`.workflow/LabelPipeline.yml`（Gitee 路径是 `.workflow/` 而非 `.gitee/workflows/`；JDK 25 通过 `maven:3.9-eclipse-temurin-25` 容器构建，因 Gitee build@maven 最高 JDK 17）。PR/Issue 打标签另见 `scripts/gitee-webhook-labeler.py`。
-- 镜像分类：develop→`*-SNAPSHOT` / `dev-<sha>`，release/*→`*-rc.<build>`，main→`<version>`，tag `vX.Y.Z`→`<version>`+`latest`。
+- 镜像分类：develop→`*-SNAPSHOT` / `dev-<sha>`，release/*→`*-rc.<build>`，main→`<version>`，tag `vX.Y.Z`→`<version>`+`v<version>`+`latest`（GitHub/Gitee 一致；提取项目版本必须锚定 `small-rag` artifactId，`grep -m1 '<version>'` 会命中父 POM）。
 - 内存优化：容器 `MEM_LIMIT=4g`；JVM 显式 `-Xmx1024m` + metaspace/direct/stack 上限（替代 `MaxRAMPercentage=75`）；llama.cpp ctx 8192→4096 + q8 KV Cache + 2 线程；Qdrant 常驻内存 60% 与各线程数上限；SQLite `cache_size=-4000` / `mmap_size=0`；`ChunkCatalog.findByPointId` 定向查询替代全库扫描；snippet 先截断再归一化。
 
 ### 4.3 重建任务与单机互斥
@@ -101,24 +101,22 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - **Spring 多构造器 bean** 必须给 Spring 用的构造器加 `@Autowired`（`QueryCircuitBreaker`、`ReindexStateStore`），否则 Spring 报 “No default constructor found”。
 - **Jackson 3**：import 一律 `tools.jackson.*`；`com.fasterxml.jackson.*` 编译失败。
 - **Lombok**：JDK 23+ 需 `<maven.compiler.proc>full</maven.compiler.proc>`。
-- **依赖源**：`pom.xml` 首位 `aliyun-public`，`spring-milestones` 回退；容器构建用 `docker/maven-settings.xml`（`mirrorOf=*,!spring-milestones`）。
+- **依赖源**：`pom.xml` 首位 `aliyun-public`，`spring-milestones` 回退（仅 `<repositories>`；`<pluginRepositories>` 仅阿里云）；工作流提取项目版本必须锚定 `small-rag` artifactId 后一行（`grep -m1 '<version>'` 命中父 POM `4.2.0-RC1`）；容器构建用 `docker/maven-settings.xml`（`mirrorOf=*,!spring-milestones`）。
 - **Qdrant**：gRPC 6334；`Document` id 必须 UUID；集合初始化 fail-soft，维度不一致 fail-fast；deadline 用 `rag.qdrant.request-timeout-ms`。
 - **状态集合隔离**：`<collection>_reindex_state` 不并入主集合，否则污染空库探活、检索与 `rag_rebuild` 清理。
 - **MCP**：`McpSyncServerCustomizer` 已被 WebMVC 自动配置占用，不要自定义；instructions 走 `spring.ai.mcp.server.*`。
 - **Dockerfile** 无 `# syntax=`；`docker/*.sh` 必须 LF；`.env` 只放模板值。
 - **切分签名**：`ChunkingSignature` 版本与项目版本同步（当前 `v0.0.6`）；只改算法不升版本，旧索引不会自动重切。
 - **Embedding 超时**：`EMBEDDING_CONNECT_TIMEOUT_MS=10000`、`EMBEDDING_READ_TIMEOUT_MS=120000`；`spring.http.client.*` 不生效。
-- **归档摘要索引**：内容陈旧但 id 集合一致时可能保留旧签名。
+- **归档摘要索引**：启动时按文件指纹（size+mtime）比对重建，同 id 外部替换可检出；运行期外部改文件在重启前不可见。
 - **目录导入**：watcher 受 inotify 限制；label 变化生成新 id；`lastRun` 不持久化。
 
 ## 6. 待办
 
-- v0.0.6（开发中）：CI/CD（Gitee Go `.workflow/` + GitHub Actions 四工作流）、文档标签与过滤、TTL 定时/手动清理、内存优化；206 单测全绿，`mvn clean package` 通过；`ChunkingSignature=v0.0.6` 升级触发一次全量重切（归档兜底）。
-- v0.0.5：已发布（2026-11-12）；WP0–WP5 完成，190 单测 + 本机 JVM 冒烟；Qdrant Testcontainers E2E 3 全绿；容器冒烟（Qdrant+llama 本地 all-in-one 默认形态）**通过**（镜像 `small-rag:0.0.5`，首启 GGUF 下载后 health=200，ingest/search/query/delete 全通）；容器冒烟其余三形态推迟（内存）。
-- 镜像默认 `EMBEDDING_DIMENSION=1024`（与默认 Qwen3-Embedding-0.6B 输出一致）；之前裸 `podman run` 会错配 1536 → 入库报 `expected dim: 1536, got 1024`，已改。podman 最小镜像格式是 OCI，`HEALTHCHECK` 在 OCI 下被忽略（docker 格式/compose 不受影响）。
+- v0.0.6 全量审计已完成（2026-12-11，分支 `feature/v0.0.6-audit-verification`，未合并/未打 tag）：61 主代码 + 39 测试文件逐文件精读（8 组子代理 + 主代理复核），修复 Batch A–H（MCP 坏 JSON/NPE、配置 fail-fast、category 大小写、重试栅栏、TTL/归档指纹、force 透传、CI 版本提取等）；单测 206→268 全绿。真实验证：`mvn test`/`clean package`、container-it 3/3（Podman）、JVM 双形态冒烟（SQLite + Qdrant，均 + Ollama）16 项断言全过、tools/list 23 实测、语义校准实测。证据与结论见 [`docs/v0.0.6/design/audit-verification.md`](docs/v0.0.6/design/audit-verification.md) §10 与 [`docs/v0.0.6/plan.md`](docs/v0.0.6/plan.md) §7。
+- 未完成：CI/CD 平台侧实测（GitHub/Gitee 凭据与 Registry 未提供，工作流仅本地 YAML/脚本校验）。all-in-one 镜像已构建成功（`-DLLAMA_USE_PREBUILT_UI=OFF` 修复首轮 UI 资产失败）且默认形态容器冒烟全过；其余三形态在容器内未逐项执行（应用侧已由 JVM 双形态冒烟覆盖），镜像快照不含最后的并发 resume 修复（`30fc6e2`，已有单测覆盖）。
+- 延期项（已记录，不阻塞当前版本）：单篇写不走活动锁（limitations W1）、签名缺 Embedding 模型身份与 overlap 单位口径（W2，需版本决议）、`persistIndex` 全量 stat、`QDRANT_IMAGE` 钉版、Gitee token 传递方式、时序敏感测试容忍、归档运行时不可写降级、状态后端检查点写放大。
 - 需要多副本时使用 `~/Projects/cloud-rag`。
 - **不做镜像体积优化**：`jlink` 定制运行时、删 `/qdrant/static`、排除 QUIC native 等一律不实施。
-- 技术栈轻量化方向（依赖面收敛 / 嵌入式向量库 / 去 Spring Boot / 合并抽象层）已讨论：嵌入式向量库以 **SQLite 可选后端**形式进入 WP4（纯 Java 余弦，无 JNI）；其余（去 Spring AI / 去 Spring Boot）仍暂不实施。
-- 多形态部署（WP4，代码已完成）：同一镜像四形态——① 远程 Qdrant + 远程 Embedding；② 本地 Qdrant + 本地 llama（默认）；③ SQLite + 远程 Embedding；④ SQLite + 本地 llama。开关：`VECTOR_STORE_TYPE`（默认 qdrant）、`QDRANT_ENABLED`、`LLAMA_ENABLED`；sqlite 规模护栏 <5 万片段；任务状态落 `SQLITE_PATH` 的 `reindex_state` 表；切后端按 `IndexNamespaces` 隔离切分签名，归档触发一次全量重建。158 单测绿；本机 JVM 冒烟（sqlite + 本地 ollama Qwen3-Embedding-0.6B）ingest → search → rag_query 通过，重启不重灌。
-- **spring.ai.vectorstore.type 必须与 rag.vector-store.type 同步**（已在 application.yml 用同一 env 绑定），否则 Spring AI Qdrant 自动装配会另建 QdrantVectorStore 与 SQLite 后端竞争，且按参数名解析覆盖 SQLite Bean。
-- **待办**：容器构建（本机内存不足，避免 docker build / llama.cpp 编译）+ 四形态冒烟 + `mvn verify -Pcontainer-it` 回归；恢复后第一件事是容器验证。
+- 技术栈轻量化方向（依赖面收敛 / 嵌入式向量库 / 去 Spring Boot / 合并抽象层）已讨论：嵌入式向量库已以 **SQLite 可选后端**形式落地；其余（去 Spring AI / 去 Spring Boot）仍暂不实施。
+- **spring.ai.vectorstore.type 必须与 rag.vector-store.type 同步**（已在 application.yml 用同一 env 绑定），否则 Spring AI Qdrant 自动装配会另建 QdrantVectorStore 与 SQLite 后端竞争。

@@ -30,14 +30,14 @@ public class TagMcpTools {
      * 设置或清空一篇文档的标签与分类。标签会写入归档元数据并按当前切分签名整篇重切。
      *
      * @param documentId 文档 id（UUID），来自 rag_search / rag_list
-     * @param tags       逗号分隔的标签，如 "架构,部署"；传空字符串表示清空标签
+     * @param tags       逗号分隔的标签，如 "架构,部署"；传空字符串表示清空标签，null 表示不改动
      * @param category   分类（单值），如 "运维"；传空字符串表示清空分类
      * @return 包含 documentId、chunkCount、parentCount 的 JSON
      */
     @McpTool(name = "rag_set_tags", description = "设置文档的分类与标签（逗号分隔），写入归档后整篇重切，使 rag_search/rag_query 可按 tags/category 过滤")
     public String ragSetTags(
             @McpToolParam(description = "文档 id（UUID），来自 rag_search / rag_list", required = true) String documentId,
-            @McpToolParam(description = "逗号分隔的标签，如 '架构,部署'；传空串清空", required = true) String tags,
+            @McpToolParam(description = "逗号分隔的标签，如 '架构,部署'；传空串清空，null 表示不改动", required = false) String tags,
             @McpToolParam(description = "分类（单值），如 '运维'；传空串清空；可为 null 表示不改动", required = false) String category) {
         try {
             RagService.IngestResult result = tagService.setTags(documentId, tags, category);

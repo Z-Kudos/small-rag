@@ -80,31 +80,6 @@ public final class DocumentTags {
         }
     }
 
-    /**
-     * 在已落库的 Document 元数据上做本地匹配（供不支持服务端过滤的回退路径使用）。
-     */
-    public static boolean matches(Map<String, Object> metadata, List<String> tags, String category) {
-        if (metadata == null) {
-            return false;
-        }
-        if (category != null && !category.isBlank()
-                && !category.trim().equalsIgnoreCase(single(metadata.get(FIELD_CATEGORY)))) {
-            return false;
-        }
-        if (tags == null || tags.isEmpty()) {
-            return true;
-        }
-        Set<String> actual = new LinkedHashSet<>();
-        collect(actual, metadata.get(FIELD_TAGS));
-        collect(actual, metadata.get(FIELD_FRONTMATTER_TAGS));
-        for (String expected : tags) {
-            if (actual.contains(expected)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private static void collect(Set<String> out, Object value) {
         if (value == null) {
             return;
@@ -136,9 +111,14 @@ public final class DocumentTags {
             return "";
         }
         if (value instanceof Collection<?> collection) {
-            return collection.isEmpty() ? "" : String.valueOf(collection.iterator().next()).trim();
+            return collection.isEmpty() ? "" : canonicalCategory(String.valueOf(collection.iterator().next()));
         }
-        return String.valueOf(value).trim().toLowerCase(Locale.ROOT);
+        return canonicalCategory(String.valueOf(value));
+    }
+
+    /** category 的规范形态：trim + 小写；存储、过滤与统计统一使用。 */
+    public static String canonicalCategory(String category) {
+        return category == null ? "" : category.trim().toLowerCase(Locale.ROOT);
     }
 
     /** 给外部构造过滤条件时用的不可变副本。 */

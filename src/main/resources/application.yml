@@ -9,8 +9,8 @@ management:
         include: health
   endpoint:
     health:
-      show-details: always
-      show-components: always
+      show-details: never
+      show-components: never
 
 spring:
   application:
@@ -76,7 +76,7 @@ rag:
     delete-orphan-roots: ${SMALL_RAG_SOURCES_DELETE_ORPHAN_ROOTS:false}
     # 留空 = <archive-dir>/.sources/state.json
     state-file: ${SMALL_RAG_SOURCES_STATE_FILE:}
-  # 向量数据有效期（TTL）：默认关闭；开启后按 ingested_at 定期清理过期向量与归档
+  # 向量数据有效期（TTL）：默认关闭；开启后按归档 updatedAt 判定过期并清理向量与归档
   retention:
     enabled: ${RAG_RETENTION_ENABLED:false}
     # 有效期（秒），默认 90 天；<= 0 表示永不过期
@@ -92,7 +92,7 @@ rag:
   # Embedding（OpenAI 兼容）HTTP 超时：防止服务假死时重建线程被永久占用
   embedding:
     connect-timeout-ms: ${EMBEDDING_CONNECT_TIMEOUT_MS:10000}
-    # 单次请求 read/write/总超时；本地 llama.cpp 大批量可能较慢
+    # 读取/写入超时（毫秒）；单次请求总超时 = read + connect；本地 llama.cpp 大批量可能较慢
     read-timeout-ms: ${EMBEDDING_READ_TIMEOUT_MS:120000}
   # 检索熔断（仅 rag_search / rag_query）：Embedding/Qdrant 连续失败时快速失败
   query-breaker:

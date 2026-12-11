@@ -83,4 +83,19 @@ class LinkResolverTest {
         assertThat(LinkResolver.normalize("a/./b/../c.md")).isEqualTo("a/c.md");
         assertThat(LinkResolver.normalize("a\\b\\c.md")).isEqualTo("a/b/c.md");
     }
+
+    @Test
+    void parentRelativeLinkResolvesAgainstParentDirectory() {
+        // 两个目录下都有 x.md：../x.md 应唯一命中父目录那份，不得被误判为当前目录同名文件
+        Map<String, String> paths = Map.of(
+                "/data/notes/x.md", "doc-root-x",
+                "/data/notes/sub/x.md", "doc-sub-x");
+
+        LinkResolver.Result result = LinkResolver.resolve(
+                "../x.md", "/data/notes/sub/b.md", paths);
+
+        assertThat(result.found()).isTrue();
+        assertThat(result.ambiguous()).isFalse();
+        assertThat(result.docIds()).containsExactly("doc-root-x");
+    }
 }

@@ -75,7 +75,13 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                 for (RetrievedPoint point : response.getResultList()) {
                     ids.add(point.getId().getUuid());
                 }
-                offset = response.hasNextPageOffset() ? response.getNextPageOffset() : null;
+                PointId next = response.hasNextPageOffset() ? response.getNextPageOffset() : null;
+                if (next != null && next.equals(offset)) {
+                    // 枚举旧 id 失败由外层捕获走空集回退（先删后写），优于截断集驱动删除
+                    throw new IllegalStateException("scroll offset 重复，中止枚举: 集合="
+                            + properties.getCollectionName());
+                }
+                offset = next;
             } while (offset != null);
             return Optional.of(ids);
         } catch (Exception e) {
@@ -88,15 +94,18 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
     /** {@inheritDoc} */
     @Override
     public void deletePoints(Set<String> pointIds) throws IllegalStateException {
+        if (pointIds == null || pointIds.isEmpty()) {
+            return;
+        }
         long timeout = Math.max(1L, properties.getRequestTimeoutMs());
-        List<PointId> ids = pointIds.stream()
-                .map(id -> PointIdFactory.id(UUID.fromString(id)))
-                .toList();
         try {
+            List<PointId> ids = pointIds.stream()
+                    .map(id -> PointIdFactory.id(UUID.fromString(id)))
+                    .toList();
             qdrantClient.deleteAsync(properties.getCollectionName(), ids)
                     .get(timeout, TimeUnit.MILLISECONDS);
         } catch (Exception e) {
-            throw new IllegalStateException("删除旧片段失败: " + ids.size(), e);
+            throw new IllegalStateException("删除旧片段失败: " + pointIds.size(), e);
         }
     }
 
@@ -166,7 +175,13 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                     liveParentIds.add(parentId);
                 }
             }
-            offset = response.hasNextPageOffset() ? response.getNextPageOffset() : null;
+            PointId next = response.hasNextPageOffset() ? response.getNextPageOffset() : null;
+            if (next != null && next.equals(offset)) {
+                // 截断扫描会误判孤儿父块，中止清理（已删 legacy 行除外）优于误删存活父块
+                throw new IllegalStateException("scroll offset 重复，中止孤儿清理避免误删: 集合="
+                        + properties.getCollectionName());
+            }
+            offset = next;
         } while (offset != null);
 
         List<PointId> orphans = new ArrayList<>();
@@ -204,7 +219,7 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
         try {
             List<RetrievedPoint> points = qdrantClient
                     .retrieveAsync(properties.getCollectionName(), pointIds, true, true, null)
-                    .get(properties.getInitTimeoutMs(), TimeUnit.MILLISECONDS);
+                    .get(Math.max(1L, properties.getRequestTimeoutMs()), TimeUnit.MILLISECONDS);
             Map<String, ParentPoint> result = new HashMap<>();
             for (RetrievedPoint point : points) {
                 UUID uuid = UUID.fromString(point.getId().getUuid());

@@ -7,6 +7,7 @@ import com.smallrag.ragmcp.rag.archive.ArchivedDocument;
 import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import com.smallrag.ragmcp.rag.chunking.ChunkingService;
 import com.smallrag.ragmcp.rag.chunking.ChunkingStrategy;
+import com.smallrag.ragmcp.rag.sources.SourceSyncService;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkSummary;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,6 +47,7 @@ class ChunkEditServiceTest {
     private ChunkingService chunkingService;
     private DocumentArchive archive;
     private RagService ragService;
+    private SourceSyncService sourceSyncService;
     private ChunkEditService service;
 
     @BeforeEach
@@ -58,6 +60,7 @@ class ChunkEditServiceTest {
         chunkingService = new ChunkingService(properties, mock(EmbeddingModel.class));
         archive = mock(DocumentArchive.class);
         ragService = mock(RagService.class);
+        sourceSyncService = mock(SourceSyncService.class);
         ChunkCatalog catalog = docId -> List.of(
                 new ChunkSummary("p-1", "0123456789ABCDEFGHIJ", Map.of(
                         "doc_id", "doc-1",
@@ -70,7 +73,7 @@ class ChunkEditServiceTest {
                         "chunk_index", 1,
                         "chunk_count", 2)));
         service = new ChunkEditService(catalog, archive, ragService, chunkingService,
-                properties, new QdrantProperties(), new ObjectMapper());
+                properties, new QdrantProperties(), new ObjectMapper(), sourceSyncService);
     }
 
     @Test
@@ -128,6 +131,33 @@ class ChunkEditServiceTest {
         assertThatThrownBy(() -> service.getChunk("no-such-point"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("chunk 不存在");
+    }
+
+    @Test
+    void editParentChunkIsRejectedWithClearMessage() {
+        ChunkCatalog parentCatalog = docId -> List.of(
+                new ChunkSummary("pp-1", "父块正文", Map.of(
+                        "doc_id", "doc-1",
+                        "chunk_type", "parent",
+                        "parent_id", "doc-1#p0",
+                        "parent_index", 0)));
+        ChunkEditService parentService = new ChunkEditService(parentCatalog, archive, ragService,
+                chunkingService, properties, new QdrantProperties(), new ObjectMapper(), sourceSyncService);
+
+        assertThatThrownBy(() -> parentService.editChunk("pp-1", "改写", null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("父块");
+    }
+
+    @Test
+    void editToEmptyDeletesWholeDocumentAndLeavesTombstone() {
+        archivedWith("KLMNOP");
+
+        String json = service.editChunk("p-2", "", null);
+
+        assertThat(json).contains("\"documentId\":\"doc-1\"");
+        verify(ragService).delete("doc-1");
+        verify(sourceSyncService).removeFromState("doc-1");
     }
 
     private void archivedWith(String text) {

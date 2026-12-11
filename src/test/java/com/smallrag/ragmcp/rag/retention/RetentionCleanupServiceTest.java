@@ -40,6 +40,7 @@ class RetentionCleanupServiceTest {
         properties.getRetention().setMaxDocumentsPerRun(0);
         vectorStore = mock(VectorStore.class);
         archive = mock(DocumentArchive.class);
+        when(archive.delete(org.mockito.ArgumentMatchers.anyString())).thenReturn(true);
         sourceSyncService = mock(SourceSyncService.class);
         activity = new IndexActivityGuard();
         service = new RetentionCleanupService(properties, vectorStore, archive, sourceSyncService, activity);
@@ -111,5 +112,22 @@ class RetentionCleanupServiceTest {
         assertThat(report.expired()).isZero();
         assertThat(report.message()).contains("TTL 未启用");
         verify(archive, never()).listSummaries();
+    }
+
+    @Test
+    void archiveDeleteFailureCountsAsFailedNotDeleted() {
+        when(archive.listSummaries())
+                .thenReturn(List.of(summary("expired", Instant.now().minus(2, ChronoUnit.HOURS))));
+        when(archive.delete("expired")).thenReturn(false);
+
+        RetentionCleanupService.CleanupReport report = service.cleanup(false, null);
+
+        assertThat(report.deleted()).isZero();
+        assertThat(report.failed()).isEqualTo(1);
+    }
+
+    @Test
+    void statusIncludesStartupDelaySeconds() {
+        assertThat(service.status()).containsEntry("startupDelaySeconds", 120L);
     }
 }

@@ -63,6 +63,8 @@ class MarkdownChunkerTest {
 
         List<TextChunk> chunks = MarkdownChunker.chunk(markdown, 80, 0, " > ", Map.of());
 
+        assertThat(chunks.stream().anyMatch(chunk -> chunk.text().contains("public class Demo")))
+                .as("守卫：至少应有一块包含完整类定义").isTrue();
         assertThat(chunks).anySatisfy(chunk -> {
             if (chunk.text().contains("public class Demo")) {
                 assertThat(chunk.text()).contains("```java").contains("```");
@@ -338,6 +340,8 @@ class MarkdownChunkerTest {
 
         // 表格超长被切分时，每个切片都带表头与分隔行
         assertThat(chunks.size()).isGreaterThan(1);
+        assertThat(chunks.stream().anyMatch(chunk -> chunk.text().contains("|")))
+                .as("守卫：至少应有一块包含表格分隔行").isTrue();
         assertThat(chunks).allSatisfy(chunk -> {
             if (chunk.text().contains("|")) {
                 assertThat(chunk.text()).startsWith("| 名称 | 值 |\n| --- | --- |");
@@ -355,6 +359,9 @@ class MarkdownChunkerTest {
         List<TextChunk> chunks = MarkdownChunker.chunk(markdown, 10, 0, " > ", Map.of());
 
         assertThat(chunks.size()).isGreaterThan(1);
+        assertThat(chunks.stream().anyMatch(chunk ->
+                chunk.text().contains("lineOne") || chunk.text().contains("lineThree")))
+                .as("守卫：至少应有一块包含首尾行").isTrue();
         assertThat(chunks).allSatisfy(chunk -> {
             if (chunk.text().contains("lineOne") || chunk.text().contains("lineThree")) {
                 assertThat(chunk.text()).startsWith("```java").endsWith("```");
@@ -367,5 +374,18 @@ class MarkdownChunkerTest {
     void blankInputReturnsEmptyList() {
         assertThat(MarkdownChunker.chunk("  \n ", 100, 0, " > ", Map.of())).isEmpty();
         assertThat(MarkdownChunker.chunk(null, 100, 0, " > ", Map.of())).isEmpty();
+    }
+
+    @Test
+    void overlongWikilinkTargetIsNotCaptured() {
+        String longTarget = "x".repeat(600);
+        String markdown = "# 标题\n\n正文 [[ " + longTarget + " ]] 后续。";
+
+        List<TextChunk> chunks = MarkdownChunker.chunk(markdown, 2000, 0, " > ", Map.of());
+
+        assertThat(chunks).isNotEmpty();
+        assertThat(chunks).allSatisfy(chunk ->
+                assertThat(String.valueOf(chunk.metadata().getOrDefault("wikilinks", "")))
+                        .doesNotContain(longTarget));
     }
 }

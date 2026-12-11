@@ -24,6 +24,20 @@ import java.util.Map;
 public class RagProperties {
 
     /**
+     * 绑定后校验向量库后端类型：非法值会让两个后端配置类同时不生效，
+     * 依赖 Bean 以缺失 Bean 的无关错误失败；在此快速失败并指出 env 与合法值。
+     * 必须在绑定后立即运行（@PostConstruct），依赖构造之前才能生效。
+     */
+    @jakarta.annotation.PostConstruct
+    void validateVectorStoreType() {
+        String type = getVectorStore().getType();
+        if (type == null || !(type.equalsIgnoreCase("qdrant") || type.equalsIgnoreCase("sqlite"))) {
+            throw new IllegalStateException(
+                    "rag.vector-store.type 非法: '" + type + "'（env VECTOR_STORE_TYPE），合法值: qdrant | sqlite");
+        }
+    }
+
+    /**
      * 未指定 topK 时使用的默认值。
      */
     private int defaultTopK = 4;
@@ -240,7 +254,8 @@ public class RagProperties {
         private long connectTimeoutMs = 10_000;
 
         /**
-         * 读取/写入/单次请求总超时（毫秒）。本地 llama-server 处理大批量时可能较慢。
+         * 读取/写入超时（毫秒，最小生效 1000ms）；单次请求总超时 = read + connect。
+         * 本地 llama-server 处理大批量时可能较慢。
          */
         private long readTimeoutMs = 120_000;
     }
@@ -526,7 +541,7 @@ public class RagProperties {
     /**
      * 向量数据有效期配置（rag.retention.*）。
      *
-     * <p>到期判定使用文档元数据 {@code ingested_at} / 归档 {@code updatedAt}；
+     * <p>到期判定以归档 {@code updatedAt} 为准（与向量 {@code ingested_at} 同步刷新）；
      * 清理会删除向量片段与（可选）原文归档，并保持单实例互斥，避免与重建 / 目录导入并发。
      */
     @Data

@@ -43,15 +43,13 @@ class DocumentTagsTest {
     }
 
     @Test
-    void matchesAnyTagAndCaseInsensitiveCategory() {
-        Map<String, Object> metadata = Map.of(
-                DocumentTags.FIELD_TAGS, List.of("rag", "架构"),
-                DocumentTags.FIELD_CATEGORY, "技术");
+    void normalizesCollectionCategoryToLowerCase() {
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put(DocumentTags.FIELD_CATEGORY, List.of("Ops"));
 
-        assertThat(DocumentTags.matches(metadata, List.of("架构"), null)).isTrue();
-        assertThat(DocumentTags.matches(metadata, List.of("不存在"), null)).isFalse();
-        assertThat(DocumentTags.matches(metadata, null, "技术")).isTrue();
-        assertThat(DocumentTags.matches(metadata, null, "技术 ")).isTrue();
-        assertThat(DocumentTags.matches(metadata, null, "其他")).isFalse();
+        DocumentTags.normalize(metadata);
+
+        assertThat(metadata.get(DocumentTags.FIELD_CATEGORY)).isEqualTo("ops");
     }
+
 }

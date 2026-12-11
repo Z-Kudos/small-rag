@@ -39,7 +39,12 @@ public final class CancellationScope implements AutoCloseable {
      */
     public static CancellationScope open() {
         CancellationScope scope = new CancellationScope();
+        CancellationScope previous = CURRENT.get();
         CURRENT.set(scope);
+        if (previous != null && previous != scope) {
+            // 同线程嵌套 open：旧作用域先取消，避免其在途调用失管
+            previous.cancel();
+        }
         return scope;
     }
 
@@ -95,7 +100,7 @@ public final class CancellationScope implements AutoCloseable {
 
     @Override
     public void close() {
-        cancelled = true;
+        cancel();
         if (CURRENT.get() == this) {
             CURRENT.remove();
         }

@@ -40,7 +40,7 @@ stages:
           displayName: Maven verify + Docker build/push
           commands:
             - set -euo pipefail
-            - VERSION=$(grep -m1 -oP '(?<=<version>)[^<]+' pom.xml)
+            - VERSION=$(sed -n '/<artifactId>small-rag<\/artifactId>/{n;s/.*<version>\([^<]*\)<\/version>.*/\1/p}' pom.xml | head -n1)
             - SHORT="${GITEE_SHORT_COMMIT}"
             - REF_BRANCH="${GITEE_BRANCH}"
             - IS_PR="no"
@@ -55,6 +55,7 @@ stages:
                 ENVIRONMENT=production
                 IMAGE_TAG="${VERSION}"
                 EXTRA_TAG="latest"
+                EXTRA_TAG2="v${VERSION}"
               elif [ "$REF_BRANCH" = "main" ]; then
                 ENVIRONMENT=production
                 IMAGE_TAG="${VERSION}"
@@ -78,6 +79,9 @@ stages:
               if [ -n "${EXTRA_TAG:-}" ]; then
                 TAGS="${TAGS} -t ${REGISTRY}/${IMAGE}:${EXTRA_TAG}"
               fi
+              if [ -n "${EXTRA_TAG2:-}" ]; then
+                TAGS="${TAGS} -t ${REGISTRY}/${IMAGE}:${EXTRA_TAG2}"
+              fi
               if [ "$IS_PR" = "yes" ]; then
                 docker build $TAGS \
                   --build-arg MAVEN_IMAGE="$MAVEN_IMAGE" \
@@ -94,6 +98,9 @@ stages:
                 docker push "${REGISTRY}/${IMAGE}:${IMAGE_TAG}"
                 if [ -n "${EXTRA_TAG:-}" ]; then
                   docker push "${REGISTRY}/${IMAGE}:${EXTRA_TAG}"
+                fi
+                if [ -n "${EXTRA_TAG2:-}" ]; then
+                  docker push "${REGISTRY}/${IMAGE}:${EXTRA_TAG2}"
                 fi
               fi
           caches:

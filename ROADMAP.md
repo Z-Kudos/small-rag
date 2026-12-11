@@ -2,7 +2,7 @@
 title: ROADMAP
 status: done
 version: 0.0.6
-updated: 2026-11-17
+updated: 2026-12-11
 owners: [zjk]
 related: [docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-retention.md, DEV-MEMORY.md]
 ---
@@ -29,7 +29,7 @@ related: [docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-retention.md,
   2. RAG 文档支持 `tags` / `category` 元数据，`rag_search` / `rag_query` 可按标签过滤；新增 `rag_set_tags` / `rag_list_tags`，MCP 工具 19 → 23。
   3. `rag.retention.*` TTL（默认关闭）+ 定时清理，MCP `rag_cleanup_expired` / `rag_retention_status`；清理与重建 / 目录导入互斥。
   4. 内存治理：容器 `MEM_LIMIT`、JVM 显式内存池、llama.cpp KV Cache/线程、Qdrant 配额、SQLite 页缓存、chunk 定向查询。
-  5. `mvn clean package` 通过、`mvn test` 206 全绿；README 双语、DEV-MEMORY、AGENTS、ROADMAP 同步。
+  5. `mvn clean package` 通过、`mvn test` 全绿（2026-12-11 全量审计后实测 268）；README 双语、DEV-MEMORY、AGENTS、ROADMAP 同步。
 - 签名升 `v0.0.6`（版本同步，切分口径不变）：升级触发一次全量重切，归档自动兜底。
 - 红线保持：不调用 Chat/生成模型；不引入 Spring Cloud；单机单容器单端口。
 

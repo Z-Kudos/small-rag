@@ -1,5 +1,6 @@
 package com.smallrag.ragmcp.mcp;
 
+import com.smallrag.ragmcp.rag.QueryUnavailableException;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.edit.ChunkEditService;
 import com.smallrag.ragmcp.rag.graph.ChunkGraph;
@@ -28,6 +29,7 @@ import java.util.Set;
  *
  * <p>方法上的 Javadoc 与 {@code @McpTool} 描述会作为工具说明提供给 Agent。
  * 所有运行期故障都收敛为 {@code {"error": "..."}} JSON，避免客户端收到协议层异常。
+ * 例外：{@code rag_query} 由 {@code RagService} 收敛，成功与失败均为纯文本。
  *
  * @author zjk
  */
@@ -67,11 +69,12 @@ public class RagMcpTools {
      * @param query    自然语言查询
      * @param topK     返回片段数量，缺省使用服务端默认值
      * @param expand   Parent-Child 策略下是否展开为去重后的父块结果
+     * @param expandGraph true 时在结果中附加命中片段的结构图（nodes/edges）
      * @param tags     标签过滤（命中任一）
      * @param category 分类过滤（单值）
      * @return 包含 query、hitCount、hits 的 JSON
      */
-    @McpTool(name = "rag_search", description = "对知识库做语义检索，返回命中分块（含相似度、来源元数据）；支持 tags/category 过滤；Parent-Child 策略下默认按父块去重返回")
+    @McpTool(name = "rag_search", description = "对知识库做语义检索，返回命中分块（含相似度、来源元数据）；支持 tags/category 过滤；Parent-Child 策略下默认按父块去重返回；expandGraph=true 时附加命中片段结构图")
     public String ragSearch(
             @McpToolParam(description = "自然语言查询", required = true) String query,
             @McpToolParam(description = "返回片段数量，缺省为 4", required = false) Integer topK,
@@ -100,6 +103,8 @@ public class RagMcpTools {
                 data.put("graph", searchGraph(hits));
             }
             return objectMapper.writeValueAsString(data);
+        } catch (QueryUnavailableException e) {
+            return error(e.getMessage());
         } catch (Exception e) {
             log.warn("MCP rag_search 失败: query={}, 原因={}", query, e.toString());
             return error("检索失败: " + rootMessage(e));
@@ -136,7 +141,7 @@ public class RagMcpTools {
      * @param metadata   新元数据；不传时保留原元数据
      * @return 更新后的 documentId、chunkCount、parentCount
      */
-    @McpTool(name = "rag_update", description = "更新已归档文档的文本或元数据，并立即按当前策略重建该文档的向量")
+    @McpTool(name = "rag_update", description = "更新已归档文档文本（text 必传完整新文本），可同时更新元数据，并立即按当前策略重建该文档的向量")
     public String ragUpdate(
             @McpToolParam(description = "文档 id（UUID）", required = true) String documentId,
             @McpToolParam(description = "新的完整文本", required = true) String text,
@@ -196,15 +201,18 @@ public class RagMcpTools {
     /**
      * 手动重建向量：指定 documentId 时同步重建单篇；不传时提交异步任务重建全部归档文档。
      *
-     * @param documentId 文档 id；为空表示全部
+     * @param documentId 文档 id；不传（null）表示全部异步重建；空白串会被拒绝
      * @return 单篇返回片段数；全部返回任务快照（含 taskId），用 rag_task_status 查询进度
      */
     @McpTool(name = "rag_reindex", description = "手动重建向量：传 documentId 同步重建单篇；不传则提交异步任务重建全部已归档文档，返回 taskId，用 rag_task_status 查询进度")
     public String ragReindex(
-            @McpToolParam(description = "文档 id（UUID）；为空表示异步重建全部", required = false) String documentId) {
+            @McpToolParam(description = "文档 id（UUID）；不传表示异步重建全部，空白串会被拒绝", required = false) String documentId) {
         log.debug("MCP rag_reindex 调用，documentId={}", documentId);
         try {
-            if (documentId == null || documentId.isBlank()) {
+            if (documentId != null && documentId.isBlank()) {
+                return error("documentId 空白时请改为不传该参数（不传表示异步重建全部）");
+            }
+            if (documentId == null) {
                 return objectMapper.writeValueAsString(reindexTaskService.submit("reindex", false));
             }
             return ingestResult(ragService.reindexDocument(documentId));
@@ -347,6 +355,9 @@ public class RagMcpTools {
     public String ragChunks(
             @McpToolParam(description = "文档 id（UUID），来自 rag_search/rag_list 的 doc_id", required = true) String documentId,
             @McpToolParam(description = "最多返回的 chunk 数，默认 200，最大 500", required = false) Integer limit) {
+        if (documentId == null || documentId.isBlank()) {
+            return error("documentId 不能为空");
+        }
         try {
             List<ChunkSummary> chunks = chunkCatalog.listChunks(documentId);
             int effective = limit == null ? 200 : Math.max(1, Math.min(500, limit));
@@ -404,7 +415,7 @@ public class RagMcpTools {
             int effectiveLimit = limit == null ? 500 : Math.max(1, Math.min(5000, limit));
             return ChunkGraph.expand(full, seed, depth == null ? 1 : depth, effectiveLimit)
                     .map(this::graphJson)
-                    .orElseGet(() -> "{\"error\":\"seed 不匹配任何节点: \" + seed + \"\"}");
+                    .orElseGet(() -> error("seed 不匹配任何节点: " + seed));
         } catch (Exception e) {
             log.warn("MCP rag_graph 失败: seed={}, 原因={}", seed, e.toString());
             return error("图查询失败: " + rootMessage(e));
@@ -474,7 +485,7 @@ public class RagMcpTools {
      * @param expectedText 非空时必须与当前 chunk 内容完全一致；不一致返回错误并附当前内容
      * @return 包含 documentId、chunkCount、parentCount、chunkingSignature 的 JSON 回执
      */
-    @McpTool(name = "rag_edit_chunk", description = "编辑 chunk 正文：expectedText 与当前内容必须一致；回写归档后按当前切分签名整篇重切")
+    @McpTool(name = "rag_edit_chunk", description = "编辑 chunk 正文：expectedText 非空时必须与当前内容一致，不传则直接覆盖（建议先 rag_get_chunk 读取当前内容）；newText 为空等价清空该片段，无 confirm 门；回写归档后按当前切分签名整篇重切")
     public String ragEditChunk(
             @McpToolParam(description = "目标 chunk 的 pointId（来自 rag_chunks / rag_get_chunk）", required = true) String pointId,
             @McpToolParam(description = "要替换的新正文（可为空串代表清空该片段）", required = true) String newText,
@@ -492,7 +503,7 @@ public class RagMcpTools {
     /**
      * 从归档原文删除某个 chunk 对应的文本段（后整篇重切）。
      *
-     * <p>必须显式 {@code confirm=true}，与 rag_rebuild 一致；不可撤销（归档有原文副本，可重新入库恢复）。
+     * <p>必须显式 {@code confirm=true}，与 rag_rebuild 一致；不可撤销（归档中该段已删除，仅能从外部原文重新入库恢复）。
      *
      * @param pointId     目标 chunk 的点 id
      * @param confirm     必须为 true 才执行
@@ -538,12 +549,18 @@ public class RagMcpTools {
             }
             String docId = String.valueOf(metadata.getOrDefault("doc_id", ""));
             String id = String.valueOf(hit.get("id"));
-            putNode(nodes, seen, Map.of(
-                    "id", id, "type", "chunk",
-                    "doc_id", docId,
-                    "heading_path", metadata.get("heading_path"),
-                    "parent_id", metadata.get("parent_id"),
-                    "label", snippet(String.valueOf(hit.get("text")), 120)));
+            Map<String, Object> chunkNode = new LinkedHashMap<>();
+            chunkNode.put("id", id);
+            chunkNode.put("type", "chunk");
+            chunkNode.put("doc_id", docId);
+            if (metadata.get("heading_path") != null) {
+                chunkNode.put("heading_path", metadata.get("heading_path"));
+            }
+            if (metadata.get("parent_id") != null) {
+                chunkNode.put("parent_id", metadata.get("parent_id"));
+            }
+            chunkNode.put("label", snippet(String.valueOf(hit.get("text")), 120));
+            putNode(nodes, seen, chunkNode);
             if (!docId.isBlank()) {
                 String docNodeId = "document:" + docId;
                 putNode(nodes, seen, Map.of("id", docNodeId, "type", "document", "doc_id", docId));

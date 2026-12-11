@@ -87,7 +87,7 @@ public class IndexActivityGuard {
      * @return true 表示持有
      */
     public boolean isHeldBy(String label) {
-        return Objects.equals(owner.get(), label);
+        return label != null && Objects.equals(owner.get(), label);
     }
 
     /**

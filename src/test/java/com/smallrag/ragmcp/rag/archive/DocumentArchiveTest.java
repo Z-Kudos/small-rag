@@ -96,6 +96,9 @@ class DocumentArchiveTest {
         assertThat(reopenedWithIndex.listSummaries()).hasSize(2);
 
         archive.markIndexed(firstId, "signature-2");
+        assertThat(archive.listSummaries().stream()
+                .anyMatch(summary -> summary.documentId().equals(firstId)))
+                .as("守卫：firstId 摘要必须存在").isTrue();
         assertThat(archive.listSummaries()).anySatisfy(summary -> {
             if (summary.documentId().equals(firstId)) {
                 assertThat(summary.chunkSignature()).isEqualTo("signature-2");
@@ -115,6 +118,28 @@ class DocumentArchiveTest {
         assertThatThrownBy(() -> archive().save("../escape", "text", Map.of(), "signature"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("非法文档 id");
+    }
+
+    @Test
+    void sameIdExternalFileChangeRebuildsStaleIndex() throws Exception {
+        DocumentArchive archive = archive();
+        String documentId = "88888888-8888-8888-8888-888888888888";
+        archive.save(documentId, "原始文本内容", Map.of("source", "old"), "sig-1");
+        archive.listSummaries();
+
+        // 同 id 文件被外部替换（save 写文件成功、persistIndex 失败的窗口）：
+        // id 集合不变但内容已变，摘要索引必须据指纹重建而非沿用旧摘要
+        Path file = tempDir.resolve("documents").resolve(documentId + ".json");
+        new ObjectMapper().writeValue(file.toFile(), new ArchivedDocument(
+                documentId, "外部替换的新文本内容明显更长一些", Map.of("source", "new"), "sig-2",
+                "2026-12-11T00:00:00Z"));
+
+        DocumentArchive reopened = archive();
+
+        assertThat(reopened.listSummaries()).singleElement().satisfies(summary -> {
+            assertThat(summary.chunkSignature()).isEqualTo("sig-2");
+            assertThat(summary.metadata()).containsEntry("source", "new");
+        });
     }
 
     private DocumentArchive archive() {

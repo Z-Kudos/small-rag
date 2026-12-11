@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
@@ -194,18 +195,22 @@ public class DocumentArchive {
 
     /**
      * 删除归档；入库失败时用于回滚。
+     *
+     * @return true 表示文件已删除或本就不存在；归档禁用时返回 false
      */
-    public synchronized void delete(String documentId) {
+    public synchronized boolean delete(String documentId) {
         if (!enabled) {
-            return;
+            return false;
         }
         ensureIndex();
         try {
             Files.deleteIfExists(fileFor(documentId));
             summaries.remove(documentId);
             persistIndex();
+            return true;
         } catch (Exception e) {
             log.warn("删除归档文档失败: docId={}, 原因={}", documentId, e.toString());
+            return false;
         }
     }
 
@@ -216,17 +221,24 @@ public class DocumentArchive {
         // 先置位，避免 rebuild 过程中递归调用
         indexLoaded = true;
         IndexFile loaded = loadIndexFile();
-        Set<String> actualIds = documentFiles().stream()
-                .map(path -> path.getFileName().toString())
-                .map(name -> name.substring(0, name.length() - ".json".length()))
-                .collect(Collectors.toSet());
-        if (loaded == null || !loaded.documents().keySet().equals(actualIds)) {
+        // 指纹（size+mtime）不一致也必须重建：同 id 文件外部替换时 id 集合不变，
+        // 仅靠 id 集合会沿用陈旧摘要（驱动 TTL 误判/漏重切）
+        Map<String, String> actualFingerprints = fingerprintsOf(documentFiles());
+        if (loaded == null || !actualFingerprints.equals(loaded.fingerprints())) {
             summaries.clear();
             for (Path path : documentFiles()) {
                 ArchivedDocument document = readDocument(path);
-                if (document != null) {
-                    summaries.put(document.documentId(), ArchivedDocumentSummary.of(document));
+                if (document == null) {
+                    continue;
                 }
+                String stem = path.getFileName().toString();
+                stem = stem.substring(0, stem.length() - ".json".length());
+                if (!stem.equals(document.documentId())) {
+                    log.warn("归档文件内容 id 与文件名不一致，跳过摘要重建: file={}, contentId={}",
+                            stem, document.documentId());
+                    continue;
+                }
+                summaries.put(document.documentId(), ArchivedDocumentSummary.of(document));
             }
             persistIndex();
             log.info("重建归档摘要索引: {} 篇", summaries.size());
@@ -242,7 +254,8 @@ public class DocumentArchive {
         }
         try {
             IndexFile index = objectMapper.readValue(indexFile, IndexFile.class);
-            if (index == null || index.version() != INDEX_VERSION || index.documents() == null) {
+            if (index == null || index.version() != INDEX_VERSION || index.documents() == null
+                    || index.fingerprints() == null) {
                 return null;
             }
             return index;
@@ -260,7 +273,8 @@ public class DocumentArchive {
         try {
             Files.createDirectories(indexFile.getParent());
             temporary = Files.createTempFile(indexFile.getParent(), "archive-index", ".tmp");
-            objectMapper.writeValue(temporary, new IndexFile(INDEX_VERSION, new LinkedHashMap<>(summaries)));
+            objectMapper.writeValue(temporary, new IndexFile(
+                    INDEX_VERSION, new LinkedHashMap<>(summaries), fingerprintsOf(documentFiles())));
             try {
                 Files.move(temporary, indexFile,
                         StandardCopyOption.REPLACE_EXISTING,
@@ -279,6 +293,24 @@ public class DocumentArchive {
                 }
             }
         }
+    }
+
+    /**
+     * 每篇归档文件的指纹（size:mtimeMillis）：同 id 内容变更时据此发现索引陈旧。
+     */
+    private Map<String, String> fingerprintsOf(List<Path> files) {
+        Map<String, String> fingerprints = new LinkedHashMap<>();
+        for (Path path : files) {
+            String name = path.getFileName().toString();
+            String id = name.substring(0, name.length() - ".json".length());
+            try {
+                var attrs = Files.readAttributes(path, BasicFileAttributes.class);
+                fingerprints.put(id, attrs.size() + ":" + attrs.lastModifiedTime().toMillis());
+            } catch (IOException e) {
+                fingerprints.put(id, "?");
+            }
+        }
+        return fingerprints;
     }
 
     private List<Path> documentFiles() {
@@ -361,6 +393,7 @@ public class DocumentArchive {
     /**
      * 摘要索引文件结构。
      */
-    private record IndexFile(int version, Map<String, ArchivedDocumentSummary> documents) {
+    private record IndexFile(int version, Map<String, ArchivedDocumentSummary> documents,
+                             Map<String, String> fingerprints) {
     }
 }

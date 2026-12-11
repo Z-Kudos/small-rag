@@ -41,6 +41,24 @@ class ReindexStateStoreTest {
         assertThat(degraded.loadAll()).isEmpty();
     }
 
+    @Test
+    void deleteReportsBackendFailure() {
+        ReindexStateBackend brokenDelete = new InMemoryReindexStateBackend() {
+            @Override
+            public void delete(String taskId) {
+                throw new IllegalStateException("qdrant down");
+            }
+        };
+        ReindexStateStore storeWithBrokenDelete = new ReindexStateStore(brokenDelete);
+
+        assertThat(storeWithBrokenDelete.delete("task-1")).isFalse();
+    }
+
+    @Test
+    void deleteReportsSuccess() {
+        assertThat(store.delete("task-1")).isTrue();
+    }
+
     private static ReindexTaskService.ReindexTaskView view(String taskId, String status,
             int total, int processed) {
         String now = Instant.now().toString();

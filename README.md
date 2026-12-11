@@ -281,7 +281,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 
 - GitHub Actions：`.github/workflows/ci.yml`（分类 + 单测 + Testcontainers E2E）、`publish-image.yml`（构建并推送 GHCR 镜像）、`release.yml`（tag 与 pom 版本一致性校验 + Release）、`auto-label.yml`（PR/Issue 自动打标签，规则见 `.github/labeler.yml`）。
 - Gitee Go：`.workflow/CIPipeline.yml`、`.workflow/LabelPipeline.yml`；JDK 25 构建在 `maven:3.9-eclipse-temurin-25` 容器内完成。PR/Issue 打标签可另部署 `scripts/gitee-webhook-labeler.py`。
-- 分类打标签：`develop` → `<version>-SNAPSHOT` / `dev-<sha>`；`release/*` → `<version>-rc.<build>`；`main` → `<version>`；tag `vX.Y.Z` → `<version>` + `latest`。生产环境请使用固定版本 tag，不要用 `latest`。
+- 分类打标签：`develop` → `<version>-SNAPSHOT` / `dev-<sha>`；`release/*` → `<version>-rc.<build>`；`main` → `<version>`；tag `vX.Y.Z` → `<version>` + `v<version>` + `latest`。生产环境请使用固定版本 tag，不要用 `latest`。
 
 ## 客户端接入
 

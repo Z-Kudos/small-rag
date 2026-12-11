@@ -152,7 +152,9 @@ public class RetentionCleanupService {
                             .eq("doc_id", summary.documentId())
                             .build());
                     if (retention.isDeleteArchive()) {
-                        documentArchive.delete(summary.documentId());
+                        if (!documentArchive.delete(summary.documentId())) {
+                            throw new IllegalStateException("归档删除失败: " + summary.documentId());
+                        }
                         sourceSyncService.removeFromState(summary.documentId());
                     }
                     deleted++;
@@ -179,6 +181,7 @@ public class RetentionCleanupService {
         Map<String, Object> status = new LinkedHashMap<>();
         status.put("enabled", retention.isEnabled());
         status.put("ttlSeconds", retention.getTtlSeconds());
+        status.put("startupDelaySeconds", retention.getStartupDelaySeconds());
         status.put("scanIntervalSeconds", retention.getScanIntervalSeconds());
         status.put("deleteArchive", retention.isDeleteArchive());
         status.put("maxDocumentsPerRun", retention.getMaxDocumentsPerRun());

@@ -5,10 +5,12 @@ import okhttp3.Interceptor;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.openai.http.okhttp.SpringAiOpenAiHttpClient;
+import org.springframework.core.env.Environment;
 
 import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -29,7 +31,9 @@ class EmbeddingConfigTest {
         when(builder.timeout(any(Timeout.class))).thenReturn(builder);
         when(builder.interceptor(any(Interceptor.class))).thenReturn(builder);
 
-        new EmbeddingConfig().embeddingHttpTimeoutCustomizer(properties).customize(builder);
+        Environment environment = mock(Environment.class);
+        when(environment.getProperty("spring.ai.openai.base-url")).thenReturn("https://api.openai.com/v1");
+        new EmbeddingConfig().embeddingHttpTimeoutCustomizer(properties, environment).customize(builder);
 
         ArgumentCaptor<Timeout> captor = ArgumentCaptor.forClass(Timeout.class);
         verify(builder).timeout(captor.capture());
@@ -41,5 +45,27 @@ class EmbeddingConfigTest {
 
         // 任务级主动取消：拦截器必须注册到同一个 HTTP 客户端
         verify(builder).interceptor(any(Interceptor.class));
+    }
+
+    @Test
+    void baseUrlContainingV1Passes() {
+        EmbeddingConfig.checkBaseUrl("https://api.openai.com/v1");
+        EmbeddingConfig.checkBaseUrl("http://localhost:11434/v1");
+    }
+
+    @Test
+    void baseUrlWithoutV1IsRejected() {
+        assertThatThrownBy(
+                () -> EmbeddingConfig.checkBaseUrl("http://localhost:11434"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("/v1");
+    }
+
+    @Test
+    void blankBaseUrlIsRejected() {
+        assertThatThrownBy(() -> EmbeddingConfig.checkBaseUrl(null))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> EmbeddingConfig.checkBaseUrl(" "))
+                .isInstanceOf(IllegalStateException.class);
     }
 }

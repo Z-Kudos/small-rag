@@ -153,8 +153,11 @@ public class QdrantConfig {
         log.info("Qdrant 集合已存在: {}, 配置维度={}, 集合维度={}",
                 collection, properties.getDimension(), actual);
         if (actual == null) {
-            log.warn("无法读取 Qdrant 集合 {} 的向量维度，跳过维度校验", collection);
-            return;
+            // 集合已证明存在，此处仅维度不可读：按 fail-fast 处理，不得带病放行
+            throw new DimensionMismatchException(String.format(
+                    "Qdrant 集合已存在但维度不可读，拒绝静默跳过维度校验：collection=%s。%n"
+                            + "请确认 Qdrant 可用后重启；如集合维度与配置不一致，请改名或重建集合并全量重建索引。",
+                    collection));
         }
         if (actual != properties.getDimension()) {
             throw new DimensionMismatchException(String.format(
