@@ -1,5 +1,6 @@
 package com.smallrag.ragmcp.mcp;
 
+import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.edit.ChunkEditService;
 import com.smallrag.ragmcp.rag.reindex.ReindexTaskService;
@@ -47,7 +48,8 @@ class RagMcpToolsGraphTest {
                 mock(SourceSyncService.class),
                 chunkEditService,
                 chunkCatalog,
-                new ObjectMapper());
+                new ObjectMapper(),
+                new IndexActivityGuard());
     }
 
     private static List<ChunkSummary> sampleChunks() {

@@ -1,5 +1,6 @@
 package com.smallrag.ragmcp.mcp;
 
+import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.metadata.TagService;
 import org.junit.jupiter.api.Test;
@@ -11,6 +12,7 @@ import java.lang.reflect.Method;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -19,7 +21,8 @@ import static org.mockito.Mockito.when;
 class TagMcpToolsTest {
 
     private final TagService tagService = mock(TagService.class);
-    private final TagMcpTools tools = new TagMcpTools(tagService, new ObjectMapper());
+    private final IndexActivityGuard activity = new IndexActivityGuard();
+    private final TagMcpTools tools = new TagMcpTools(tagService, new ObjectMapper(), activity);
 
     @Test
     void setTagsReturnsCounts() {
@@ -51,5 +54,15 @@ class TagMcpToolsTest {
         when(tagService.listTags()).thenReturn(java.util.Map.of("tags", java.util.List.of()));
 
         assertThat(tools.ragListTags()).contains("\"tags\":[]");
+    }
+
+    @Test
+    void setTagsRejectedWhileAnotherIndexActivityRuns() throws InterruptedException {
+        Thread holder = new Thread(() -> activity.tryAcquire(IndexActivityGuard.reindex("task-9")));
+        holder.start();
+        holder.join();
+
+        assertThat(tools.ragSetTags("doc-1", "架构", "运维")).contains("索引活动进行中");
+        verifyNoInteractions(tagService);
     }
 }

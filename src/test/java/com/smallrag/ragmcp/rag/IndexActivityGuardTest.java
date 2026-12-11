@@ -57,4 +57,21 @@ class IndexActivityGuardTest {
         assertThat(guard.tryAcquire(IndexActivityGuard.SOURCES)).isTrue();
         assertThat(guard.isHeldBy(null)).isFalse();
     }
+
+    @Test
+    void heldByCurrentThreadOnlyForOwningThread() throws InterruptedException {
+        Thread other = new Thread(() -> guard.tryAcquire(IndexActivityGuard.SOURCES));
+        other.start();
+        other.join();
+
+        assertThat(guard.owner()).contains(IndexActivityGuard.SOURCES);
+        assertThat(guard.heldByCurrentThread()).isFalse();
+
+        guard.release(IndexActivityGuard.SOURCES);
+        assertThat(guard.tryAcquire(IndexActivityGuard.reindex("task-1"))).isTrue();
+        assertThat(guard.heldByCurrentThread()).isTrue();
+
+        guard.release(IndexActivityGuard.reindex("task-1"));
+        assertThat(guard.heldByCurrentThread()).isFalse();
+    }
 }

@@ -31,6 +31,7 @@ public class IndexActivityGuard {
     public static final String RETENTION = "retention";
 
     private final AtomicReference<String> owner = new AtomicReference<>();
+    private volatile Thread holder;
 
     /**
      * 重建任务活动标识。
@@ -56,6 +57,7 @@ public class IndexActivityGuard {
             log.debug("索引活动锁已被占用: current={}, requested={}", owner.get(), label);
             return false;
         }
+        holder = Thread.currentThread();
         return true;
     }
 
@@ -75,6 +77,7 @@ public class IndexActivityGuard {
                 return;
             }
             if (owner.compareAndSet(current, null)) {
+                holder = null;
                 return;
             }
         }
@@ -88,6 +91,18 @@ public class IndexActivityGuard {
      */
     public boolean isHeldBy(String label) {
         return label != null && Objects.equals(owner.get(), label);
+    }
+
+    /**
+     * 当前线程是否持有活动锁。
+     *
+     * <p>用于让已经持锁的内部线程（目录导入、重建任务等）直接执行写入，
+     * 避免在 MCP 边界重复获取同一把进程内锁而死锁。
+     *
+     * @return true 表示当前线程持有活动锁
+     */
+    public boolean heldByCurrentThread() {
+        return owner.get() != null && holder == Thread.currentThread();
     }
 
     /**

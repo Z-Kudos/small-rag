@@ -1,5 +1,6 @@
 package com.smallrag.ragmcp.mcp;
 
+import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.edit.ChunkEditService;
 import com.smallrag.ragmcp.rag.reindex.ReindexTaskService;
@@ -28,9 +29,10 @@ class RagMcpToolsTest {
     private final SourceSyncService sourceSyncService = mock(SourceSyncService.class);
     private final ChunkEditService chunkEditService = mock(ChunkEditService.class);
     private final ChunkCatalog chunkCatalog = mock(ChunkCatalog.class);
+    private final IndexActivityGuard activity = new IndexActivityGuard();
     private final RagMcpTools tools =
             new RagMcpTools(ragService, reindexTaskService, sourceSyncService,
-                    chunkEditService, chunkCatalog, new ObjectMapper());
+                    chunkEditService, chunkCatalog, new ObjectMapper(), activity);
 
     @Test
     void rebuildRequiresExplicitConfirmation() {
@@ -166,6 +168,28 @@ class RagMcpToolsTest {
     void reindexBlankDocumentIdIsRejectedNotFullRebuild() {
         assertThat(tools.ragReindex(" ")).contains("documentId");
         verifyNoInteractions(ragService, reindexTaskService);
+    }
+
+    @Test
+    void ingestRejectedWhileAnotherIndexActivityRuns() throws InterruptedException {
+        Thread holder = new Thread(() -> activity.tryAcquire(IndexActivityGuard.reindex("task-9")));
+        holder.start();
+        holder.join();
+
+        assertThat(tools.ragIngest("text", Map.of("source", "faq"))).contains("索引活动进行中");
+        verifyNoInteractions(ragService);
+    }
+
+    @Test
+    void ingestProceedsWhenGuardHeldBySameThread() {
+        assertThat(activity.tryAcquire(IndexActivityGuard.SOURCES)).isTrue();
+        when(ragService.ingest("text", null)).thenReturn(new RagService.IngestResult("doc-1", 2, 1));
+
+        assertThat(tools.ragIngest("text", null))
+                .contains("\"documentId\":\"doc-1\"")
+                .contains("\"chunkCount\":2");
+        verify(ragService).ingest("text", null);
+        assertThat(activity.isHeldBy(IndexActivityGuard.SOURCES)).isTrue();
     }
 
     @Test
