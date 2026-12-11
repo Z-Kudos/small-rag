@@ -40,7 +40,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 | T1 | Qdrant `tags` / `category` 无 payload 索引 | 数据量增大 | 过滤扫描成本上升 | 后续按需建 keyword payload index |
 | T2 | `tags` 过滤是“命中任一”，无 AND 语义 | 需同时命中多标签 | 结果偏宽 | 用 `category` 做单值精确约束 |
 | T3 | `rag_set_tags` 会整篇重切 | 修改标签 | 大文档有 EMBEDDING 耗时 | 低峰期操作；该路径为同步重切，不受重建任务看门狗保护 |
-| T4 | 旧归档元数据未含 `tags` 数组 | 从 v0.0.5 升级 | 需重切后才可过滤 | 签名升 v0.0.6 触发一次全量重切 |
+| T4 | 旧归档元数据未含 `tags` 数组 | 从 v0.0.5 升级 | 需重切后才可过滤 | 签名升 v0.0.6-r2 触发一次全量重切 |
 
 ### 向量数据有效期
 

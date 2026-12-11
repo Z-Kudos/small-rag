@@ -85,13 +85,13 @@ related: [docs/v0.0.6/plan.md, docs/v0.0.6/design/audit-verification.md, docs/v0
 | --- | --- |
 | 数据 | A 组签名变更 → 升级首启全量重切（归档兜底）；其余无数据格式变化 |
 | 接口 | MCP 工具名/参数不变；写工具在索引活动进行中返回 `{"error": …}` 而非并发写入 |
-| 并发 | 单篇写与重建/导入/清理互斥（快速失败）；内部持锁调用放行 |
+| 并发 | 单篇写与重建/导入/清理互斥（快速失败，任何活动持锁即拒绝，无同线程放行）；内部服务直接调服务 API，不嵌套 MCP 工具 |
 | 文档 | AGENTS/DEV-MEMORY/limitations/architecture 同步签名口径、W1、B2 节流上限 |
 | 运维 | 大语料升级需低峰期；重建进度检查点最多回退 20 篇/5 秒 |
 
 ## 5. 验证
 
-- 单测：A1 中英文 overlap 对照、A2 换模型名签名变化/换策略不变化、B1 锁占用拒绝与释放/嵌套放行、B2 落盘计数、C1–C4 行为等价用例；全量 `mvn test`。
+- 单测：A1 中英文 overlap 对照、A2 换模型名签名变化/换策略不变化、B1 锁占用拒绝（含同线程持锁）与释放、B2 落盘计数、C1–C4 行为等价用例；全量 `mvn test`。
 - 打包：`mvn clean package`。
 - 真实环境：`mvn verify -Pcontainer-it`（Qdrant）；JVM 冒烟（SQLite + Ollama）复跑审计脚本，确认 ingest/search/tags/set_tags/TTL 链在门控后仍通过（单线程调用不触发冲突）。
 - 全量精读：变更文件 + 调用链逐文件复核（不由脚本替代）。

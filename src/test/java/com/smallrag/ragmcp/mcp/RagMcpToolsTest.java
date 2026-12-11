@@ -181,7 +181,7 @@ class RagMcpToolsTest {
     }
 
     @Test
-    void ingestRejectedWhenGuardHeldBySameThread() {
+    void ingestRejectedWhileSameThreadHoldsGuard() {
         assertThat(activity.tryAcquire(IndexActivityGuard.SOURCES)).isTrue();
         try {
             assertThat(tools.ragIngest("text", null)).contains("索引活动进行中");

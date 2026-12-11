@@ -14,7 +14,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 
 ## 1. 背景与范围
 
-- 背景：v0.0.5 已发布并冻结；本版本在不改切分口径的前提下补齐工程化与数据治理能力。
+- 背景：v0.0.5 已发布并冻结；本版本补齐工程化与数据治理能力，并在设计优化中调整切分口径（overlap 统一为全宽当量、SEMANTIC 签名纳入 Embedding 模型身份），签名升 `v0.0.6-r2`。
 - 范围：双平台 CI/CD、文档分类 / 标签与过滤、向量数据有效期、运行时内存治理、版本切换与文档治理。
 - 不做：改切分算法、调用 Chat 模型、引入 Spring Cloud、镜像体积优化。
 
@@ -72,7 +72,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 | --- | --- |
 | 接口 | MCP 工具 19 → 23；`rag_search` / `rag_query` 新增可选 `tags` / `category` 参数 |
 | 数据 | chunk payload 新增 `tags` 数组 / `category`；归档元数据新增 / 更新对应字段 |
-| 兼容性 | 新参数为可选，既有调用不受影响；TTL 默认关闭；签名升 `v0.0.6` 触发一次全量重切 |
+| 兼容性 | 新参数为可选，既有调用不受影响；TTL 默认关闭；签名升 `v0.0.6-r2`（overlap 全宽当量、SEMANTIC 模型身份）触发一次全量重切 |
 | 运维 | 需配置 Registry / PAT / Webhook；内存参数可用同名 env 覆盖；容器限额需按宿主规格调整 |
 
 ## 7. 回滚与演进

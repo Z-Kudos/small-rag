@@ -65,7 +65,7 @@ public class RagProperties {
     private int chunkSize = 800;
 
     /**
-     * 相邻分块的重叠字符数，必须小于 chunkSize。
+     * 相邻分块的重叠长度（全宽字符当量），必须小于 chunkSize。
      */
     private int chunkOverlap = 100;
 
@@ -212,7 +212,7 @@ public class RagProperties {
         private int parentSize = 2000;
 
         /**
-         * 父块之间的重叠字符数。
+         * 父块之间的重叠长度（全宽字符当量）。
          *
          * <p>默认 0：子块不会跨父块边界切分，父块重叠只会让相邻父块内容
          * 重复、边界附近子块被重复嵌入，检索时产生重复命中。
@@ -225,7 +225,7 @@ public class RagProperties {
         private int childSize = 400;
 
         /**
-         * 子块之间的重叠字符数。
+         * 子块之间的重叠长度（全宽字符当量）。
          */
         private int childOverlap = 50;
     }
@@ -243,7 +243,7 @@ public class RagProperties {
     }
 
     /**
-     * Embedding 服务调用超时。服务假死时避免重建线程被永久占用。
+     * Embedding 服务调用超时与模型名（模型名用于切分签名）。服务假死时避免重建线程被永久占用。
      */
     @Data
     public static class Embedding {

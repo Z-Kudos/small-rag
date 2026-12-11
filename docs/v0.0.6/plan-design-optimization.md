@@ -26,7 +26,7 @@ related: [docs/v0.0.6/design/design-optimization.md, docs/v0.0.6/plan.md, DEV-ME
 - 不加依赖、不改 MCP 工具名与参数、不调用 Chat 模型、不改 `docs/v0.0.3/`–`v0.0.5/` 冻结目录、不处理未跟踪 `.agents/`、`skills-lock.json`。
 - 在 `develop` 分支提交，Conventional Commits，不 push、不打 tag。
 - 每任务必须：新测试先失败后通过、`JAVA_HOME=/opt/jdk/jdk25 mvn test` 全量绿、提交前无未跟踪改动被误加。
-- B1 只门控 7 个工具，`rag_reindex` 仅单篇分支；内部持锁线程经 `heldByCurrentThread()` 放行。
+- B1 只门控 7 个工具，`rag_reindex` 仅单篇分支；内部持锁线程经 `heldByCurrentThread()` 放行。 **修订（最终态）**：不做同线程放行，任何活动持锁时快速失败；内部服务直接调服务 API，不嵌套 MCP 工具。
 - 全量精读：每个变更文件与相关调用链由主代理逐文件复核，不以脚本结论替代。
 
 ## Review Focus
@@ -112,24 +112,24 @@ related: [docs/v0.0.6/design/design-optimization.md, docs/v0.0.6/plan.md, DEV-ME
 ### Task 4: B1 单篇写门控（MCP 边界）
 
 **Files:**
-- Modify: `src/main/java/com/smallrag/ragmcp/rag/IndexActivityGuard.java`（`holder` + `heldByCurrentThread()`）
+- Modify: `src/main/java/com/smallrag/ragmcp/rag/IndexActivityGuard.java`（`holder` + `heldByCurrentThread()`）。 **修订（最终态）**：`IndexActivityGuard` 不新增 `holder` / `heldByCurrentThread()`；门控助手落在 `McpToolSupport.guardedWrite`。
 - Modify: `src/main/java/com/smallrag/ragmcp/mcp/RagMcpTools.java`（6 工具）、`TagMcpTools.java`（1 工具）
 - Modify: `src/main/java/com/smallrag/ragmcp/config/McpServerConfig.java`（注入 `IndexActivityGuard`）
 - Test: `IndexActivityGuardTest.java`、`RagMcpToolsTest.java`、`TagMcpToolsTest.java`
 
 **Interfaces:**
-- Produces: `IndexActivityGuard#heldByCurrentThread(): boolean`；`RagMcpTools`/`TagMcpTools` 构造器末参 `IndexActivityGuard activity`。
+- Produces: `IndexActivityGuard#heldByCurrentThread(): boolean`；`RagMcpTools`/`TagMcpTools` 构造器末参 `IndexActivityGuard activity`。 **修订（最终态）**：不新增 `holder` / `heldByCurrentThread()`；写入助手为 `McpToolSupport.guardedWrite(activity, objectMapper, kind, body)`（快速失败，无同线程放行）。
 - Consumes: `IndexActivityGuard.SOURCES`/`RETENTION`/`reindex(taskId)`（既有）、`owner()`（C2 后唯一别名）。
 
 - [x] **Step 1: 写失败测试**
-  - `IndexActivityGuardTest#heldByCurrentThreadOnlyForOwningThread`：另一线程获取后本线程为 false；本线程获取后 true、释放后 false。
-  - `RagMcpToolsTest#ingestRejectedWhileAnotherIndexActivityRuns`：后台线程持有 `reindex("task-9")` → `ragIngest` 返回含“索引活动进行中”的 error 且 `verifyNoInteractions(ragService)`；`#ingestProceedsWhenGuardHeldBySameThread`：本线程持有 `SOURCES` → `ragIngest` 正常委托。
+  - `IndexActivityGuardTest#heldByCurrentThreadOnlyForOwningThread`：另一线程获取后本线程为 false；本线程获取后 true、释放后 false。 **修订（最终态）**：该用例随 `heldByCurrentThread()` 一并删除（提交 `d66719e`）。
+  - `RagMcpToolsTest#ingestRejectedWhileAnotherIndexActivityRuns`：后台线程持有 `reindex("task-9")` → `ragIngest` 返回含“索引活动进行中”的 error 且 `verifyNoInteractions(ragService)`；`#ingestProceedsWhenGuardHeldBySameThread`：本线程持有 `SOURCES` → `ragIngest` 正常委托。 **修订（最终态）**：用例更名为 `#ingestRejectedWhileSameThreadHoldsGuard`，断言改为拒绝（返回含“索引活动进行中”的 error、`verifyNoInteractions(ragService)`、`SOURCES` 仍持有）。
   - `TagMcpToolsTest#setTagsRejectedWhileAnotherIndexActivityRuns`：同上模式。
   - 既有构造点全部补第 7/3 个参数（`RagMcpToolsTest`、`RagMcpToolsGraphTest`、`TagMcpToolsTest`）。
 - [x] **Step 2: 运行确认失败**。
 - [x] **Step 3: 最小实现**
-  - `IndexActivityGuard`：`private volatile Thread holder;`；`tryAcquire` CAS 成功后 `holder = Thread.currentThread()`；`release` 在 CAS 清空成功后 `holder = null`；新增 `heldByCurrentThread()` = `owner.get() != null && holder == Thread.currentThread()`。
-  - `RagMcpTools`/`TagMcpTools`：私有 `<T> T guardedWrite(String kind, Supplier<T> body)`——`heldByCurrentThread()` 直接执行；否则 `tryAcquire("mcp-write:" + kind)`，失败返回 `error("索引活动进行中（" + owner 或 unknown + "），请稍后重试")`，成功 `finally release`。
+  - `IndexActivityGuard`：`private volatile Thread holder;`；`tryAcquire` CAS 成功后 `holder = Thread.currentThread()`；`release` 在 CAS 清空成功后 `holder = null`；新增 `heldByCurrentThread()` = `owner.get() != null && holder == Thread.currentThread()`。 **修订（最终态）**：不新增 `holder` 字段与 `heldByCurrentThread()`，保持原语义（仅 `owner` CAS）。
+  - `RagMcpTools`/`TagMcpTools`：私有 `<T> T guardedWrite(String kind, Supplier<T> body)`——`heldByCurrentThread()` 直接执行；否则 `tryAcquire("mcp-write:" + kind)`，失败返回 `error("索引活动进行中（" + owner 或 unknown + "），请稍后重试")`，成功 `finally release`。 **修订（最终态）**：共享助手 `McpToolSupport.guardedWrite(IndexActivityGuard, ObjectMapper, String kind, Supplier<String>)`——直接 `tryAcquire("mcp-write:" + kind)`，失败返回同样的 error，成功 `finally release`；无同线程放行分支。
   - 包裹点：`rag_ingest`/`rag_update`/`rag_delete`/`rag_edit_chunk`/`rag_delete_chunk`/单篇 `rag_reindex`（仅 `reindexDocument` 分支）/`rag_set_tags`；只包裹服务调用，外层 try-catch 结构不变。
   - `McpServerConfig`：`ragMcpTools(...)` 与 `tagMcpTools(...)` 增加 `IndexActivityGuard activity` 参数并传入。
 - [x] **Step 4: 运行确认通过**：目标测试 + `mvn test` 全量绿。
