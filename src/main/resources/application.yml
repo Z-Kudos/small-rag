@@ -91,6 +91,8 @@ rag:
     delete-archive: ${RAG_RETENTION_DELETE_ARCHIVE:true}
   # Embedding（OpenAI 兼容）HTTP 超时：防止服务假死时重建线程被永久占用
   embedding:
+    # 切模型请走 EMBEDDING_MODEL 单一来源，签名据此判定重切
+    model: ${EMBEDDING_MODEL:${OPENAI_EMBEDDING_MODEL:text-embedding-3-small}}
     connect-timeout-ms: ${EMBEDDING_CONNECT_TIMEOUT_MS:10000}
     # 读取/写入超时（毫秒）；单次请求总超时 = read + connect；本地 llama.cpp 大批量可能较慢
     read-timeout-ms: ${EMBEDDING_READ_TIMEOUT_MS:120000}

@@ -43,6 +43,20 @@ class RecursiveTextChunkerTest {
     }
 
     @Test
+    void overlapIsMeasuredInFullWidthEquivalents() {
+        String text = "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll";
+
+        List<String> chunks = RecursiveTextChunker.chunk(text, 10, 2, List.of(" "));
+
+        assertThat(chunks).hasSizeGreaterThan(1);
+        String previous = chunks.get(0);
+        String expectedOverlap = previous.substring(
+                TextWeights.fitCharsBefore(previous, previous.length(), 2));
+        assertThat(TextWeights.weight(expectedOverlap)).isEqualTo(2.0);
+        assertThat(chunks.get(1)).startsWith(expectedOverlap);
+    }
+
+    @Test
     void blankTextReturnsEmptyList() {
         assertThat(RecursiveTextChunker.chunk("   ", 100, 10, SEPARATORS)).isEmpty();
         assertThat(RecursiveTextChunker.chunk(null, 100, 10, SEPARATORS)).isEmpty();

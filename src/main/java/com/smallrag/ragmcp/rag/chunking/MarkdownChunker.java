@@ -1024,7 +1024,7 @@ public final class MarkdownChunker {
         if (text == null || text.isEmpty() || overlap <= 0) {
             return "";
         }
-        return text.substring(Math.max(0, text.length() - overlap));
+        return text.substring(TextWeights.fitCharsBefore(text, text.length(), overlap));
     }
 
     private enum BlockType {

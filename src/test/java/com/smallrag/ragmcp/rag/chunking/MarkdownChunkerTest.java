@@ -371,6 +371,20 @@ class MarkdownChunkerTest {
     }
 
     @Test
+    void overlapUsesFullWidthEquivalents() {
+        String markdown = "a".repeat(24) + "\n\n" + "b".repeat(24);
+
+        List<TextChunk> chunks = MarkdownChunker.chunk(markdown, 10, 2, " > ", Map.of());
+
+        assertThat(chunks).hasSize(2);
+        String previous = chunks.get(0).text();
+        String expectedOverlap = previous.substring(
+                TextWeights.fitCharsBefore(previous, previous.length(), 2));
+        assertThat(TextWeights.weight(expectedOverlap)).isEqualTo(2.0);
+        assertThat(chunks.get(1).text()).startsWith(expectedOverlap);
+    }
+
+    @Test
     void blankInputReturnsEmptyList() {
         assertThat(MarkdownChunker.chunk("  \n ", 100, 0, " > ", Map.of())).isEmpty();
         assertThat(MarkdownChunker.chunk(null, 100, 0, " > ", Map.of())).isEmpty();

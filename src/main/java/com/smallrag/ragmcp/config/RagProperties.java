@@ -249,6 +249,11 @@ public class RagProperties {
     public static class Embedding {
 
         /**
+         * Embedding 模型名。仅用于切分签名：semantic 切分的结果随模型变化，签名据此触发重切。
+         */
+        private String model = "text-embedding-3-small";
+
+        /**
          * 建立连接超时（毫秒）。
          */
         private long connectTimeoutMs = 10_000;

@@ -138,7 +138,7 @@ public final class RecursiveTextChunker {
 
             merged.add(current.toString());
             String tail = overlap > 0
-                    ? current.substring(Math.max(0, current.length() - overlap))
+                    ? current.substring(TextWeights.fitCharsBefore(current.toString(), current.length(), overlap))
                     : "";
             String next = tail + piece;
             if (TextWeights.weight(next) > size) {

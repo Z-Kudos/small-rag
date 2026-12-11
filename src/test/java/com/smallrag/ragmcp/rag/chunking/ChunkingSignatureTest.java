@@ -61,6 +61,31 @@ class ChunkingSignatureTest {
     }
 
     @Test
+    void semanticSignatureIncludesEmbeddingModelIdentity() {
+        RagProperties first = new RagProperties();
+        first.getChunking().setStrategy(ChunkingStrategy.SEMANTIC);
+        first.getEmbedding().setModel("model-a");
+
+        RagProperties second = new RagProperties();
+        second.getChunking().setStrategy(ChunkingStrategy.SEMANTIC);
+        second.getEmbedding().setModel("model-b");
+
+        assertThat(ChunkingSignature.of(first)).isNotEqualTo(ChunkingSignature.of(second));
+    }
+
+    @Test
+    void nonSemanticSignatureIgnoresEmbeddingModelIdentity() {
+        RagProperties first = new RagProperties();
+        first.getEmbedding().setModel("model-a");
+
+        RagProperties second = new RagProperties();
+        second.getEmbedding().setModel("model-b");
+
+        assertThat(first.getChunking().getStrategy()).isEqualTo(ChunkingStrategy.PARENT_CHILD);
+        assertThat(ChunkingSignature.of(first)).isEqualTo(ChunkingSignature.of(second));
+    }
+
+    @Test
     void changingMarkdownHeadingSeparatorChangesSignature() {
         RagProperties properties = new RagProperties();
         // semantic 混合化后同样受标题分隔符影响

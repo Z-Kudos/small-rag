@@ -27,10 +27,11 @@ public final class ChunkingSignature {
      * →0.0.2（已发布）→0.0.3（子块 point id 改为
      * {@code chunk:<docId>:<signature>:<index>} 确定性生成）→0.0.4（多形态部署，切分口径不变）
      * →0.0.5（版本同步，切分口径不变，升级触发一次全量重切）
-     * →0.0.6（新增分类 / 标签元数据、TTL 与内存优化，切分口径仍不变，版本同步触发一次全量重切）。
+     * →0.0.6（新增分类 / 标签元数据、TTL 与内存优化，切分口径仍不变，版本同步触发一次全量重切）
+     * →v0.0.6-r2（overlap 改为全宽字符当量；semantic 签名纳入 embedding 模型身份）。
      * 版本号变化时旧归档会自动重切。
      */
-    private static final String VERSION = "v0.0.6";
+    private static final String VERSION = "v0.0.6-r2";
 
     private ChunkingSignature() {
     }
@@ -80,7 +81,8 @@ public final class ChunkingSignature {
                     .append("|min=").append(chunking.getSemantic().getMinChunkChars())
                     .append("|threshold=").append(chunking.getSemantic().getSimilarityThreshold())
                     .append("|breakpoint-percentile=").append(chunking.getSemantic().getBreakpointPercentile())
-                    .append("|heading-separator=").append(safeHeadingSeparator(chunking));
+                    .append("|heading-separator=").append(safeHeadingSeparator(chunking))
+                    .append("|model=").append(safeModel(properties));
             case PARENT_CHILD -> value
                     .append("|parent=").append(chunking.getParentChild().getParentSize())
                     .append('|').append(chunking.getParentChild().getParentOverlap())
@@ -104,5 +106,10 @@ public final class ChunkingSignature {
     private static String safeHeadingSeparator(RagProperties.Chunking chunking) {
         String separator = chunking.getMarkdown().getHeadingSeparator();
         return (separator == null || separator.isBlank()) ? " > " : separator;
+    }
+
+    private static String safeModel(RagProperties properties) {
+        String model = properties.getEmbedding().getModel();
+        return (model == null || model.isBlank()) ? "" : model.strip();
     }
 }
