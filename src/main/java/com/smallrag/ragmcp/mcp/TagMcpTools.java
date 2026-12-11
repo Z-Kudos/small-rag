@@ -47,10 +47,10 @@ public class TagMcpTools {
             data.put("parentCount", result.parentCount());
             return objectMapper.writeValueAsString(data);
         } catch (IllegalArgumentException e) {
-            return error(e.getMessage());
+            return McpToolSupport.error(objectMapper, e.getMessage());
         } catch (Exception e) {
             log.warn("MCP rag_set_tags 失败: documentId={}, 原因={}", documentId, e.toString());
-            return error("设置标签失败: " + rootMessage(e));
+            return McpToolSupport.error(objectMapper, "设置标签失败: " + McpToolSupport.rootMessage(e));
         }
     }
 
@@ -65,24 +65,7 @@ public class TagMcpTools {
             return objectMapper.writeValueAsString(tagService.listTags());
         } catch (Exception e) {
             log.warn("MCP rag_list_tags 失败: 原因={}", e.toString());
-            return error("查询标签失败: " + rootMessage(e));
+            return McpToolSupport.error(objectMapper, "查询标签失败: " + McpToolSupport.rootMessage(e));
         }
-    }
-
-    private String error(String message) {
-        try {
-            return objectMapper.writeValueAsString(Map.of("error", message == null ? "未知错误" : message));
-        } catch (Exception e) {
-            return "{\"error\":\"未知错误\"}";
-        }
-    }
-
-    private static String rootMessage(Throwable throwable) {
-        Throwable cause = throwable;
-        while (cause.getCause() != null && cause.getCause() != cause) {
-            cause = cause.getCause();
-        }
-        String message = cause.getMessage();
-        return (message == null || message.isBlank()) ? cause.getClass().getSimpleName() : message;
     }
 }

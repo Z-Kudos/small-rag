@@ -49,6 +49,7 @@ public class DocumentArchive {
     private final Path indexFile;
     private volatile boolean enabled;
     private final Map<String, ArchivedDocumentSummary> summaries = new LinkedHashMap<>();
+    private final Map<String, String> fingerprints = new LinkedHashMap<>();
     private boolean indexLoaded;
 
     public DocumentArchive(ObjectMapper objectMapper, RagProperties properties) {
@@ -113,6 +114,7 @@ public class DocumentArchive {
                 documentId, text, metadata, chunkSignature, Instant.now().toString());
         write(document);
         summaries.put(documentId, ArchivedDocumentSummary.of(document));
+        fingerprints.put(documentId, fingerprintOf(fileFor(documentId)));
         persistIndex();
     }
 
@@ -187,6 +189,7 @@ public class DocumentArchive {
                     Instant.now().toString());
             write(updated);
             summaries.put(documentId, ArchivedDocumentSummary.of(updated));
+            fingerprints.put(documentId, fingerprintOf(path));
             persistIndex();
         } catch (Exception e) {
             throw new IllegalStateException("更新归档文档切分签名失败: " + documentId, e);
@@ -206,6 +209,7 @@ public class DocumentArchive {
         try {
             Files.deleteIfExists(fileFor(documentId));
             summaries.remove(documentId);
+            fingerprints.remove(documentId);
             persistIndex();
             return true;
         } catch (Exception e) {
@@ -240,11 +244,15 @@ public class DocumentArchive {
                 }
                 summaries.put(document.documentId(), ArchivedDocumentSummary.of(document));
             }
+            fingerprints.clear();
+            fingerprints.putAll(actualFingerprints);
             persistIndex();
             log.info("重建归档摘要索引: {} 篇", summaries.size());
         } else {
             summaries.clear();
             summaries.putAll(loaded.documents());
+            fingerprints.clear();
+            fingerprints.putAll(loaded.fingerprints());
         }
     }
 
@@ -274,7 +282,7 @@ public class DocumentArchive {
             Files.createDirectories(indexFile.getParent());
             temporary = Files.createTempFile(indexFile.getParent(), "archive-index", ".tmp");
             objectMapper.writeValue(temporary, new IndexFile(
-                    INDEX_VERSION, new LinkedHashMap<>(summaries), fingerprintsOf(documentFiles())));
+                    INDEX_VERSION, new LinkedHashMap<>(summaries), new LinkedHashMap<>(fingerprints)));
             try {
                 Files.move(temporary, indexFile,
                         StandardCopyOption.REPLACE_EXISTING,
@@ -299,18 +307,22 @@ public class DocumentArchive {
      * 每篇归档文件的指纹（size:mtimeMillis）：同 id 内容变更时据此发现索引陈旧。
      */
     private Map<String, String> fingerprintsOf(List<Path> files) {
-        Map<String, String> fingerprints = new LinkedHashMap<>();
+        Map<String, String> result = new LinkedHashMap<>();
         for (Path path : files) {
             String name = path.getFileName().toString();
             String id = name.substring(0, name.length() - ".json".length());
-            try {
-                var attrs = Files.readAttributes(path, BasicFileAttributes.class);
-                fingerprints.put(id, attrs.size() + ":" + attrs.lastModifiedTime().toMillis());
-            } catch (IOException e) {
-                fingerprints.put(id, "?");
-            }
+            result.put(id, fingerprintOf(path));
         }
-        return fingerprints;
+        return result;
+    }
+
+    private static String fingerprintOf(Path path) {
+        try {
+            var attrs = Files.readAttributes(path, BasicFileAttributes.class);
+            return attrs.size() + ":" + attrs.lastModifiedTime().toMillis();
+        } catch (IOException e) {
+            return "?";
+        }
     }
 
     private List<Path> documentFiles() {

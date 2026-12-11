@@ -81,7 +81,7 @@ class RetentionCleanupServiceTest {
         verify(vectorStore).delete(filter.capture());
         verify(archive).delete("expired");
         verify(sourceSyncService).removeFromState("expired");
-        assertThat(activity.activeOwner()).isEmpty();
+        assertThat(activity.owner()).isEmpty();
     }
 
     @Test

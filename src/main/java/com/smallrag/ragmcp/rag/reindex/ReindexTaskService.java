@@ -148,7 +148,7 @@ public class ReindexTaskService {
             // 锁被他者占用：快照已落盘为 interrupted，但不自称持锁、不占 runningTaskId，
             // 待锁释放后由 resume() 的 ensureActivity 补取（否则与“持有锁”宣称矛盾）
             log.warn("恢复重建任务时索引活动锁已被占用: taskId={}, owner={}",
-                    candidate.taskId, activity.activeOwner().orElse("unknown"));
+                    candidate.taskId, activity.owner().orElse("unknown"));
             return;
         }
         runningTaskId.set(candidate.taskId);
@@ -221,7 +221,7 @@ public class ReindexTaskService {
         String taskId = UUID.randomUUID().toString();
         String label = activityLabel(taskId);
         if (!activity.tryAcquire(label)) {
-            throw new IllegalStateException(busyMessage(activity.activeOwner().orElse(null)));
+            throw new IllegalStateException(busyMessage(activity.owner().orElse(null)));
         }
         if (!runningTaskId.compareAndSet(null, taskId)) {
             activity.release(label);
@@ -302,7 +302,7 @@ public class ReindexTaskService {
         }
         if (!activity.tryAcquire(label)) {
             throw new IllegalStateException("其他索引活动正在执行，请稍后重试: "
-                    + activity.activeOwner().orElse("unknown"));
+                    + activity.owner().orElse("unknown"));
         }
         return true;
     }

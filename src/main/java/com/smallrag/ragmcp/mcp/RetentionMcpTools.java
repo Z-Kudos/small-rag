@@ -7,8 +7,6 @@ import org.springframework.ai.mcp.annotation.McpTool;
 import org.springframework.ai.mcp.annotation.McpToolParam;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.Map;
-
 /**
  * 向量数据有效期（TTL）管理 MCP 工具。
  *
@@ -39,14 +37,14 @@ public class RetentionMcpTools {
             @McpToolParam(description = "dryRun=false 时必须显式传 true，防止误删", required = false) Boolean confirm) {
         boolean preview = !Boolean.FALSE.equals(dryRun);
         if (!preview && !Boolean.TRUE.equals(confirm)) {
-            return error("实际删除必须显式传 confirm=true（或保持 dryRun=true 先预演）");
+            return McpToolSupport.error(objectMapper, "实际删除必须显式传 confirm=true（或保持 dryRun=true 先预演）");
         }
         try {
             Long override = ttlSeconds != null && ttlSeconds > 0 ? ttlSeconds.longValue() : null;
             return objectMapper.writeValueAsString(cleanupService.cleanup(preview, override));
         } catch (Exception e) {
             log.warn("MCP rag_cleanup_expired 失败: 原因={}", e.toString());
-            return error("清理失败: " + rootMessage(e));
+            return McpToolSupport.error(objectMapper, "清理失败: " + McpToolSupport.rootMessage(e));
         }
     }
 
@@ -61,24 +59,7 @@ public class RetentionMcpTools {
             return objectMapper.writeValueAsString(cleanupService.status());
         } catch (Exception e) {
             log.warn("MCP rag_retention_status 失败: 原因={}", e.toString());
-            return error("查询有效期状态失败: " + rootMessage(e));
+            return McpToolSupport.error(objectMapper, "查询有效期状态失败: " + McpToolSupport.rootMessage(e));
         }
-    }
-
-    private String error(String message) {
-        try {
-            return objectMapper.writeValueAsString(Map.of("error", message == null ? "未知错误" : message));
-        } catch (Exception e) {
-            return "{\"error\":\"未知错误\"}";
-        }
-    }
-
-    private static String rootMessage(Throwable throwable) {
-        Throwable cause = throwable;
-        while (cause.getCause() != null && cause.getCause() != cause) {
-            cause = cause.getCause();
-        }
-        String message = cause.getMessage();
-        return (message == null || message.isBlank()) ? cause.getClass().getSimpleName() : message;
     }
 }

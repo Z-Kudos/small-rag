@@ -24,7 +24,7 @@ class IndexActivityGuardTest {
         assertThat(guard.owner()).isEmpty();
         assertThat(guard.tryAcquire(IndexActivityGuard.reindex("task-1"))).isTrue();
         assertThat(guard.isHeldBy(IndexActivityGuard.reindex("task-1"))).isTrue();
-        assertThat(guard.activeOwner()).contains(IndexActivityGuard.reindex("task-1"));
+        assertThat(guard.owner()).contains(IndexActivityGuard.reindex("task-1"));
     }
 
     @Test

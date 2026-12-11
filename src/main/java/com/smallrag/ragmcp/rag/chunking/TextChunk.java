@@ -1,5 +1,6 @@
 package com.smallrag.ragmcp.rag.chunking;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -14,6 +15,6 @@ import java.util.Map;
 public record TextChunk(String text, Map<String, Object> metadata) {
 
     public TextChunk {
-        metadata = metadata == null ? Map.of() : new LinkedHashMap<>(metadata);
+        metadata = metadata == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(metadata));
     }
 }

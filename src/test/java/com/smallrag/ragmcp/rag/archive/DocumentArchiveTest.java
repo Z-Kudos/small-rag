@@ -142,6 +142,23 @@ class DocumentArchiveTest {
         });
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void persistedIndexCarriesFingerprints() throws Exception {
+        DocumentArchive archive = archive();
+        String firstId = "99999999-9999-9999-9999-999999999999";
+        String secondId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        archive.save(firstId, "第一段原文", Map.of(), "signature-1");
+        archive.save(secondId, "第二段原文", Map.of(), "signature-1");
+
+        Path indexFile = tempDir.resolve("documents").resolve(".archive").resolve("index.json");
+        Map<String, Object> index = new ObjectMapper()
+                .readValue(java.nio.file.Files.readString(indexFile), Map.class);
+
+        assertThat((Map<String, Object>) index.get("fingerprints"))
+                .containsOnlyKeys(firstId, secondId);
+    }
+
     private DocumentArchive archive() {
         RagProperties properties = new RagProperties();
         properties.setArchiveDir(tempDir.resolve("documents").toString());

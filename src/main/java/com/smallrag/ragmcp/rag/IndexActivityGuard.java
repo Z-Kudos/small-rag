@@ -96,13 +96,4 @@ public class IndexActivityGuard {
     public Optional<String> owner() {
         return Optional.ofNullable(owner.get());
     }
-
-    /**
-     * 当前活动锁的持有者（单实例下与 {@link #owner()} 相同）。
-     *
-     * @return 持有者标识；无锁时为空
-     */
-    public Optional<String> activeOwner() {
-        return owner();
-    }
 }
