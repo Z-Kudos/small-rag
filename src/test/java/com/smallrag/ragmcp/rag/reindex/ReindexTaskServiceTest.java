@@ -308,6 +308,31 @@ class ReindexTaskServiceTest {
     }
 
     @Test
+    void checkpointPersistenceIsThrottled() throws Exception {
+        CountingReindexStateBackend countingBackend = new CountingReindexStateBackend();
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
+        when(ragService.reindexArchived(anyBoolean(), any(), any())).thenAnswer(invocation -> {
+            ReindexListener listener = invocation.getArgument(1);
+            for (int i = 0; i < 50; i++) {
+                listener.onDocumentFinished("doc-" + i, true);
+            }
+            listener.onProgress(new ReindexProgress(
+                    ReindexProgress.Stage.COMPLETED, 50, 50, 50, 0, null, false));
+            return new RagService.RebuildResult(50, 50, 0, false);
+        });
+
+        service = new ReindexTaskService(ragService, archive, properties, qdrantProperties,
+                new ReindexStateStore(countingBackend), new IndexActivityGuard());
+        ReindexTaskService.ReindexTaskView submitted = service.submit("reindex", false);
+        ReindexTaskService.ReindexTaskView completed = awaitTerminal(submitted.taskId(), 5);
+
+        assertThat(completed.status()).isEqualTo("completed");
+        // 初始 1 次 + 每 20 篇检查点 2 次 + 终态 1 次
+        assertThat(countingBackend.saves.get()).isLessThanOrEqualTo(5);
+    }
+
+    @Test
     void restoresInterruptedTaskKeepsLockAndResumesSkippingCompletedDocuments() throws Exception {
         String taskId = UUID.randomUUID().toString();
         ReindexStateStore stateStore = new ReindexStateStore(stateBackend);
@@ -639,6 +664,36 @@ class ReindexTaskServiceTest {
 
     private static ArchivedDocument document(String documentId) {
         return new ArchivedDocument(documentId, "正文", Map.of("source", "test"), "sig", "t");
+    }
+
+    /**
+     * 计数版内存后端：统计 {@link #save} 调用次数，用于验证检查点节流。
+     */
+    private static final class CountingReindexStateBackend implements ReindexStateBackend {
+
+        private final InMemoryReindexStateBackend delegate = new InMemoryReindexStateBackend();
+        private final AtomicInteger saves = new AtomicInteger();
+
+        @Override
+        public List<ReindexStateStore.PersistedTask> loadAll() {
+            return delegate.loadAll();
+        }
+
+        @Override
+        public void save(ReindexStateStore.PersistedTask task) {
+            saves.incrementAndGet();
+            delegate.save(task);
+        }
+
+        @Override
+        public void delete(String taskId) {
+            delegate.delete(taskId);
+        }
+
+        @Override
+        public String location() {
+            return "memory-counting";
+        }
     }
 
     private static ReindexTaskService.ReindexTaskView view(String taskId, String mode, String status,

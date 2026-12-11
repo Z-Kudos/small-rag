@@ -70,6 +70,16 @@ public class ReindexTaskService {
 
     static final int MAX_RETAINED_TASKS = 20;
 
+    /**
+     * 检查点落盘节流：每处理这么多篇文档至少落盘一次。
+     */
+    static final int CHECKPOINT_EVERY_DOCS = 20;
+
+    /**
+     * 检查点落盘节流：距上次落盘超过这么多毫秒至少落盘一次。
+     */
+    static final long CHECKPOINT_EVERY_MILLIS = 5_000L;
+
     private static final Set<String> TERMINAL_STATUSES =
             Set.of("completed", "aborted", "cancelled", "failed");
 
@@ -691,6 +701,8 @@ public class ReindexTaskService {
         private int failed;
         private String currentDocumentId;
         private long lastProgressAtMillis = System.currentTimeMillis();
+        private int pendingCheckpointDocs;
+        private long lastCheckpointAtMillis = System.currentTimeMillis();
         private String finishedAt;
         private String error;
         private boolean terminal;
@@ -774,7 +786,15 @@ public class ReindexTaskService {
             if (success) {
                 completedDocumentIds.add(documentId);
             }
-            persist(this);
+            pendingCheckpointDocs++;
+            long now = System.currentTimeMillis();
+            // shortcut: 崩溃最多重做 20 篇/5 秒，重做幂等（确定性 point id）
+            if (pendingCheckpointDocs >= CHECKPOINT_EVERY_DOCS
+                    || now - lastCheckpointAtMillis >= CHECKPOINT_EVERY_MILLIS) {
+                persist(this);
+                pendingCheckpointDocs = 0;
+                lastCheckpointAtMillis = now;
+            }
         }
 
         @Override
