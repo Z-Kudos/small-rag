@@ -21,7 +21,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Supplier;
 
 /**
  * 向 MCP 客户端暴露的纯文本 RAG 工具。
@@ -127,7 +126,8 @@ public class RagMcpTools {
             @McpToolParam(description = "文档元数据键值对，可为空", required = false) Map<String, String> metadata) {
         log.debug("MCP rag_ingest 调用，textLength={}", text == null ? 0 : text.length());
         try {
-            return guardedWrite("ingest", () -> ingestResult(ragService.ingest(text, metadata)));
+            return McpToolSupport.guardedWrite(activity, objectMapper, "ingest",
+                    () -> ingestResult(ragService.ingest(text, metadata)));
         } catch (IllegalArgumentException e) {
             return McpToolSupport.error(objectMapper, e.getMessage());
         } catch (Exception e) {
@@ -151,7 +151,8 @@ public class RagMcpTools {
             @McpToolParam(description = "新元数据；不传则保留原元数据", required = false) Map<String, String> metadata) {
         log.debug("MCP rag_update 调用，documentId={}, textLength={}", documentId, text == null ? 0 : text.length());
         try {
-            return guardedWrite("update", () -> ingestResult(ragService.update(documentId, text, metadata)));
+            return McpToolSupport.guardedWrite(activity, objectMapper, "update",
+                    () -> ingestResult(ragService.update(documentId, text, metadata)));
         } catch (Exception e) {
             log.warn("MCP rag_update 失败: documentId={}, 原因={}", documentId, e.toString());
             return McpToolSupport.error(objectMapper, "更新失败: " + McpToolSupport.rootMessage(e));
@@ -169,7 +170,7 @@ public class RagMcpTools {
             @McpToolParam(description = "文档 id（UUID）", required = true) String documentId) {
         log.debug("MCP rag_delete 调用，documentId={}", documentId);
         try {
-            return guardedWrite("delete", () -> {
+            return McpToolSupport.guardedWrite(activity, objectMapper, "delete", () -> {
                 ragService.delete(documentId);
                 sourceSyncService.removeFromState(documentId);
                 Map<String, Object> data = new LinkedHashMap<>();
@@ -220,7 +221,8 @@ public class RagMcpTools {
             if (documentId == null) {
                 return objectMapper.writeValueAsString(reindexTaskService.submit("reindex", false));
             }
-            return guardedWrite("reindex", () -> ingestResult(ragService.reindexDocument(documentId)));
+            return McpToolSupport.guardedWrite(activity, objectMapper, "reindex",
+                    () -> ingestResult(ragService.reindexDocument(documentId)));
         } catch (Exception e) {
             log.warn("MCP rag_reindex 失败: documentId={}, 原因={}", documentId, e.toString());
             return McpToolSupport.error(objectMapper, "重建失败: " + McpToolSupport.rootMessage(e));
@@ -347,29 +349,6 @@ public class RagMcpTools {
         data.put("chunkCount", result.chunkCount());
         data.put("parentCount", result.parentCount());
         return objectMapper.writeValueAsString(data);
-    }
-
-    /**
-     * 在索引活动锁内执行单篇写入；当前线程已持锁时直接放行，避免内部调用自锁。
-     *
-     * @param kind 写入类型，用于锁标识
-     * @param body 实际写入逻辑
-     * @return 写入结果；锁被其他索引活动持有时返回错误 JSON
-     */
-    private String guardedWrite(String kind, Supplier<String> body) {
-        if (activity.heldByCurrentThread()) {
-            return body.get();
-        }
-        String label = "mcp-write:" + kind;
-        if (!activity.tryAcquire(label)) {
-            return McpToolSupport.error(objectMapper,
-                    "索引活动进行中（" + activity.owner().orElse("unknown") + "），请稍后重试");
-        }
-        try {
-            return body.get();
-        } finally {
-            activity.release(label);
-        }
     }
 
     /**
@@ -519,7 +498,8 @@ public class RagMcpTools {
             @McpToolParam(description = "要替换的新正文（可为空串代表清空该片段）", required = true) String newText,
             @McpToolParam(description = "非空时必须与当前 chunk 内容完全一致；不一致则拒绝并返回当前内容", required = false) String expectedText) {
         try {
-            return guardedWrite("edit-chunk", () -> chunkEditService.editChunk(pointId, newText, expectedText));
+            return McpToolSupport.guardedWrite(activity, objectMapper, "edit-chunk",
+                    () -> chunkEditService.editChunk(pointId, newText, expectedText));
         } catch (IllegalArgumentException | IllegalStateException e) {
             return McpToolSupport.error(objectMapper, e.getMessage());
         } catch (Exception e) {
@@ -544,7 +524,7 @@ public class RagMcpTools {
             @McpToolParam(description = "必须为 true 才执行删除；否则返回错误说明", required = true) Boolean confirm,
             @McpToolParam(description = "非空时必须与当前 chunk 内容完全一致；不一致则拒绝并返回当前内容", required = false) String expectedText) {
         try {
-            return guardedWrite("delete-chunk",
+            return McpToolSupport.guardedWrite(activity, objectMapper, "delete-chunk",
                     () -> chunkEditService.deleteChunk(pointId, Boolean.TRUE.equals(confirm), expectedText));
         } catch (IllegalArgumentException | IllegalStateException e) {
             return McpToolSupport.error(objectMapper, e.getMessage());

@@ -11,7 +11,6 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.function.Supplier;
 
 /**
  * 文档分类 / 标签管理 MCP 工具。
@@ -43,7 +42,7 @@ public class TagMcpTools {
             @McpToolParam(description = "逗号分隔的标签，如 '架构,部署'；传空串清空，null 表示不改动", required = false) String tags,
             @McpToolParam(description = "分类（单值），如 '运维'；传空串清空；可为 null 表示不改动", required = false) String category) {
         try {
-            return guardedWrite("set-tags", () -> {
+            return McpToolSupport.guardedWrite(activity, objectMapper, "set-tags", () -> {
                 RagService.IngestResult result = tagService.setTags(documentId, tags, category);
                 Map<String, Object> data = new LinkedHashMap<>();
                 data.put("documentId", result.documentId());
@@ -71,29 +70,6 @@ public class TagMcpTools {
         } catch (Exception e) {
             log.warn("MCP rag_list_tags 失败: 原因={}", e.toString());
             return McpToolSupport.error(objectMapper, "查询标签失败: " + McpToolSupport.rootMessage(e));
-        }
-    }
-
-    /**
-     * 在索引活动锁内执行单篇写入；当前线程已持锁时直接放行，避免内部调用自锁。
-     *
-     * @param kind 写入类型，用于锁标识
-     * @param body 实际写入逻辑
-     * @return 写入结果；锁被其他索引活动持有时返回错误 JSON
-     */
-    private String guardedWrite(String kind, Supplier<String> body) {
-        if (activity.heldByCurrentThread()) {
-            return body.get();
-        }
-        String label = "mcp-write:" + kind;
-        if (!activity.tryAcquire(label)) {
-            return McpToolSupport.error(objectMapper,
-                    "索引活动进行中（" + activity.owner().orElse("unknown") + "），请稍后重试");
-        }
-        try {
-            return body.get();
-        } finally {
-            activity.release(label);
         }
     }
 }

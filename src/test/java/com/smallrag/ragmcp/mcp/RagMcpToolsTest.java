@@ -181,15 +181,48 @@ class RagMcpToolsTest {
     }
 
     @Test
-    void ingestProceedsWhenGuardHeldBySameThread() {
+    void ingestRejectedWhenGuardHeldBySameThread() {
         assertThat(activity.tryAcquire(IndexActivityGuard.SOURCES)).isTrue();
+        try {
+            assertThat(tools.ragIngest("text", null)).contains("索引活动进行中");
+            verifyNoInteractions(ragService);
+            assertThat(activity.isHeldBy(IndexActivityGuard.SOURCES)).isTrue();
+        } finally {
+            activity.release(IndexActivityGuard.SOURCES);
+        }
+    }
+
+    @Test
+    void ingestReleasesActivityLockAfterSuccess() {
         when(ragService.ingest("text", null)).thenReturn(new RagService.IngestResult("doc-1", 2, 1));
 
-        assertThat(tools.ragIngest("text", null))
-                .contains("\"documentId\":\"doc-1\"")
-                .contains("\"chunkCount\":2");
-        verify(ragService).ingest("text", null);
-        assertThat(activity.isHeldBy(IndexActivityGuard.SOURCES)).isTrue();
+        assertThat(tools.ragIngest("text", null)).contains("\"documentId\":\"doc-1\"");
+        assertThat(activity.owner()).isEmpty();
+    }
+
+    @Test
+    void ingestReleasesActivityLockWhenBodyThrows() {
+        when(ragService.ingest("text", null)).thenThrow(new RuntimeException("boom"));
+
+        assertThat(tools.ragIngest("text", null)).contains("入库失败");
+        assertThat(activity.owner()).isEmpty();
+    }
+
+    @Test
+    void singleReindexIsGatedButAsyncReindexIsNot() throws InterruptedException {
+        Thread holder = new Thread(() -> activity.tryAcquire(IndexActivityGuard.reindex("task-9")));
+        holder.start();
+        holder.join();
+        try {
+            assertThat(tools.ragReindex("doc-1")).contains("索引活动进行中");
+            verifyNoInteractions(ragService);
+
+            when(reindexTaskService.submit("reindex", false)).thenReturn(taskView("task-2", "queued", 0));
+            assertThat(tools.ragReindex(null)).contains("\"taskId\":\"task-2\"");
+            verify(reindexTaskService).submit("reindex", false);
+        } finally {
+            activity.release(IndexActivityGuard.reindex("task-9"));
+        }
     }
 
     @Test
