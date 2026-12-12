@@ -194,8 +194,9 @@ public final class ChunkGraph {
      *   <li>{@code chunk:<pointId>} / 裸 pointId → {@link ChunkCatalog#findByPointId}</li>
      *   <li>{@code doc:<docId>} / 裸 docId → {@link ChunkCatalog#listChunks(String)} 取文档节点</li>
      *   <li>{@code section|<docId>|<headingPath>} → {@link ChunkCatalog#findByHeadingPath}</li>
-     *   <li>含 {@code " > "} 的裸 heading_path → 跨文档解析需要全量枚举元数据：
-     *       取首个命中文档，多文档命中时记 {@code heading_ambiguous} warning</li>
+     *   <li>裸 heading_path（含 {@code " > "} 时直接解析，否则在 point/document 均未命中后兜底）
+     *       → {@link ChunkCatalog#findByHeadingPath}（docId 为 null，跨文档）；
+     *       多文档命中时取首个文档并记 {@code heading_ambiguous} warning</li>
      * </ul>
      *
      * <p>邻接：chunk → 文档 / 章节 / 父块（{@code findByPointId(parentPointUuid)}）；
@@ -205,6 +206,9 @@ public final class ChunkGraph {
      * <p><b>残余全量扫描</b>：仅当访问到带 {@code links} 的 chunk 时，才懒构建一次
      * {@code source_path→docId} 索引（调用 {@code catalog.listChunks(null)} 全量枚举元数据，
      * 不构建节点/边）；其余扩展路径不再全库建图。
+     *
+     * <p>空知识库：旧实现在此返回 {@code note} 提示；按需路径无法在不全量扫描的前提下
+     * 判空，现与未知 seed 一样返回错误 JSON（空-KB 提示行为变更，已接受）。
      *
      * @param catalog chunk 目录
      * @param seed    种子字符串
@@ -222,11 +226,12 @@ public final class ChunkGraph {
         }
         List<String> warnings = new ArrayList<>();
         Map<String, ChunkSummary> summaries = new LinkedHashMap<>();
+        Map<String, List<ChunkSummary>> docChunks = new LinkedHashMap<>();
         GraphNode start;
         if (trimmed.startsWith("chunk:")) {
             start = chunkSeed(catalog, summaries, trimmed.substring("chunk:".length()).strip());
         } else if (trimmed.startsWith("doc:")) {
-            start = documentSeed(catalog, trimmed.substring("doc:".length()).strip());
+            start = documentSeed(catalog, trimmed.substring("doc:".length()).strip(), docChunks);
         } else if (trimmed.startsWith("section|")) {
             String[] parts = trimmed.split("\\|", 3);
             start = parts.length == 3
@@ -236,7 +241,11 @@ public final class ChunkGraph {
         } else {
             start = chunkSeed(catalog, summaries, trimmed);
             if (start == null) {
-                start = documentSeed(catalog, trimmed);
+                start = documentSeed(catalog, trimmed, docChunks);
+            }
+            if (start == null) {
+                // 单级标题（无 " > "）在 point/document 均未命中后按 heading 兜底
+                start = bareHeadingSeed(catalog, trimmed, warnings);
             }
         }
         if (start == null) {
@@ -259,7 +268,8 @@ public final class ChunkGraph {
             if (current == null) {
                 continue;
             }
-            for (Neighbor neighbor : neighbors(current, catalog, summaries, pathsByDocId, warnings)) {
+            for (Neighbor neighbor : neighbors(current, catalog, summaries, docChunks,
+                    pathsByDocId, warnings)) {
                 edges.add(neighbor.edge());
                 if (nodes.size() >= maxNodes || nodes.containsKey(neighbor.node().id())) {
                     continue;
@@ -268,6 +278,8 @@ public final class ChunkGraph {
                 queue.add(Map.entry(neighbor.node().id(), level + 1));
             }
         }
+        // 与 expand() 的诱导子图对齐：补齐已访问节点之间未在 BFS 中走过的边
+        addFrontierEdges(edges, nodes, summaries);
         List<GraphEdge> keptEdges = edges.stream()
                 .filter(edge -> nodes.containsKey(edge.from()) && nodes.containsKey(edge.to()))
                 .toList();
@@ -289,7 +301,8 @@ public final class ChunkGraph {
         return chunkNode(chunk, stringField(chunk.metadata(), "chunk_type"));
     }
 
-    private static GraphNode documentSeed(ChunkCatalog catalog, String docId) {
+    private static GraphNode documentSeed(ChunkCatalog catalog, String docId,
+            Map<String, List<ChunkSummary>> docChunks) {
         if (docId == null || docId.isBlank()) {
             return null;
         }
@@ -297,6 +310,8 @@ public final class ChunkGraph {
         if (chunks.isEmpty()) {
             return null;
         }
+        // 缓存种子查询结果：BFS 展开文档节点时不再重复查询同一文档
+        docChunks.put(docId, chunks);
         return chunkDocumentNode(docId, chunks.get(0).metadata());
     }
 
@@ -309,16 +324,16 @@ public final class ChunkGraph {
     }
 
     /**
-     * 裸 heading_path：目录没有跨文档 heading 查询，只能全量枚举元数据取首个文档；
-     * 多文档命中时记 warning。
+     * 裸 heading_path：经跨文档 heading 查询解析（{@code findByHeadingPath(null, ...)}）；
+     * 多文档命中时取首个文档并记 warning。
      */
     private static GraphNode bareHeadingSeed(ChunkCatalog catalog, String headingPath,
             List<String> warnings) {
+        if (headingPath == null || headingPath.isBlank()) {
+            return null;
+        }
         Map<String, ChunkSummary> firstByDoc = new LinkedHashMap<>();
-        for (ChunkSummary chunk : catalog.listChunks(null)) {
-            if (!headingPath.equals(stringField(chunk.metadata(), "heading_path"))) {
-                continue;
-            }
+        for (ChunkSummary chunk : catalog.findByHeadingPath(null, headingPath)) {
             String docId = stringField(chunk.metadata(), "doc_id");
             if (docId != null) {
                 firstByDoc.putIfAbsent(docId, chunk);
@@ -338,8 +353,8 @@ public final class ChunkGraph {
 
     /** BFS 单步邻接：返回邻居节点与其规范化边（from 固定为图语义上的起点）。 */
     private static List<Neighbor> neighbors(GraphNode node, ChunkCatalog catalog,
-            Map<String, ChunkSummary> summaries, Supplier<Map<String, String>> pathsByDocId,
-            List<String> warnings) {
+            Map<String, ChunkSummary> summaries, Map<String, List<ChunkSummary>> docChunks,
+            Supplier<Map<String, String>> pathsByDocId, List<String> warnings) {
         List<Neighbor> neighbors = new ArrayList<>();
         switch (node.type()) {
             case "document" -> {
@@ -347,7 +362,9 @@ public final class ChunkGraph {
                 if (docId == null) {
                     break;
                 }
-                for (ChunkSummary chunk : orderedChunks(catalog.listChunks(docId))) {
+                List<ChunkSummary> chunks = docChunks.computeIfAbsent(docId,
+                        id -> orderedChunks(catalog.listChunks(id)));
+                for (ChunkSummary chunk : chunks) {
                     GraphNode chunkNode = chunkNode(chunk, stringField(chunk.metadata(), "chunk_type"));
                     summaries.putIfAbsent(chunk.pointId(), chunk);
                     neighbors.add(new Neighbor(chunkNode, new GraphEdge(node.id(), chunkNode.id(), "contains")));
@@ -436,6 +453,41 @@ public final class ChunkGraph {
             }
         }
         return neighbors;
+    }
+
+    /**
+     * 补齐已访问节点之间未在 BFS 中走过的边（与 {@link #expand} 的诱导子图一致）：
+     * 只从已缓存的 chunk 摘要推导 document/section/parent 边，不再发起目录查询。
+     */
+    private static void addFrontierEdges(Set<GraphEdge> edges, Map<String, GraphNode> nodes,
+            Map<String, ChunkSummary> summaries) {
+        for (Map.Entry<String, ChunkSummary> entry : summaries.entrySet()) {
+            String pointId = entry.getKey();
+            GraphNode node = nodes.get(pointId);
+            if (node == null || !"chunk".equals(node.type())) {
+                continue;
+            }
+            Map<String, Object> metadata = entry.getValue().metadata();
+            String docId = stringField(metadata, "doc_id");
+            if (docId != null && nodes.containsKey("document:" + docId)) {
+                edges.add(new GraphEdge("document:" + docId, pointId, "contains"));
+            }
+            String headingPath = stringField(metadata, "heading_path");
+            if (docId != null && headingPath != null) {
+                String sectionId = sectionId(docId, headingPath);
+                if (nodes.containsKey(sectionId)) {
+                    edges.add(new GraphEdge(sectionId, pointId, "section"));
+                }
+            }
+            String chunkType = stringField(metadata, "chunk_type");
+            String parentId = stringField(metadata, "parent_id");
+            if (parentId != null && ("child".equals(chunkType) || "chunk".equals(chunkType))) {
+                String parentPointId = PointIds.parentPointUuid(parentId).toString();
+                if (!parentPointId.equals(pointId) && nodes.containsKey(parentPointId)) {
+                    edges.add(new GraphEdge(parentPointId, pointId, "parent_of"));
+                }
+            }
+        }
     }
 
     /** source_path（POSIX 归一化）→ doc_id 索引，仅在 links_to 解析需要时构建一次。 */

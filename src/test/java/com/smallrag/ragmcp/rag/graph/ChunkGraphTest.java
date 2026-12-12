@@ -10,6 +10,10 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * {@link ChunkGraph} 的单元测试：建图、子图扩展、种子解析。
@@ -197,6 +201,64 @@ class ChunkGraphTest {
                 .containsExactly("section|docA|指南 > 安装");
         assertThat(result.get().warnings())
                 .anySatisfy(warning -> assertThat(warning).contains("heading_ambiguous"));
+    }
+
+    @Test
+    void expandFromCatalogFallsBackToSingleLevelBareHeading() {
+        List<ChunkSummary> chunks = List.of(withHeading(
+                chunk(UUID.randomUUID().toString(), "docA", "chunk", null, null, "0",
+                        "正文", "/data/notes/a.md", null), "安装"));
+
+        Optional<ChunkGraph.BuildResult> result =
+                ChunkGraph.expandFromCatalog(catalogOf(chunks), "安装", 0, 100);
+
+        // point/document 均未命中后按 heading 兜底（无 " > " 的单级标题）
+        assertThat(result).isPresent();
+        assertThat(result.get().nodes()).extracting(ChunkGraph.GraphNode::id)
+                .containsExactly("section|docA|安装");
+    }
+
+    @Test
+    void expandFromCatalogDoesNotEnumerateCatalogForLinksFreeSeed() {
+        ChunkCatalog catalog = mock(ChunkCatalog.class);
+        ChunkSummary chunk = chunk("c1", "docA", "chunk", null, null, "0",
+                "正文", "/data/notes/a.md", null);
+        when(catalog.findByPointId("c1")).thenReturn(Optional.of(chunk));
+        when(catalog.listChunks("docA")).thenReturn(List.of(chunk));
+
+        Optional<ChunkGraph.BuildResult> result = ChunkGraph.expandFromCatalog(catalog, "c1", 2, 100);
+
+        assertThat(result).isPresent();
+        // 无 links 的种子不得触发全量枚举（防回归为 expand(build(listChunks(null)))）
+        verify(catalog, never()).listChunks(null);
+    }
+
+    @Test
+    void expandFromCatalogQueriesDocumentChunksOnce() {
+        ChunkCatalog catalog = mock(ChunkCatalog.class);
+        ChunkSummary chunk = chunk("c1", "docA", "chunk", null, null, "0",
+                "正文", "/data/notes/a.md", null);
+        when(catalog.listChunks("docA")).thenReturn(List.of(chunk));
+
+        Optional<ChunkGraph.BuildResult> result =
+                ChunkGraph.expandFromCatalog(catalog, "doc:docA", 2, 100);
+
+        assertThat(result).isPresent();
+        verify(catalog, org.mockito.Mockito.times(1)).listChunks("docA");
+    }
+
+    @Test
+    void expandFromCatalogKeepsFrontierParentEdgesAtDepthOne() {
+        List<ChunkSummary> chunks = graphSample();
+        ChunkGraph.BuildResult full = ChunkGraph.build(chunks);
+
+        ChunkGraph.BuildResult fromFull = ChunkGraph.expand(full, "doc:docA", 1, 100).orElseThrow();
+        ChunkGraph.BuildResult fromCatalog =
+                ChunkGraph.expandFromCatalog(catalogOf(chunks), "doc:docA", 1, 100).orElseThrow();
+
+        // depth=1 时 chunk 处于 frontier 不再展开，父块 ↔ 子块的边仍需与诱导子图一致
+        assertThat(edgesOf(fromCatalog, "parent_of"))
+                .containsExactlyInAnyOrderElementsOf(edgesOf(fromFull, "parent_of"));
     }
 
     private static List<ChunkGraph.GraphEdge> edgesOf(ChunkGraph.BuildResult result, String type) {
