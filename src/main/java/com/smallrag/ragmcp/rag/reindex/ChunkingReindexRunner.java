@@ -19,6 +19,7 @@ import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 启动时检测切分配置变化，并自动重切已归档的原始文档。
@@ -71,7 +72,8 @@ public class ChunkingReindexRunner implements ApplicationRunner {
         }
 
         String label = IndexActivityGuard.reindex("startup-rechunk");
-        if (!activity.tryAcquire(label)) {
+        Optional<IndexActivityGuard.Lease> lease = activity.tryAcquire(label);
+        if (lease.isEmpty()) {
             log.warn("其他索引活动正在运行，跳过启动自动重切: owner={}",
                     activity.owner().orElse("unknown"));
             return;
@@ -113,7 +115,7 @@ public class ChunkingReindexRunner implements ApplicationRunner {
             }
             log.info("自动重切完成: 成功={}, 失败={}", succeeded, failed);
         } finally {
-            activity.release(label);
+            activity.release(lease.get());
         }
     }
 }

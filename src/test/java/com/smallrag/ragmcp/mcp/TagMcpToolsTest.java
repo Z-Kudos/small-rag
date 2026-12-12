@@ -57,12 +57,14 @@ class TagMcpToolsTest {
     }
 
     @Test
-    void setTagsRejectedWhileAnotherIndexActivityRuns() throws InterruptedException {
-        Thread holder = new Thread(() -> activity.tryAcquire(IndexActivityGuard.reindex("task-9")));
-        holder.start();
-        holder.join();
-
-        assertThat(tools.ragSetTags("doc-1", "架构", "运维")).contains("索引活动进行中");
-        verifyNoInteractions(tagService);
+    void setTagsRejectedWhileAnotherIndexActivityRuns() {
+        IndexActivityGuard.Lease lease =
+                activity.tryAcquire(IndexActivityGuard.reindex("task-9")).orElseThrow();
+        try {
+            assertThat(tools.ragSetTags("doc-1", "架构", "运维")).contains("索引活动进行中");
+            verifyNoInteractions(tagService);
+        } finally {
+            activity.release(lease);
+        }
     }
 }

@@ -171,24 +171,26 @@ class RagMcpToolsTest {
     }
 
     @Test
-    void ingestRejectedWhileAnotherIndexActivityRuns() throws InterruptedException {
-        Thread holder = new Thread(() -> activity.tryAcquire(IndexActivityGuard.reindex("task-9")));
-        holder.start();
-        holder.join();
-
-        assertThat(tools.ragIngest("text", Map.of("source", "faq"))).contains("索引活动进行中");
-        verifyNoInteractions(ragService);
+    void ingestRejectedWhileAnotherIndexActivityRuns() {
+        IndexActivityGuard.Lease lease =
+                activity.tryAcquire(IndexActivityGuard.reindex("task-9")).orElseThrow();
+        try {
+            assertThat(tools.ragIngest("text", Map.of("source", "faq"))).contains("索引活动进行中");
+            verifyNoInteractions(ragService);
+        } finally {
+            activity.release(lease);
+        }
     }
 
     @Test
     void ingestRejectedWhileSameThreadHoldsGuard() {
-        assertThat(activity.tryAcquire(IndexActivityGuard.SOURCES)).isTrue();
+        IndexActivityGuard.Lease lease = activity.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
         try {
             assertThat(tools.ragIngest("text", null)).contains("索引活动进行中");
             verifyNoInteractions(ragService);
             assertThat(activity.isHeldBy(IndexActivityGuard.SOURCES)).isTrue();
         } finally {
-            activity.release(IndexActivityGuard.SOURCES);
+            activity.release(lease);
         }
     }
 
@@ -209,10 +211,9 @@ class RagMcpToolsTest {
     }
 
     @Test
-    void singleReindexIsGatedButAsyncReindexIsNot() throws InterruptedException {
-        Thread holder = new Thread(() -> activity.tryAcquire(IndexActivityGuard.reindex("task-9")));
-        holder.start();
-        holder.join();
+    void singleReindexIsGatedButAsyncReindexIsNot() {
+        IndexActivityGuard.Lease lease =
+                activity.tryAcquire(IndexActivityGuard.reindex("task-9")).orElseThrow();
         try {
             assertThat(tools.ragReindex("doc-1")).contains("索引活动进行中");
             verifyNoInteractions(ragService);
@@ -221,7 +222,7 @@ class RagMcpToolsTest {
             assertThat(tools.ragReindex(null)).contains("\"taskId\":\"task-2\"");
             verify(reindexTaskService).submit("reindex", false);
         } finally {
-            activity.release(IndexActivityGuard.reindex("task-9"));
+            activity.release(lease);
         }
     }
 

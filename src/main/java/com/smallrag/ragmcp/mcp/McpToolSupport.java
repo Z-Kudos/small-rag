@@ -5,6 +5,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Supplier;
 
 /**
@@ -64,14 +65,15 @@ final class McpToolSupport {
     static String guardedWrite(IndexActivityGuard activity, ObjectMapper objectMapper,
                                String kind, Supplier<String> body) {
         String label = "mcp-write:" + kind;
-        if (!activity.tryAcquire(label)) {
+        Optional<IndexActivityGuard.Lease> lease = activity.tryAcquire(label);
+        if (lease.isEmpty()) {
             return error(objectMapper,
                     "索引活动进行中（" + activity.owner().orElse("unknown") + "），请稍后重试");
         }
         try {
             return body.get();
         } finally {
-            activity.release(label);
+            activity.release(lease.get());
         }
     }
 

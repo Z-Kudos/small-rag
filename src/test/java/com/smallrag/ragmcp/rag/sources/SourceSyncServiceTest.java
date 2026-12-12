@@ -181,13 +181,14 @@ class SourceSyncServiceTest {
 
     @Test
     void rejectsWhenReindexActivityIsRunning() {
-        guard.tryAcquire(IndexActivityGuard.reindex("task-1"));
+        IndexActivityGuard.Lease lease =
+                guard.tryAcquire(IndexActivityGuard.reindex("task-1")).orElseThrow();
         try {
             assertThatThrownBy(() -> service.sync(false))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("其他索引任务");
         } finally {
-            guard.release(IndexActivityGuard.reindex("task-1"));
+            guard.release(lease);
         }
     }
 

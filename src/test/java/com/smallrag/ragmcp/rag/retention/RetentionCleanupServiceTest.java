@@ -94,7 +94,7 @@ class RetentionCleanupServiceTest {
 
     @Test
     void skipsWhenAnotherIndexActivityHoldsTheLock() {
-        activity.tryAcquire(IndexActivityGuard.SOURCES);
+        assertThat(activity.tryAcquire(IndexActivityGuard.SOURCES)).isPresent();
 
         RetentionCleanupService.CleanupReport report = service.cleanup(true, null);
 

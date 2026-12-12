@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -121,7 +122,8 @@ public class RetentionCleanupService {
         }
 
         Instant cutoff = Instant.now().minusSeconds(ttlSeconds);
-        if (!activity.tryAcquire(IndexActivityGuard.RETENTION)) {
+        Optional<IndexActivityGuard.Lease> lease = activity.tryAcquire(IndexActivityGuard.RETENTION);
+        if (lease.isEmpty()) {
             CleanupReport report = new CleanupReport(cutoff, 0, 0, 0, 0, dryRun, true,
                     "索引活动锁被占用（重建或目录导入进行中），跳过本轮清理");
             lastReport.set(report);
@@ -169,7 +171,7 @@ public class RetentionCleanupService {
             lastReport.set(report);
             return report;
         } finally {
-            activity.release(IndexActivityGuard.RETENTION);
+            activity.release(lease.get());
         }
     }
 

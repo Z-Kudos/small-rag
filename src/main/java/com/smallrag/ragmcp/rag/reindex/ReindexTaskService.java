@@ -154,13 +154,15 @@ public class ReindexTaskService {
             return;
         }
         candidate.markInterrupted();
-        if (!activity.tryAcquire(activityLabel(candidate.taskId))) {
+        Optional<IndexActivityGuard.Lease> lease = activity.tryAcquire(activityLabel(candidate.taskId));
+        if (lease.isEmpty()) {
             // 锁被他者占用：快照已落盘为 interrupted，但不自称持锁、不占 runningTaskId，
             // 待锁释放后由 resume() 的 ensureActivity 补取（否则与“持有锁”宣称矛盾）
             log.warn("恢复重建任务时索引活动锁已被占用: taskId={}, owner={}",
                     candidate.taskId, activity.owner().orElse("unknown"));
             return;
         }
+        candidate.bindLease(lease.get());
         runningTaskId.set(candidate.taskId);
         recoveredTask = candidate;
         log.warn("恢复未完成的重建任务，等待续接: taskId={}, mode={}, processed={}/{}",
@@ -230,15 +232,17 @@ public class ReindexTaskService {
 
         String taskId = UUID.randomUUID().toString();
         String label = activityLabel(taskId);
-        if (!activity.tryAcquire(label)) {
+        Optional<IndexActivityGuard.Lease> lease = activity.tryAcquire(label);
+        if (lease.isEmpty()) {
             throw new IllegalStateException(busyMessage(activity.owner().orElse(null)));
         }
         if (!runningTaskId.compareAndSet(null, taskId)) {
-            activity.release(label);
+            activity.release(lease.get());
             throw new IllegalStateException(busyMessage(runningTaskId.get()));
         }
 
         Task task = new Task(taskId, mode, total);
+        task.bindLease(lease.get());
         tasks.put(taskId, task);
         taskOrder.addLast(taskId);
         trim();
@@ -268,20 +272,20 @@ public class ReindexTaskService {
         }
         // 并发重复 resume 以 interrupted→queued 的原子认领为准：失败者不得释放胜者锁/标记
         synchronized (task) {
-            boolean acquiredHere = ensureActivity(task.taskId);
+            boolean acquiredHere = ensureActivity(task);
             boolean claimedRunningHere = false;
             if (!Objects.equals(runningTaskId.get(), task.taskId)) {
                 claimedRunningHere = runningTaskId.compareAndSet(null, task.taskId);
                 if (!claimedRunningHere) {
                     if (acquiredHere) {
-                        activity.release(activityLabel(task.taskId));
+                        releaseLease(task);
                     }
                     throw new IllegalStateException(busyMessage(runningTaskId.get()));
                 }
             }
             if (!task.beginResume()) {
                 if (acquiredHere) {
-                    activity.release(activityLabel(task.taskId));
+                    releaseLease(task);
                 }
                 if (claimedRunningHere) {
                     runningTaskId.compareAndSet(task.taskId, null);
@@ -301,19 +305,21 @@ public class ReindexTaskService {
     }
 
     /**
-     * 续接前确保索引活动锁可用（与目录导入互斥）；不持有则尝试获取。
+     * 续接前确保索引活动锁可用（与目录导入互斥）；不持有则尝试获取并绑定到任务。
      *
-     * @return true 表示本次调用获取了锁（失败回滚时可释放）；false 表示锁已由本任务持有
+     * @return true 表示本次调用获取了锁（失败回滚时只应释放自己获取的锁）；false 表示锁已由本任务持有
      */
-    private boolean ensureActivity(String taskId) {
-        String label = activityLabel(taskId);
-        if (activity.isHeldBy(label)) {
+    private boolean ensureActivity(Task task) {
+        String label = activityLabel(task.taskId);
+        if (task.hasLease() && activity.isHeldBy(label)) {
             return false;
         }
-        if (!activity.tryAcquire(label)) {
+        Optional<IndexActivityGuard.Lease> lease = activity.tryAcquire(label);
+        if (lease.isEmpty()) {
             throw new IllegalStateException("其他索引活动正在执行，请稍后重试: "
                     + activity.owner().orElse("unknown"));
         }
+        task.bindLease(lease.get());
         return true;
     }
 
@@ -449,10 +455,7 @@ public class ReindexTaskService {
     }
 
     /**
-     * 释放任务写锁；按 taskId 内容比较，避免误放后续任务的锁。
-     *
-     * <p>不能用 {@link AtomicReference#compareAndSet}：恢复出来的持有者与任务快照里的
-     * taskId 是不同 String 实例，CAS 按引用比较会失败。
+     * 释放任务写锁；按租约令牌比较，避免误放后续任务的锁。
      */
     private synchronized void releaseLock(Task task) {
         if (task.isSuspendedForRestart()) {
@@ -463,7 +466,20 @@ public class ReindexTaskService {
             runningTaskId.set(null);
             task.markLockReleased();
         }
-        activity.release(activityLabel(task.taskId));
+        releaseLease(task);
+    }
+
+    /**
+     * 从任务字段取出并释放租约；任务未持有租约时为空操作。
+     */
+    private void releaseLease(Task task) {
+        if (task == null) {
+            return;
+        }
+        IndexActivityGuard.Lease lease = task.takeLease();
+        if (lease != null) {
+            activity.release(lease);
+        }
     }
 
     /**
@@ -573,7 +589,7 @@ public class ReindexTaskService {
             }
             task.markLockReleased();
             task.abortRevoked();
-            activity.release(activityLabel(task.taskId));
+            releaseLease(task);
             trim();
         } catch (Exception e) {
             log.warn("重建任务宽限期释放锁失败: taskId={}, 原因={}", task.taskId, e.toString());
@@ -610,9 +626,7 @@ public class ReindexTaskService {
         String taskId = runningTaskId.get();
         Task task = taskId == null ? null : tasks.get(taskId);
         if (task == null || task.isTerminal() || task.isRevoked()) {
-            if (taskId != null) {
-                activity.release(activityLabel(taskId));
-            }
+            releaseLease(task);
             return;
         }
         task.suspendForRestart();
@@ -623,7 +637,7 @@ public class ReindexTaskService {
         }
         // 工作线程可能已写入终态：以“中断待续接”状态覆盖
         persist(task);
-        activity.release(activityLabel(task.taskId));
+        releaseLease(task);
         log.warn("服务关闭：重建任务已保存为 interrupted，重启后自动续接: taskId={}",
                 task.taskId);
     }
@@ -715,6 +729,7 @@ public class ReindexTaskService {
         private long lockReleaseAtMillis;
         private Thread workerThread;
         private CancellationScope scope;
+        private IndexActivityGuard.Lease lease;
 
         private Task(String taskId, String mode, int total) {
             this.taskId = taskId;
@@ -810,6 +825,20 @@ public class ReindexTaskService {
 
         private synchronized void bindWorker(Thread thread) {
             workerThread = thread;
+        }
+
+        private synchronized void bindLease(IndexActivityGuard.Lease acquired) {
+            lease = acquired;
+        }
+
+        private synchronized IndexActivityGuard.Lease takeLease() {
+            IndexActivityGuard.Lease current = lease;
+            lease = null;
+            return current;
+        }
+
+        private synchronized boolean hasLease() {
+            return lease != null;
         }
 
         private synchronized Thread workerThread() {

@@ -85,7 +85,7 @@ class ReindexTaskServiceTest {
         when(archive.isEnabled()).thenReturn(true);
         when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
         IndexActivityGuard guard = new IndexActivityGuard();
-        guard.tryAcquire(IndexActivityGuard.SOURCES);
+        IndexActivityGuard.Lease lease = guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
         service = new ReindexTaskService(ragService, archive, properties, qdrantProperties,
                 new ReindexStateStore(stateBackend), guard);
         try {
@@ -93,7 +93,7 @@ class ReindexTaskServiceTest {
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("目录导入");
         } finally {
-            guard.release(IndexActivityGuard.SOURCES);
+            guard.release(lease);
         }
     }
 
@@ -478,7 +478,7 @@ class ReindexTaskServiceTest {
                 .thenReturn(new RagService.RebuildResult(2, 2, 0, false));
 
         IndexActivityGuard guard = new IndexActivityGuard();
-        assertThat(guard.tryAcquire(IndexActivityGuard.SOURCES)).isTrue();
+        IndexActivityGuard.Lease lease = guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
         try {
             service = new ReindexTaskService(ragService, archive, properties, qdrantProperties,
                     new ReindexStateStore(stateBackend), guard);
@@ -487,7 +487,7 @@ class ReindexTaskServiceTest {
             assertThat(service.hasRecoveredTask()).isFalse();
             assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("interrupted");
         } finally {
-            guard.release(IndexActivityGuard.SOURCES);
+            guard.release(lease);
         }
 
         assertThat(service.resume(taskId).status()).isIn("queued", "reindexing", "completed");

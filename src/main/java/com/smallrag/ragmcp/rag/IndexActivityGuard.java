@@ -12,7 +12,11 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>重建任务（{@code reindex:<taskId>}）与目录导入（{@code sources}）都会写入
  * Qdrant 与归档；两者并发会互相删除/覆盖对方刚写入的片段，因此用同一个
- * 进程内 owner 标记串行化。单实例部署不需要租约、续租或跨进程锁。
+ * 进程内 owner 标记串行化。单实例部署不需要续租或跨进程锁。
+ *
+ * <p>获取成功后返回一次性 {@link Lease} 句柄；释放必须出示同一个句柄。
+ * 内部按引用比较令牌而不是标签内容，因此过期持有者的重复释放不会误放
+ * 同名标签的新持有者（ABA 防护）。
  *
  * @author zjk
  */
@@ -30,7 +34,30 @@ public class IndexActivityGuard {
      */
     public static final String RETENTION = "retention";
 
-    private final AtomicReference<String> owner = new AtomicReference<>();
+    private final AtomicReference<Holder> holder = new AtomicReference<>();
+
+    /**
+     * 一次获取的活动锁凭据；令牌为本次获取新建的对象，只在同一实例上释放有效。
+     */
+    public static final class Lease {
+
+        private final String label;
+        private final Object token = new Object();
+
+        private Lease(String label) {
+            this.label = label;
+        }
+
+        /**
+         * @return 获取时的活动标识
+         */
+        public String label() {
+            return label;
+        }
+    }
+
+    private record Holder(String label, Lease lease) {
+    }
 
     /**
      * 重建任务活动标识。
@@ -46,36 +73,39 @@ public class IndexActivityGuard {
      * 尝试获取活动锁。
      *
      * @param label 活动标识，例如 {@code reindex:<taskId>} 或 {@code sources}
-     * @return true 表示获取成功
+     * @return 获取成功时返回租约；标签空白或锁已被占用时为空
      */
-    public boolean tryAcquire(String label) {
+    public Optional<Lease> tryAcquire(String label) {
         if (label == null || label.isBlank()) {
-            return false;
+            return Optional.empty();
         }
-        if (!owner.compareAndSet(null, label)) {
-            log.debug("索引活动锁已被占用: current={}, requested={}", owner.get(), label);
-            return false;
+        Lease lease = new Lease(label);
+        if (!holder.compareAndSet(null, new Holder(label, lease))) {
+            log.debug("索引活动锁已被占用: current={}, requested={}", owner().orElse(null), label);
+            return Optional.empty();
         }
-        return true;
+        return Optional.of(lease);
     }
 
     /**
-     * 释放活动锁；只有当前持有者匹配时才释放。
+     * 释放活动锁：仅当当前持有者的租约与传入租约是同一引用时才释放。
      *
-     * @param label 活动标识
+     * @param lease 获取时返回的租约
+     * @return true 表示本次调用释放了锁
      */
-    public void release(String label) {
-        if (label == null) {
-            return;
+    public boolean release(Lease lease) {
+        if (lease == null) {
+            return false;
         }
         while (true) {
-            String current = owner.get();
-            if (!Objects.equals(current, label)) {
-                log.debug("忽略非持有者的释放请求: current={}, requested={}", current, label);
-                return;
+            Holder current = holder.get();
+            if (current == null || current.lease() != lease) {
+                log.debug("忽略非持有者的释放请求: current={}, requested={}",
+                        current == null ? null : current.label(), lease.label());
+                return false;
             }
-            if (owner.compareAndSet(current, null)) {
-                return;
+            if (holder.compareAndSet(current, null)) {
+                return true;
             }
         }
     }
@@ -87,13 +117,15 @@ public class IndexActivityGuard {
      * @return true 表示持有
      */
     public boolean isHeldBy(String label) {
-        return label != null && Objects.equals(owner.get(), label);
+        Holder current = holder.get();
+        return label != null && current != null && Objects.equals(current.label(), label);
     }
 
     /**
      * @return 当前活动标识
      */
     public Optional<String> owner() {
-        return Optional.ofNullable(owner.get());
+        Holder current = holder.get();
+        return current == null ? Optional.empty() : Optional.of(current.label());
     }
 }

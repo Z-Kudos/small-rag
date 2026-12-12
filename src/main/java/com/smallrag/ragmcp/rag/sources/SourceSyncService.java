@@ -41,6 +41,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -155,7 +156,8 @@ public class SourceSyncService {
         if (!documentArchive.isEnabled()) {
             throw new IllegalStateException("原始文档归档不可用，无法执行目录导入");
         }
-        if (!activity.tryAcquire(ACTIVITY_LABEL)) {
+        Optional<IndexActivityGuard.Lease> lease = activity.tryAcquire(ACTIVITY_LABEL);
+        if (lease.isEmpty()) {
             throw new IllegalStateException("其他索引任务正在执行，请稍后重试: "
                     + activity.owner().orElse("unknown"));
         }
@@ -173,7 +175,7 @@ public class SourceSyncService {
             throw e;
         } finally {
             running = false;
-            activity.release(ACTIVITY_LABEL);
+            activity.release(lease.get());
             Thread.interrupted();
             if (pendingScan) {
                 pendingScan = false;
