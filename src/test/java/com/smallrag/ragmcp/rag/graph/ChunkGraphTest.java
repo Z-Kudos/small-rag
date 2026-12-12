@@ -1,5 +1,6 @@
 package com.smallrag.ragmcp.rag.graph;
 
+import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkSummary;
 import org.junit.jupiter.api.Test;
 
@@ -144,5 +145,116 @@ class ChunkGraphTest {
 
         assertThat(expanded).isPresent();
         assertThat(expanded.get().warnings()).isEmpty();
+    }
+
+    @Test
+    void expandFromCatalogMatchesFullBuildForDocumentSeed() {
+        List<ChunkSummary> chunks = graphSample();
+        ChunkGraph.BuildResult full = ChunkGraph.build(chunks);
+
+        ChunkGraph.BuildResult fromFull = ChunkGraph.expand(full, "doc:docA", 2, 100).orElseThrow();
+        ChunkGraph.BuildResult fromCatalog =
+                ChunkGraph.expandFromCatalog(catalogOf(chunks), "doc:docA", 2, 100).orElseThrow();
+
+        assertThat(fromCatalog.nodes()).extracting(ChunkGraph.GraphNode::id)
+                .containsExactlyInAnyOrderElementsOf(
+                        fromFull.nodes().stream().map(ChunkGraph.GraphNode::id).toList());
+        for (String type : List.of("contains", "section", "parent_of")) {
+            assertThat(edgesOf(fromCatalog, type))
+                    .containsExactlyInAnyOrderElementsOf(edgesOf(fromFull, type));
+        }
+        // links 边在按需路径上单独断言存在（懒建 source_path 索引后才产生）
+        assertThat(edgesOf(fromCatalog, "links_to")).isNotEmpty();
+    }
+
+    @Test
+    void expandFromCatalogRejectsUnknownSeed() {
+        Optional<ChunkGraph.BuildResult> result = ChunkGraph.expandFromCatalog(
+                catalogOf(graphSample()), UUID.randomUUID().toString(), 1, 100);
+
+        assertThat(result).isEmpty();
+    }
+
+    @Test
+    void expandFromCatalogResolvesSectionSeed() {
+        String parentPoint = com.smallrag.ragmcp.rag.vectorstore.PointIds.parentPointUuid("docA#p0").toString();
+
+        Optional<ChunkGraph.BuildResult> result = ChunkGraph.expandFromCatalog(
+                catalogOf(graphSample()), "section|docA|指南 > 安装", 1, 100);
+
+        assertThat(result).isPresent();
+        assertThat(result.get().nodes()).extracting(ChunkGraph.GraphNode::id)
+                .contains("section|docA|指南 > 安装", parentPoint);
+    }
+
+    @Test
+    void expandFromCatalogResolvesBareHeadingAndWarnsWhenAmbiguous() {
+        Optional<ChunkGraph.BuildResult> result = ChunkGraph.expandFromCatalog(
+                catalogOf(graphSample()), "指南 > 安装", 0, 100);
+
+        assertThat(result).isPresent();
+        assertThat(result.get().nodes()).extracting(ChunkGraph.GraphNode::id)
+                .containsExactly("section|docA|指南 > 安装");
+        assertThat(result.get().warnings())
+                .anySatisfy(warning -> assertThat(warning).contains("heading_ambiguous"));
+    }
+
+    private static List<ChunkGraph.GraphEdge> edgesOf(ChunkGraph.BuildResult result, String type) {
+        return result.edges().stream().filter(edge -> type.equals(edge.type())).toList();
+    }
+
+    private static ChunkSummary withHeading(ChunkSummary chunk, String headingPath) {
+        Map<String, Object> metadata = new java.util.LinkedHashMap<>(chunk.metadata());
+        metadata.put("heading_path", headingPath);
+        return new ChunkSummary(chunk.pointId(), chunk.text(), metadata);
+    }
+
+    /** 含标题、父子块与跨文档链接的样例，用于对照全量建图与按需 BFS。 */
+    private static List<ChunkSummary> graphSample() {
+        String parentPoint = com.smallrag.ragmcp.rag.vectorstore.PointIds.parentPointUuid("docA#p0").toString();
+        return List.of(
+                withHeading(chunk(parentPoint, "docA", "parent", "docA#p0", "0", null,
+                        "父块正文", "/data/notes/a.md", null), "指南 > 安装"),
+                withHeading(chunk(UUID.randomUUID().toString(), "docA", "child", "docA#p0", "0", "0",
+                        "子块一，参见 [[b.md]]", "/data/notes/a.md", List.of("b.md")), "指南 > 安装"),
+                withHeading(chunk(UUID.randomUUID().toString(), "docA", "child", "docA#p0", "0", "1",
+                        "子块二", "/data/notes/a.md", null), "指南 > 使用"),
+                withHeading(chunk(UUID.randomUUID().toString(), "docB", "chunk", null, null, "0",
+                        "另一篇文档", "/data/notes/b.md", null), "指南 > 安装"));
+    }
+
+    /** 以固定列表模拟目录（findByParentId 与真实后端一致：会返回父块自身）。 */
+    private static ChunkCatalog catalogOf(List<ChunkSummary> chunks) {
+        return new ChunkCatalog() {
+            @Override
+            public List<ChunkSummary> listChunks(String docId) {
+                if (docId == null || docId.isBlank()) {
+                    return chunks;
+                }
+                return chunks.stream()
+                        .filter(chunk -> docId.equals(chunk.metadata().get("doc_id")))
+                        .toList();
+            }
+
+            @Override
+            public Optional<ChunkSummary> findByPointId(String pointId) {
+                return chunks.stream().filter(chunk -> chunk.pointId().equals(pointId)).findFirst();
+            }
+
+            @Override
+            public List<ChunkSummary> findByParentId(String parentId) {
+                return chunks.stream()
+                        .filter(chunk -> parentId.equals(chunk.metadata().get("parent_id")))
+                        .toList();
+            }
+
+            @Override
+            public List<ChunkSummary> findByHeadingPath(String docId, String headingPath) {
+                return chunks.stream()
+                        .filter(chunk -> (docId == null || docId.equals(chunk.metadata().get("doc_id")))
+                                && headingPath.equals(chunk.metadata().get("heading_path")))
+                        .toList();
+            }
+        };
     }
 }

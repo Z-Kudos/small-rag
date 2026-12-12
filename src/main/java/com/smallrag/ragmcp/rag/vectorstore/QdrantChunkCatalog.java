@@ -26,7 +26,7 @@ import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Qdrant 实现的 {@link ChunkCatalog}：scroll 全部 point 或带 doc_id 过滤读出 chunk。
+ * Qdrant 实现的 {@link ChunkCatalog}：scroll 全部 point 或带 payload 过滤读出 chunk。
  *
  * @author zjk
  */
@@ -45,13 +45,72 @@ public class QdrantChunkCatalog implements ChunkCatalog {
 
     @Override
     public List<ChunkSummary> listChunks(String docId) throws IllegalStateException {
+        return scroll(docId == null || docId.isBlank() ? null : keywordFilter(Map.of("doc_id", docId)));
+    }
+
+    @Override
+    public Optional<ChunkSummary> findByPointId(String pointId) throws IllegalStateException {
+        if (pointId == null || pointId.isBlank()) {
+            return Optional.empty();
+        }
+        // 本项目的 point id 恒为 UUID 字符串；非 UUID 直接视为未命中，
+        // 避免把无效 id 发给 Qdrant（服务端会以错误响应终止查询）。
+        try {
+            java.util.UUID.fromString(pointId);
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
         long timeout = Math.max(1L, properties.getRequestTimeoutMs());
-        Filter filter = docId == null || docId.isBlank() ? null : Filter.newBuilder()
-                .addMust(Condition.newBuilder()
-                        .setField(FieldCondition.newBuilder()
-                                .setKey("doc_id")
-                                .setMatch(Match.newBuilder().setKeyword(docId))))
-                .build();
+        try {
+            List<RetrievedPoint> points = client.retrieveAsync(
+                    properties.getCollectionName(),
+                    List.of(PointId.newBuilder().setUuid(pointId).build()),
+                    true, false, null).get(timeout, TimeUnit.MILLISECONDS);
+            if (points == null || points.isEmpty()) {
+                return Optional.empty();
+            }
+            return Optional.ofNullable(toSummary(points.get(0)));
+        } catch (Exception e) {
+            throw new IllegalStateException("Qdrant 按 id 读取 chunk 失败: pointId=" + pointId
+                    + "，原因=" + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public List<ChunkSummary> findByParentId(String parentId) throws IllegalStateException {
+        if (parentId == null || parentId.isBlank()) {
+            return List.of();
+        }
+        return scroll(keywordFilter(Map.of("parent_id", parentId)));
+    }
+
+    @Override
+    public List<ChunkSummary> findByHeadingPath(String docId, String headingPath)
+            throws IllegalStateException {
+        if (headingPath == null || headingPath.isBlank()) {
+            return List.of();
+        }
+        Map<String, String> conditions = new java.util.LinkedHashMap<>();
+        conditions.put("heading_path", headingPath);
+        if (docId != null && !docId.isBlank()) {
+            conditions.put("doc_id", docId);
+        }
+        return scroll(keywordFilter(conditions));
+    }
+
+    private static Filter keywordFilter(Map<String, String> conditions) {
+        Filter.Builder filter = Filter.newBuilder();
+        for (Map.Entry<String, String> condition : conditions.entrySet()) {
+            filter.addMust(Condition.newBuilder()
+                    .setField(FieldCondition.newBuilder()
+                            .setKey(condition.getKey())
+                            .setMatch(Match.newBuilder().setKeyword(condition.getValue()))));
+        }
+        return filter.build();
+    }
+
+    private List<ChunkSummary> scroll(Filter filter) throws IllegalStateException {
+        long timeout = Math.max(1L, properties.getRequestTimeoutMs());
         List<ChunkSummary> result = new ArrayList<>();
         PointId offset = null;
         try {
@@ -87,27 +146,6 @@ public class QdrantChunkCatalog implements ChunkCatalog {
                     + "，原因=" + e.getMessage(), e);
         }
         return result;
-    }
-
-    @Override
-    public Optional<ChunkSummary> findByPointId(String pointId) throws IllegalStateException {
-        if (pointId == null || pointId.isBlank()) {
-            return Optional.empty();
-        }
-        long timeout = Math.max(1L, properties.getRequestTimeoutMs());
-        try {
-            List<RetrievedPoint> points = client.retrieveAsync(
-                    properties.getCollectionName(),
-                    List.of(PointId.newBuilder().setUuid(pointId).build()),
-                    true, false, null).get(timeout, TimeUnit.MILLISECONDS);
-            if (points == null || points.isEmpty()) {
-                return Optional.empty();
-            }
-            return Optional.ofNullable(toSummary(points.get(0)));
-        } catch (Exception e) {
-            throw new IllegalStateException("Qdrant 按 id 读取 chunk 失败: pointId=" + pointId
-                    + "，原因=" + e.getMessage(), e);
-        }
     }
 
     private ChunkSummary toSummary(RetrievedPoint point) {

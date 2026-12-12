@@ -65,7 +65,7 @@ class ChunkEditServiceTest {
         ragService = mock(RagService.class);
         sourceSyncService = mock(SourceSyncService.class);
         activity = new IndexActivityGuard();
-        ChunkCatalog catalog = docId -> List.of(
+        ChunkCatalog catalog = catalogOf(List.of(
                 new ChunkSummary("p-1", "0123456789ABCDEFGHIJ", Map.of(
                         "doc_id", "doc-1",
                         "chunk_type", "chunk",
@@ -75,7 +75,7 @@ class ChunkEditServiceTest {
                         "doc_id", "doc-1",
                         "chunk_type", "chunk",
                         "chunk_index", 1,
-                        "chunk_count", 2)));
+                        "chunk_count", 2))));
         service = new ChunkEditService(catalog, archive, ragService, chunkingService,
                 properties, new QdrantProperties(), new ObjectMapper(), sourceSyncService, activity);
     }
@@ -139,12 +139,12 @@ class ChunkEditServiceTest {
 
     @Test
     void editParentChunkIsRejectedWithClearMessage() {
-        ChunkCatalog parentCatalog = docId -> List.of(
+        ChunkCatalog parentCatalog = catalogOf(List.of(
                 new ChunkSummary("pp-1", "父块正文", Map.of(
                         "doc_id", "doc-1",
                         "chunk_type", "parent",
                         "parent_id", "doc-1#p0",
-                        "parent_index", 0)));
+                        "parent_index", 0))));
         ChunkEditService parentService = new ChunkEditService(parentCatalog, archive, ragService,
                 chunkingService, properties, new QdrantProperties(), new ObjectMapper(), sourceSyncService, activity);
 
@@ -205,6 +205,30 @@ class ChunkEditServiceTest {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    private static ChunkCatalog catalogOf(List<ChunkSummary> chunks) {
+        return new ChunkCatalog() {
+            @Override
+            public List<ChunkSummary> listChunks(String docId) {
+                return chunks;
+            }
+
+            @Override
+            public Optional<ChunkSummary> findByPointId(String pointId) {
+                return chunks.stream().filter(chunk -> chunk.pointId().equals(pointId)).findFirst();
+            }
+
+            @Override
+            public List<ChunkSummary> findByParentId(String parentId) {
+                return List.of();
+            }
+
+            @Override
+            public List<ChunkSummary> findByHeadingPath(String docId, String headingPath) {
+                return List.of();
+            }
+        };
     }
 
     private void archivedWith(String text) {

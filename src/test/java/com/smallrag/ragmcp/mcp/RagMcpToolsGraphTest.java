@@ -42,6 +42,13 @@ class RagMcpToolsGraphTest {
         when(chunkCatalog.listChunks(null)).thenReturn(sampleChunks());
         when(chunkCatalog.listChunks("doc-1")).thenReturn(sampleChunks().stream()
                 .filter(chunk -> "doc-1".equals(chunk.metadata().get("doc_id"))).toList());
+        when(chunkCatalog.findByPointId(PARENT_POINT)).thenReturn(sampleChunks().stream()
+                .filter(chunk -> PARENT_POINT.equals(chunk.pointId())).findFirst());
+        when(chunkCatalog.findByParentId(PARENT_ID)).thenReturn(sampleChunks().stream()
+                .filter(chunk -> PARENT_ID.equals(chunk.metadata().get("parent_id"))).toList());
+        when(chunkCatalog.findByHeadingPath("doc-1", "指南 > 安装")).thenReturn(sampleChunks().stream()
+                .filter(chunk -> "doc-1".equals(chunk.metadata().get("doc_id"))
+                        && "指南 > 安装".equals(chunk.metadata().get("heading_path"))).toList());
         tools = new RagMcpTools(ragService,
                 mock(ReindexTaskService.class),
                 mock(SourceSyncService.class),

@@ -1,5 +1,6 @@
 package com.smallrag.ragmcp.rag.graph;
 
+import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkSummary;
 import com.smallrag.ragmcp.rag.vectorstore.PointIds;
 
@@ -12,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * 从 chunk metadata 构建切片图：节点（document / section / chunk）、
@@ -58,11 +60,7 @@ public final class ChunkGraph {
         List<String> warnings = new ArrayList<>();
 
         // 1) 节点与 contains/section 边：文档 + 章节 + chunk
-        List<ChunkSummary> ordered = new ArrayList<>(chunks);
-        ordered.sort(java.util.Comparator
-                .comparingInt((ChunkSummary c) -> intField(c.metadata(), "chunk_index").orElse(Integer.MAX_VALUE))
-                .thenComparingInt(c -> intField(c.metadata(), "parent_index").orElse(Integer.MAX_VALUE))
-                .thenComparing(ChunkSummary::pointId));
+        List<ChunkSummary> ordered = orderedChunks(chunks);
 
         // 文档节点与 source_path → doc_id 映射（links_to 用）
         Map<String, String> pathsByDocId = new LinkedHashMap<>();
@@ -182,7 +180,292 @@ public final class ChunkGraph {
                 .filter(e -> visited.contains(e.from()) && visited.contains(e.to()))
                 .toList();
         // warnings 只保留访问到 chunk 的（格式 links_ambiguous: chunk=<id> ...），无关文档的不带出
-        List<String> warnings = full.warnings().stream().filter(warning -> {
+        List<String> warnings = filterWarnings(full.warnings(), visited);
+        return Optional.of(new BuildResult(nodes, edges, warnings));
+    }
+
+    /**
+     * 按需从 seed 出发 BFS 扩展子图：只向 catalog 查询真正访问到的节点，
+     * 不预先构建全库图（与 {@link #expand} 的深度/上限语义一致：depth 钳制 0..2，
+     * limit 至少 1）。
+     *
+     * <p>种子形式：
+     * <ul>
+     *   <li>{@code chunk:<pointId>} / 裸 pointId → {@link ChunkCatalog#findByPointId}</li>
+     *   <li>{@code doc:<docId>} / 裸 docId → {@link ChunkCatalog#listChunks(String)} 取文档节点</li>
+     *   <li>{@code section|<docId>|<headingPath>} → {@link ChunkCatalog#findByHeadingPath}</li>
+     *   <li>含 {@code " > "} 的裸 heading_path → 跨文档解析需要全量枚举元数据：
+     *       取首个命中文档，多文档命中时记 {@code heading_ambiguous} warning</li>
+     * </ul>
+     *
+     * <p>邻接：chunk → 文档 / 章节 / 父块（{@code findByPointId(parentPointUuid)}）；
+     * 父块 chunk → 子块（{@link ChunkCatalog#findByParentId}）；文档 → 其 chunk；
+     * 章节 → 同标题路径的 chunk；links_to → 目标文档节点。
+     *
+     * <p><b>残余全量扫描</b>：仅当访问到带 {@code links} 的 chunk 时，才懒构建一次
+     * {@code source_path→docId} 索引（调用 {@code catalog.listChunks(null)} 全量枚举元数据，
+     * 不构建节点/边）；其余扩展路径不再全库建图。
+     *
+     * @param catalog chunk 目录
+     * @param seed    种子字符串
+     * @param depth   扩展步数（0..2）
+     * @param limit   节点数上限（至少 1）
+     * @return 子图；seed 不匹配任何节点时返回 empty
+     */
+    public static Optional<BuildResult> expandFromCatalog(ChunkCatalog catalog, String seed,
+            int depth, int limit) {
+        int effectiveDepth = Math.max(0, Math.min(2, depth));
+        int maxNodes = Math.max(1, limit);
+        String trimmed = seed == null ? "" : seed.strip();
+        if (trimmed.isEmpty()) {
+            return Optional.empty();
+        }
+        List<String> warnings = new ArrayList<>();
+        Map<String, ChunkSummary> summaries = new LinkedHashMap<>();
+        GraphNode start;
+        if (trimmed.startsWith("chunk:")) {
+            start = chunkSeed(catalog, summaries, trimmed.substring("chunk:".length()).strip());
+        } else if (trimmed.startsWith("doc:")) {
+            start = documentSeed(catalog, trimmed.substring("doc:".length()).strip());
+        } else if (trimmed.startsWith("section|")) {
+            String[] parts = trimmed.split("\\|", 3);
+            start = parts.length == 3
+                    ? sectionSeed(catalog, parts[1], parts[2]) : null;
+        } else if (trimmed.contains(" > ")) {
+            start = bareHeadingSeed(catalog, trimmed, warnings);
+        } else {
+            start = chunkSeed(catalog, summaries, trimmed);
+            if (start == null) {
+                start = documentSeed(catalog, trimmed);
+            }
+        }
+        if (start == null) {
+            return Optional.empty();
+        }
+
+        Map<String, GraphNode> nodes = new LinkedHashMap<>();
+        Set<GraphEdge> edges = new LinkedHashSet<>();
+        Deque<Map.Entry<String, Integer>> queue = new ArrayDeque<>();
+        Supplier<Map<String, String>> pathsByDocId = new Lazy<>(() -> sourcePathsByDocId(catalog));
+        nodes.put(start.id(), start);
+        queue.add(Map.entry(start.id(), 0));
+        while (!queue.isEmpty() && nodes.size() < maxNodes) {
+            Map.Entry<String, Integer> head = queue.poll();
+            int level = head.getValue();
+            if (level >= effectiveDepth) {
+                continue;
+            }
+            GraphNode current = nodes.get(head.getKey());
+            if (current == null) {
+                continue;
+            }
+            for (Neighbor neighbor : neighbors(current, catalog, summaries, pathsByDocId, warnings)) {
+                edges.add(neighbor.edge());
+                if (nodes.size() >= maxNodes || nodes.containsKey(neighbor.node().id())) {
+                    continue;
+                }
+                nodes.put(neighbor.node().id(), neighbor.node());
+                queue.add(Map.entry(neighbor.node().id(), level + 1));
+            }
+        }
+        List<GraphEdge> keptEdges = edges.stream()
+                .filter(edge -> nodes.containsKey(edge.from()) && nodes.containsKey(edge.to()))
+                .toList();
+        return Optional.of(new BuildResult(new ArrayList<>(nodes.values()), keptEdges,
+                new ArrayList<>(new LinkedHashSet<>(filterWarnings(warnings, nodes.keySet())))));
+    }
+
+    private static GraphNode chunkSeed(ChunkCatalog catalog, Map<String, ChunkSummary> summaries,
+            String pointId) {
+        if (pointId == null || pointId.isBlank()) {
+            return null;
+        }
+        Optional<ChunkSummary> found = catalog.findByPointId(pointId);
+        if (found.isEmpty()) {
+            return null;
+        }
+        ChunkSummary chunk = found.get();
+        summaries.put(chunk.pointId(), chunk);
+        return chunkNode(chunk, stringField(chunk.metadata(), "chunk_type"));
+    }
+
+    private static GraphNode documentSeed(ChunkCatalog catalog, String docId) {
+        if (docId == null || docId.isBlank()) {
+            return null;
+        }
+        List<ChunkSummary> chunks = orderedChunks(catalog.listChunks(docId));
+        if (chunks.isEmpty()) {
+            return null;
+        }
+        return chunkDocumentNode(docId, chunks.get(0).metadata());
+    }
+
+    private static GraphNode sectionSeed(ChunkCatalog catalog, String docId, String headingPath) {
+        List<ChunkSummary> chunks = orderedChunks(catalog.findByHeadingPath(docId, headingPath));
+        if (chunks.isEmpty()) {
+            return null;
+        }
+        return sectionNode(sectionId(docId, headingPath), docId, headingPath, chunks.get(0).metadata());
+    }
+
+    /**
+     * 裸 heading_path：目录没有跨文档 heading 查询，只能全量枚举元数据取首个文档；
+     * 多文档命中时记 warning。
+     */
+    private static GraphNode bareHeadingSeed(ChunkCatalog catalog, String headingPath,
+            List<String> warnings) {
+        Map<String, ChunkSummary> firstByDoc = new LinkedHashMap<>();
+        for (ChunkSummary chunk : catalog.listChunks(null)) {
+            if (!headingPath.equals(stringField(chunk.metadata(), "heading_path"))) {
+                continue;
+            }
+            String docId = stringField(chunk.metadata(), "doc_id");
+            if (docId != null) {
+                firstByDoc.putIfAbsent(docId, chunk);
+            }
+        }
+        if (firstByDoc.isEmpty()) {
+            return null;
+        }
+        if (firstByDoc.size() > 1) {
+            warnings.add("heading_ambiguous: heading=" + headingPath
+                    + " candidates=" + firstByDoc.keySet());
+        }
+        Map.Entry<String, ChunkSummary> first = firstByDoc.entrySet().iterator().next();
+        return sectionNode(sectionId(first.getKey(), headingPath), first.getKey(), headingPath,
+                first.getValue().metadata());
+    }
+
+    /** BFS 单步邻接：返回邻居节点与其规范化边（from 固定为图语义上的起点）。 */
+    private static List<Neighbor> neighbors(GraphNode node, ChunkCatalog catalog,
+            Map<String, ChunkSummary> summaries, Supplier<Map<String, String>> pathsByDocId,
+            List<String> warnings) {
+        List<Neighbor> neighbors = new ArrayList<>();
+        switch (node.type()) {
+            case "document" -> {
+                String docId = stringField(node.attrs(), "doc_id");
+                if (docId == null) {
+                    break;
+                }
+                for (ChunkSummary chunk : orderedChunks(catalog.listChunks(docId))) {
+                    GraphNode chunkNode = chunkNode(chunk, stringField(chunk.metadata(), "chunk_type"));
+                    summaries.putIfAbsent(chunk.pointId(), chunk);
+                    neighbors.add(new Neighbor(chunkNode, new GraphEdge(node.id(), chunkNode.id(), "contains")));
+                }
+            }
+            case "section" -> {
+                String docId = stringField(node.attrs(), "doc_id");
+                String headingPath = stringField(node.attrs(), "heading_path");
+                if (docId == null || headingPath == null) {
+                    break;
+                }
+                for (ChunkSummary chunk : orderedChunks(catalog.findByHeadingPath(docId, headingPath))) {
+                    GraphNode chunkNode = chunkNode(chunk, stringField(chunk.metadata(), "chunk_type"));
+                    summaries.putIfAbsent(chunk.pointId(), chunk);
+                    neighbors.add(new Neighbor(chunkNode, new GraphEdge(node.id(), chunkNode.id(), "section")));
+                }
+            }
+            case "chunk" -> {
+                ChunkSummary chunk = summaries.get(node.id());
+                if (chunk == null) {
+                    break;
+                }
+                Map<String, Object> metadata = chunk.metadata();
+                String docId = stringField(metadata, "doc_id");
+                if (docId != null) {
+                    GraphNode document = chunkDocumentNode(docId, metadata);
+                    neighbors.add(new Neighbor(document,
+                            new GraphEdge(document.id(), node.id(), "contains")));
+                }
+                String headingPath = stringField(metadata, "heading_path");
+                if (docId != null && headingPath != null) {
+                    String sectionId = sectionId(docId, headingPath);
+                    GraphNode section = sectionNode(sectionId, docId, headingPath, metadata);
+                    neighbors.add(new Neighbor(section,
+                            new GraphEdge(sectionId, node.id(), "section")));
+                }
+                String chunkType = stringField(metadata, "chunk_type");
+                String parentId = stringField(metadata, "parent_id");
+                if (parentId != null && ("child".equals(chunkType) || "chunk".equals(chunkType))) {
+                    String parentPointId = PointIds.parentPointUuid(parentId).toString();
+                    if (!parentPointId.equals(node.id())) {
+                        catalog.findByPointId(parentPointId).ifPresent(parent -> {
+                            GraphNode parentNode = chunkNode(parent,
+                                    stringField(parent.metadata(), "chunk_type"));
+                            summaries.putIfAbsent(parent.pointId(), parent);
+                            neighbors.add(new Neighbor(parentNode,
+                                    new GraphEdge(parentNode.id(), node.id(), "parent_of")));
+                        });
+                    }
+                }
+                if (parentId != null && "parent".equals(chunkType)) {
+                    for (ChunkSummary child : orderedChunks(catalog.findByParentId(parentId))) {
+                        String childType = stringField(child.metadata(), "chunk_type");
+                        if (child.pointId().equals(node.id())
+                                || (!"child".equals(childType) && !"chunk".equals(childType))) {
+                            continue;
+                        }
+                        GraphNode childNode = chunkNode(child, childType);
+                        summaries.putIfAbsent(child.pointId(), child);
+                        neighbors.add(new Neighbor(childNode,
+                                new GraphEdge(node.id(), childNode.id(), "parent_of")));
+                    }
+                }
+                List<String> links = linksMeta(metadata);
+                if (!links.isEmpty()) {
+                    Map<String, String> paths = pathsByDocId.get();
+                    String currentSource = stringField(metadata, "source_path");
+                    for (String target : links) {
+                        LinkResolver.Result resolved = LinkResolver.resolve(target, currentSource, paths);
+                        if (!resolved.found()) {
+                            continue;
+                        }
+                        if (resolved.ambiguous()) {
+                            warnings.add("links_ambiguous: chunk=" + chunk.pointId()
+                                    + " target=" + target + " candidates=" + resolved.docIds());
+                            continue;
+                        }
+                        String targetDocId = resolved.docIds().get(0);
+                        GraphNode document = chunkDocumentNode(targetDocId, Map.of("doc_id", targetDocId));
+                        neighbors.add(new Neighbor(document,
+                                new GraphEdge(node.id(), document.id(), "links_to")));
+                    }
+                }
+            }
+            default -> {
+            }
+        }
+        return neighbors;
+    }
+
+    /** source_path（POSIX 归一化）→ doc_id 索引，仅在 links_to 解析需要时构建一次。 */
+    private static Map<String, String> sourcePathsByDocId(ChunkCatalog catalog) {
+        Map<String, String> paths = new LinkedHashMap<>();
+        for (ChunkSummary chunk : catalog.listChunks(null)) {
+            String docId = stringField(chunk.metadata(), "doc_id");
+            String sourcePath = stringField(chunk.metadata(), "source_path");
+            if (docId != null && sourcePath != null) {
+                paths.putIfAbsent(LinkResolver.normalize(LinkResolver.toPosix(sourcePath)), docId);
+            }
+        }
+        return paths;
+    }
+
+    private static List<ChunkSummary> orderedChunks(List<ChunkSummary> chunks) {
+        List<ChunkSummary> ordered = new ArrayList<>(chunks);
+        ordered.sort(java.util.Comparator
+                .comparingInt((ChunkSummary c) -> intField(c.metadata(), "chunk_index").orElse(Integer.MAX_VALUE))
+                .thenComparingInt(c -> intField(c.metadata(), "parent_index").orElse(Integer.MAX_VALUE))
+                .thenComparing(ChunkSummary::pointId));
+        return ordered;
+    }
+
+    /**
+     * warnings 只保留访问到的 chunk 的（{@code links_ambiguous: chunk=<id> ...}）；
+     * 不带 {@code chunk=} 的 warning（如 heading_ambiguous）按种子相关保留。
+     */
+    private static List<String> filterWarnings(List<String> warnings, Set<String> visited) {
+        return warnings.stream().filter(warning -> {
             int marker = warning.indexOf("chunk=");
             if (marker < 0) {
                 return true;
@@ -191,7 +474,29 @@ public final class ChunkGraph {
             String chunkId = warning.substring(marker + 6, end < 0 ? warning.length() : end);
             return visited.contains(chunkId);
         }).toList();
-        return Optional.of(new BuildResult(nodes, edges, warnings));
+    }
+
+    private record Neighbor(GraphNode node, GraphEdge edge) {
+    }
+
+    /** 线程内单次求值的懒 Supplier（一次 expand 调用内复用）。 */
+    private static final class Lazy<T> implements Supplier<T> {
+        private final Supplier<T> supplier;
+        private T value;
+        private boolean resolved;
+
+        private Lazy(Supplier<T> supplier) {
+            this.supplier = supplier;
+        }
+
+        @Override
+        public T get() {
+            if (!resolved) {
+                value = supplier.get();
+                resolved = true;
+            }
+            return value;
+        }
     }
 
     /** 按 seed 字符串解析出节点 id；找不到返回 null。 */

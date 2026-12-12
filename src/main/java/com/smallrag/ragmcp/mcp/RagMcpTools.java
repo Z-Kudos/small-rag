@@ -408,12 +408,8 @@ public class RagMcpTools {
             @McpToolParam(description = "扩展步数，默认 1，最大 2", required = false) Integer depth,
             @McpToolParam(description = "节点数上限，默认 500，最大 5000", required = false) Integer limit) {
         try {
-            ChunkGraph.BuildResult full = ChunkGraph.build(chunkCatalog.listChunks(null));
-            if (full.nodes().isEmpty()) {
-                return "{\"nodes\":[],\"edges\":[],\"warnings\":[],\"note\":\"知识库为空\"}";
-            }
             int effectiveLimit = limit == null ? 500 : Math.max(1, Math.min(5000, limit));
-            return ChunkGraph.expand(full, seed, depth == null ? 1 : depth, effectiveLimit)
+            return ChunkGraph.expandFromCatalog(chunkCatalog, seed, depth == null ? 1 : depth, effectiveLimit)
                     .map(this::graphJson)
                     .orElseGet(() -> McpToolSupport.error(objectMapper, "seed 不匹配任何节点: " + seed));
         } catch (Exception e) {
