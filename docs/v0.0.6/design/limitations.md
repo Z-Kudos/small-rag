@@ -14,7 +14,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 
 ## 1. 背景与范围
 
-- 目标：记录 CI/CD、标签过滤、TTL、内存优化的限制与风险。
+- 目标：记录 CI/CD、标签过滤、TTL、内存优化与可选 Chat 的限制与风险。
 - 范围：仅本版本新增部分；既有 v0.0.5 限制见冻结目录 `docs/v0.0.5/design/limitations.md`。
 
 ## 2. 约束
@@ -67,6 +67,15 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 | --- | --- | --- | --- | --- |
 | W1 | 单篇写门控在 MCP 边界：直接调用服务层内部 API（或门控前已进入的复合操作）仍可能与重建并发 | 重建/清理进行中经非 MCP 途径写入 | 归档与向量分叉 | 生产入口已门控（`mcp-write:*` 快速失败）；内部调用须自觉遵循活动锁纪律 |
 | W2 | 语义切分签名含 Embedding 模型名但不含 endpoint | 同模型名不同服务端点 | 向量分布变化但签名不变 | 换端点后手工全量重切；模型名须经 `EMBEDDING_MODEL` 单一来源配置 |
+
+### 可选 Chat 对话
+
+| # | 限制 | 触发条件 | 影响 | 缓解 |
+| --- | --- | --- | --- | --- |
+| CH1 | 会话历史仅保存在内存（每会话 10 轮、最多 100 会话） | 进程重启 / 多实例 | 历史丢失，无法续接旧会话 | 重要上下文由调用方在问题中重述；不支持多副本 |
+| CH2 | Chat 端点与模型名不参与切分签名 | 切换 Chat 服务 | 只影响回答风格，不影响向量与检索 | 改 `CHAT_MODEL` / `CHAT_BASE_URL` 后重启即可，无需重切 |
+| CH3 | `rag_chat` 依赖外部生成模型 | Chat 服务不可用 / 超时 | 工具返回错误 JSON | 修复 Chat 端点；`rag_search` / `rag_query` 不受影响 |
+| CH4 | Chat 配置无回退 | 开启但缺少 `CHAT_*` 三项 | 启动失败 | 显式提供 `CHAT_BASE_URL` / `CHAT_API_KEY` / `CHAT_MODEL`，或保持关闭 |
 
 ## 4. 影响与缓解
 

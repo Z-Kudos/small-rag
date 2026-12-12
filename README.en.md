@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | **English**
 
-A **pure-text RAG retrieval** MCP service built on Spring AI: it only performs vector ingestion and retrieval, never calls a chat/generation model. Document management, `rag_search`, and `rag_query` are exposed over MCP (Streamable HTTP); the vector store is **Qdrant by default, switchable to an embedded SQLite store**. Input is Markdown / Obsidian-compatible Markdown in Chinese or English; `rag_query` returns augmented context and the caller's agent generates the answer.
+A **pure-text RAG retrieval** MCP service built on Spring AI: by default it only performs vector ingestion and retrieval and never calls a chat/generation model (optional `rag_chat` must be enabled explicitly). Document management, `rag_search`, and `rag_query` are exposed over MCP (Streamable HTTP); the vector store is **Qdrant by default, switchable to an embedded SQLite store**. Input is Markdown / Obsidian-compatible Markdown in Chinese or English; `rag_query` returns augmented context and the caller's agent generates the answer.
 
 **v0.0.6 is the single-node lightweight, agent-editable, tag-aware edition**: on top of v0.0.5 (agents can browse, edit, and delete chunks), it adds dual-platform CI/CD, document tags with filtered retrieval, vector-data retention (TTL), and memory optimization.
 
@@ -25,6 +25,7 @@ A **pure-text RAG retrieval** MCP service built on Spring AI: it only performs v
 - [Mount host Markdown directories](#mount-host-markdown-directories)
 - [Configuration](#configuration)
 - [MCP tools](#mcp-tools)
+- [Optional chat](#optional-chat-rag_chat)
 - [Client access](#client-access)
 - [Chunking strategies](#chunking-strategies)
 - [Directory import](#directory-import-multiple-markdown-roots)
@@ -35,7 +36,7 @@ A **pure-text RAG retrieval** MCP service built on Spring AI: it only performs v
 
 ## Features
 
-- **Pure-text RAG**: ingestion, chunking, vector retrieval, and context assembly with no chat model.
+- **Pure-text RAG (default)**: ingestion, chunking, vector retrieval, and context assembly; optional `rag_chat` requires an explicitly enabled, independent chat model.
 - **4 chunking strategies**: `fixed` / `recursive` / `semantic` / `parent-child` (default), optimized for Markdown structure.
 - **Parent-Child retrieval**: child chunks are matched, parent chunks provide context, and parents are stored separately to avoid payload amplification.
 - **MMR diversity**: `MMR_LAMBDA` controls the relevance/diversity trade-off.
@@ -230,6 +231,11 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `RAG_RETENTION_STARTUP_DELAY_SECONDS` | `120` | Delay before the first cleanup, avoiding re-chunk/import |
 | `RAG_RETENTION_MAX_DOCUMENTS_PER_RUN` | `200` | Max documents cleaned per run; `0` unbounded |
 | `RAG_RETENTION_DELETE_ARCHIVE` | `true` | Delete the original archive too; `false` deletes vectors only |
+| `CHAT_ENABLED` | `false` | Enable the optional `rag_chat` tool and the independent chat model |
+| `CHAT_BASE_URL` | empty | OpenAI-compatible chat endpoint (usually ending in `/v1`); required when enabled |
+| `CHAT_API_KEY` | empty | Chat key, injected via environment only; required when enabled |
+| `CHAT_MODEL` | empty | Chat model name; required when enabled |
+| `CHAT_TEMPERATURE` | `0.3` | Chat sampling temperature |
 | `MEM_LIMIT` | `4g` | Compose container memory limit; remote-only deployments can use `1536m` |
 | `JAVA_OPTS` | `-Xmx1024m -XX:MaxMetaspaceSize=256m -XX:MaxDirectMemorySize=256m -Xss512k -XX:+ExitOnOutOfMemoryError` | JVM memory pool limits |
 | `EMBEDDING_CTX_SIZE` | `4096` | llama.cpp context size; lowering it greatly reduces KV-cache memory |
@@ -266,8 +272,9 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `rag_list_tags` | List all categories / tags with document counts |
 | `rag_cleanup_expired` | Clean expired vectors; dry-run by default, real deletion needs `dryRun=false` + `confirm=true` |
 | `rag_retention_status` | Query TTL configuration and the last cleanup result |
+| `rag_chat` | Optional (`CHAT_ENABLED=true`): multi-turn chat grounded in the knowledge base, returns answer / sessionId / sources |
 
-> `rag_search` / `rag_query` accept optional `tags` (match any) and `category` parameters for server-side filtering.
+> `rag_search` / `rag_query` accept optional `tags` (match any) and `category` parameters for server-side filtering; `rag_chat` supports them too.
 
 ## Classification, tags and retention
 
@@ -276,6 +283,25 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 - Filter retrieval: `rag_search(query, tags=["Architecture"], category="Operations")` or `rag_query(..., tags=[...])`. Use `rag_list_tags()` to discover available values.
 - Retention: disabled by default. With `RAG_RETENTION_ENABLED=true`, expired documents are determined from archive update time and cleaned on a schedule. Use `rag_cleanup_expired()` for a dry run, then `rag_cleanup_expired(dryRun=false, confirm=true)` to actually delete.
 - Cleanup shares the in-process activity lock with reindex and directory import, so they never write the same data concurrently.
+
+## Optional chat (rag_chat)
+
+Disabled by default; behavior is identical to pure RAG. With `CHAT_ENABLED=true` and `CHAT_BASE_URL` / `CHAT_API_KEY` / `CHAT_MODEL` set, the `rag_chat` tool is registered: it retrieves from the knowledge base first, then an **independent chat model** answers from the retrieved context. The chat endpoint and key are separate from Embedding and are **never** used as a fallback; enabling with any item missing fails startup.
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `CHAT_ENABLED` | `false` | Enable `rag_chat` and the chat model |
+| `CHAT_BASE_URL` | empty | OpenAI-compatible chat endpoint (usually ending in `/v1`); required when enabled |
+| `CHAT_API_KEY` | empty | Chat key, injected via environment only; required when enabled |
+| `CHAT_MODEL` | empty | Chat model name; required when enabled |
+| `CHAT_TEMPERATURE` | `0.3` | Sampling temperature |
+
+Usage example (follow-up in the same session):
+
+1. First question: `rag_chat(question="What is Qdrant's gRPC port?")` → returns `{"answer": "... 6334 ...", "sessionId": "a1b2c3...", "sources": ["doc-id"]}`.
+2. Follow up with the returned `sessionId`: `rag_chat(sessionId="a1b2c3...", question="And the REST port?")` → the model continues from that session's history.
+
+Session history lives in memory only: the latest 10 turns per session, at most 100 sessions (LRU eviction), **lost on restart**; `sources` lists the document ids matched in this turn (deduplicated) for traceability. An empty knowledge base or a miss returns a hint without calling the chat model.
 
 ## CI/CD and image tags
 
@@ -318,7 +344,7 @@ Changing strategy or sizes changes `ChunkingSignature`, so archived documents ar
 mvn test
 ```
 
-Unit tests do not require Qdrant or model credentials; there are currently 158 tests.
+Unit tests do not require Qdrant or model credentials; there are currently 309 tests.
 
 - Container E2E (requires Docker / Podman): `mvn verify -Pcontainer-it`. Testcontainers starts a real Qdrant and covers ingestion, retrieval, idempotent upserts, and orphan cleanup.
 - Default image is `qdrant/qdrant:latest`; override with `-Dsmallrag.qdrant.image=...`.

@@ -39,16 +39,18 @@
 
 ## 架构分层
 
-- `mcp`：`RagMcpTools` 暴露 `rag_ingest`/`rag_update`/`rag_delete`/`rag_list`/`rag_reindex`/`rag_rebuild`/`rag_task_status`/`rag_task_resume`/`rag_task_cancel`/`rag_sync_sources`/`rag_sync_status`/`rag_search`/`rag_query`/`rag_chunks`/`rag_graph`/`rag_graph_export`/`rag_get_chunk`/`rag_edit_chunk`/`rag_delete_chunk`（19 个）；`TagMcpTools` 暴露 `rag_set_tags`/`rag_list_tags`（2 个）；`RetentionMcpTools` 暴露 `rag_cleanup_expired`/`rag_retention_status`（2 个）。合计 **23 个**。**不是** `@Component`，由 `McpServerConfig` 显式注册。工具方法必须写 Javadoc。
+- `mcp`：`RagMcpTools` 暴露 `rag_ingest`/`rag_update`/`rag_delete`/`rag_list`/`rag_reindex`/`rag_rebuild`/`rag_task_status`/`rag_task_resume`/`rag_task_cancel`/`rag_sync_sources`/`rag_sync_status`/`rag_search`/`rag_query`/`rag_chunks`/`rag_graph`/`rag_graph_export`/`rag_get_chunk`/`rag_edit_chunk`/`rag_delete_chunk`（19 个）；`TagMcpTools` 暴露 `rag_set_tags`/`rag_list_tags`（2 个）；`RetentionMcpTools` 暴露 `rag_cleanup_expired`/`rag_retention_status`（2 个）。合计 **23 个**；可选 `RagChatMcpTools` 仅在 `rag.chat.enabled=true` 时注册 `rag_chat`（**24 个**）。**不是** `@Component`，由 `McpServerConfig` 显式注册。工具方法必须写 Javadoc。
 - `rag/metadata`：`DocumentTags` 把业务 `tags` / `category` 与 Markdown frontmatter 的 `frontmatter_tags` 统一为数组 / 单值；`TagService` 设置标签（写归档 + 整篇重切）与统计标签。`rag_search` / `rag_query` 的 `tags`（命中任一）/ `category` 过滤在 `RagService.searchInternal` 与 `chunk_type=child` 以 `AND` 组合；SQLite 后端 `SqliteFilters` 支持数组字段的 `IN`。
 - `rag/retention`：`RetentionCleanupService` 按 `rag.retention.*`（env `RAG_RETENTION_*`，默认关闭）定时按归档 `updatedAt` 判定过期，经 `IndexActivityGuard.RETENTION` 串行化，删除向量 + 可选归档 + 导入墓碑；MCP 手动入口默认 dryRun，真删需 `confirm=true`。
-- `rag`：`RagService` 负责分块入库、检索、上下文拼装、更新/删除/重建，**不调用 Chat/生成模型**；子块 point id 为 `chunk:<docId>:<切分签名>:<index>` 确定性生成（重复 upsert 覆盖同一批 point）；单篇 `reindex` 能枚举旧 id 时先写新片段再删旧片段；`rag_rebuild` 完成后清理无子块父块与缺 `chunk_type` 的旧片段；`IndexActivityGuard` 用进程内 owner 标记串行化重建与目录导入；`QueryCircuitBreaker` 直接使用 Resilience4j，只包 `rag_search`/`rag_query`；`KnowledgeBaseProbe` 空库短路。
+- `rag`：`RagService` 负责分块入库、检索、上下文拼装、更新/删除/重建，**不调用 Chat/生成模型**（可选对话只在 `rag/chat`）；子块 point id 为 `chunk:<docId>:<切分签名>:<index>` 确定性生成（重复 upsert 覆盖同一批 point）；单篇 `reindex` 能枚举旧 id 时先写新片段再删旧片段；`rag_rebuild` 完成后清理无子块父块与缺 `chunk_type` 的旧片段；`IndexActivityGuard` 用进程内 owner 标记串行化重建与目录导入；`QueryCircuitBreaker` 直接使用 Resilience4j，只包 `rag_search`/`rag_query`；`KnowledgeBaseProbe` 空库短路。
+- `rag/chat`：`ChatService` 仅在 `rag.chat.enabled=true` 时装配：先经 `RagService.search` 检索并拼装上下文，再调用独立 Chat 模型生成回答，返回 `answer`/`sessionId`/`sources`；会话历史仅内存（每会话 10 轮、最多 100 会话 LRU、重启即失），只存原始问答文本；不取索引活动锁（只读路径）。
 - `rag/reindex`：`ReindexTaskService` 提供异步重建、进度快照与看门狗（每任务独立线程 + 单任务互斥 + 保留最近 20 个；停滞只标 `stalled`，硬超时撤销写权限、取消在途调用并中断线程，确认退出或宽限期到期后释放活动锁；`rag_task_cancel` 为文档边界协作式取消）。任务快照 + 检查点（`cleared` / 已完成文档 id）写入 Qdrant 独立集合 `<rag.qdrant.collection-name>_reindex_state`（1 维哑向量 + payload JSON，集合按需创建），不保存锁镜像；重启后未完成任务恢复为 `interrupted`，由 `resume-on-startup` 或 `rag_task_resume` 续接（跳过已完成文档、不重复清空）；`CancellationScope` 负责任务级 OkHttp 调用取消；`ChunkingReindexRunner` 启动自动重切（存在待续接任务时跳过）。
 - `rag/sources`：`SourceSyncService` 扫描 `rag.sources.directories`（逗号分隔，支持 `label=/path`）；文档 id 由稳定 label + 相对路径确定性生成；先比 `mtime + size`，再比 SHA-256；触发：启动、定时、watcher、MCP `rag_sync_sources(force)`；`max-file-bytes` / `max-files-per-scan` 限流；`delete-missing` 只删除当前仍配置且本轮成功扫描的根目录下消失文件，`delete-orphan-roots` 清理已移除 label（默认关闭）；手动 `rag_delete` 留下墓碑。**单实例直接扫描，无 leader 选举**。
 - `rag/chunking`：`ChunkingService` 分发 `fixed`/`recursive`/`semantic`/`parent-child`（默认）；`MarkdownChunker` 是 semantic 与 parent-child 共用的内部结构引擎；`SemanticTextChunker` 做超长文本句子级回落；长度单位是全宽字符当量（`TextWeights`：CJK=1、拉丁=0.25）；`ChunkingSignature` 只含影响切分结果的配置。
 - `rag/archive`：`DocumentArchive` 按 `doc_id` 归档原文；`.archive/index.json` 摘要索引供 `rag_list`、启动重切、全文重建使用；索引缺失/版本不符/id 集合不一致时重建；归档不可写时降级关闭自动重切。
-- `config`：`QdrantConfig`（qdrant 后端）、`SqliteVectorStoreConfig`（sqlite 后端）、`CommonRagConfig`、`McpServerConfig`、`EmbeddingConfig`（OpenAI SDK/OkHttp 超时）、`RagProperties`、`QdrantProperties`。
-- **只使用向量模型**：`spring.ai.model.chat=none`；不新增 `ChatClient`/`ChatModel`。
+- `config`：`QdrantConfig`（qdrant 后端）、`SqliteVectorStoreConfig`（sqlite 后端）、`CommonRagConfig`、`McpServerConfig`、`EmbeddingConfig`（OpenAI SDK/OkHttp 超时）、`ChatConfig`（可选 Chat 模型，仅 `rag.chat.enabled=true`）、`RagProperties`、`QdrantProperties`。
+- **默认只用向量模型**：`spring.ai.model.chat=none`，不加自动装配的 Chat 模型；可选 `rag_chat` 仅在 `CHAT_ENABLED=true` 且 `CHAT_BASE_URL` / `CHAT_API_KEY` / `CHAT_MODEL` 三项齐备时由 `ChatConfig` 显式构建独立 `ChatModel`，**绝不回退**到 Embedding 端点或密钥；开启但缺项启动 fail-fast（错误列出缺失的 env 名，不含密钥）。
+- **Chat 配置**：`CHAT_ENABLED`（默认 false）、`CHAT_BASE_URL`、`CHAT_API_KEY`（仅 env 注入）、`CHAT_MODEL`、`CHAT_TEMPERATURE`（默认 0.3）；会话历史仅内存（重启即失），端点独立于 Embedding。
 - **Embedding 配置**：`EMBEDDING_API_KEY` / `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` 回退对应 `OPENAI_*`；`EMBEDDING_DIMENSION` 回退 `QDRANT_DIMENSION`，缺省 1536；base-url 必须含 `/v1`（启动时校验，不含直接 fail-fast）；不支持 JVM 内 ONNX；HTTP 超时用 `EMBEDDING_CONNECT_TIMEOUT_MS` / `EMBEDDING_READ_TIMEOUT_MS`；切模型请走 `EMBEDDING_MODEL` 单一来源（SEMANTIC 切分签名据此判定重切）。
 - **Qdrant 约束**（仅 `VECTOR_STORE_TYPE=qdrant`）：gRPC 端口 `6334`；`Document` id 必须是 UUID；`doSimilaritySearch` 先 Embedding 再查库，空库用 `KnowledgeBaseProbe` 短路；集合初始化 fail-soft，维度不一致 fail-fast；gRPC deadline 用 `rag.qdrant.request-timeout-ms`；状态集合独立，不并入主集合。切换为 `sqlite` 时：数据与任务状态落到 `SQLITE_PATH`（默认 `/data/smallrag.sqlite`，WAL 模式）；纯 Java 余弦检索，规模建议 <5 万片段，更大请用 Qdrant；**同一 sqlite 文件禁止被多个容器实例共享**。
 - **MCP**：`McpSyncServerCustomizer` 是单例且已被 WebMVC 自动配置占用，不要自定义；instructions 走 `spring.ai.mcp.server.*`。
@@ -139,7 +141,7 @@ related: [ROADMAP.md, DEV-MEMORY.md]
 ## 验收标准
 
 1. `mvn clean package` 成功；`mvn test` 无外部依赖可跑。
-2. 启动后 `/mcp` 可用，MCP Inspector 能列出全部 23 个工具。
+2. 启动后 `/mcp` 可用，MCP Inspector 能列出全部 23 个工具（`CHAT_ENABLED=true` 时 24 个，含 `rag_chat`）。
 3. 空知识库下 `rag_query` 返回友好提示。
-4. 端到端（入库→检索）需要 Qdrant + OpenAI 兼容 Embedding；不需要 Chat 模型。
+4. 端到端（入库→检索）需要 Qdrant + OpenAI 兼容 Embedding；默认不需要 Chat 模型（可选 `rag_chat` 另需独立 Chat 端点）。
 5. README 步骤可复现，`git log` 至少一条 Conventional Commits。

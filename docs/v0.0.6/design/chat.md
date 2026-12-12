@@ -1,6 +1,6 @@
 ---
 title: v0.0.6 可选 Chat 对话（独立模型 + RAG 支撑）
-status: review
+status: done
 version: 0.0.6
 updated: 2026-12-12
 owners: [zjk]

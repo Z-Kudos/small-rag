@@ -2,7 +2,7 @@
 
 **简体中文** | [English](README.en.md)
 
-基于 Spring AI 的**纯文本 RAG 检索** MCP 服务：只做向量入库与检索，不调用 Chat / 生成模型。通过 MCP（Streamable HTTP）暴露文档管理、`rag_search`、`rag_query`；向量库**默认 Qdrant，可切换为内嵌 SQLite**。输入为标准 Markdown / Obsidian 兼容 Markdown 的中英文纯文本，`rag_query` 返回增强上下文，回答由调用方 Agent 生成。
+基于 Spring AI 的**纯文本 RAG 检索** MCP 服务：默认只做向量入库与检索，不调用 Chat / 生成模型（可选 `rag_chat` 显式开启）。通过 MCP（Streamable HTTP）暴露文档管理、`rag_search`、`rag_query`；向量库**默认 Qdrant，可切换为内嵌 SQLite**。输入为标准 Markdown / Obsidian 兼容 Markdown 的中英文纯文本，`rag_query` 返回增强上下文，回答由调用方 Agent 生成。
 
 **v0.0.6 是单机轻量 + 可编辑知识库 + 分类标签/有效期版**：在 v0.0.5（AGENT 可浏览、编辑、删除 chunk）基础上，补齐双平台 CI/CD、文档分类标签与过滤检索、向量数据有效期（TTL）与内存优化。
 
@@ -25,6 +25,7 @@
 - [挂载宿主机 Markdown 目录](#挂载宿主机-markdown-目录)
 - [配置](#配置)
 - [MCP 工具](#mcp-工具)
+- [可选 Chat 对话](#可选-chat-对话rag_chat)
 - [客户端接入](#客户端接入)
 - [切分策略](#切分策略)
 - [目录自动导入](#目录自动导入多目录-markdown)
@@ -35,7 +36,7 @@
 
 ## 特性
 
-- **纯文本 RAG**：只做入库、切分、向量检索与上下文拼装，不引入 Chat 模型。
+- **纯文本 RAG（默认）**：只做入库、切分、向量检索与上下文拼装；可选 `rag_chat` 需显式开启独立 Chat 模型。
 - **4 种切分策略**：`fixed` / `recursive` / `semantic` / `parent-child`（默认），针对 Markdown 结构优化。
 - **Parent-Child 检索**：子块召回、父块提供上下文，父块独立存储避免 payload 放大。
 - **MMR 多样性**：`MMR_LAMBDA` 控制相关性与多样性折中。
@@ -230,6 +231,11 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `RAG_RETENTION_STARTUP_DELAY_SECONDS` | `120` | 启动后首次清理的延迟，避开重切 / 导入 |
 | `RAG_RETENTION_MAX_DOCUMENTS_PER_RUN` | `200` | 单轮最多清理文档数；`0` 不限制 |
 | `RAG_RETENTION_DELETE_ARCHIVE` | `true` | 清理时是否同时删除原文归档；`false` 只删向量 |
+| `CHAT_ENABLED` | `false` | 是否启用可选 `rag_chat` 与独立 Chat 模型 |
+| `CHAT_BASE_URL` | 空 | OpenAI 兼容 Chat 端点（通常以 `/v1` 结尾）；启用时必填 |
+| `CHAT_API_KEY` | 空 | Chat 密钥，仅经环境变量注入；启用时必填 |
+| `CHAT_MODEL` | 空 | 对话模型名；启用时必填 |
+| `CHAT_TEMPERATURE` | `0.3` | Chat 采样温度 |
 | `MEM_LIMIT` | `4g` | compose 容器内存上限；remote-only 部署可降到 `1536m` |
 | `JAVA_OPTS` | `-Xmx1024m -XX:MaxMetaspaceSize=256m -XX:MaxDirectMemorySize=256m -Xss512k -XX:+ExitOnOutOfMemoryError` | JVM 内存池上限 |
 | `EMBEDDING_CTX_SIZE` | `4096` | llama.cpp 上下文大小；减小可显著降低 KV Cache 占用 |
@@ -266,8 +272,9 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `rag_list_tags` | 列出全部分类 / 标签及文档数 |
 | `rag_cleanup_expired` | 清理过期向量；默认预演，真删需 `dryRun=false` 且 `confirm=true` |
 | `rag_retention_status` | 查询 TTL 配置与最近一次清理结果 |
+| `rag_chat` | 可选（`CHAT_ENABLED=true`）：基于知识库的多轮对话，返回 answer / sessionId / sources |
 
-> `rag_search` / `rag_query` 支持可选参数 `tags`（命中任一）与 `category` 做服务端过滤。
+> `rag_search` / `rag_query` 支持可选参数 `tags`（命中任一）与 `category` 做服务端过滤；`rag_chat` 同样支持。
 
 ## 分类、标签与有效期
 
@@ -276,6 +283,25 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 - 检索过滤：`rag_search(query, tags=["架构"], category="运维")` 或 `rag_query(..., tags=[...])`。可先用 `rag_list_tags()` 查看可用值。
 - 有效期：默认关闭。开启 `RAG_RETENTION_ENABLED=true` 后按归档更新时间判定过期，定时清理向量与（可选）归档；也可用 `rag_cleanup_expired()` 先预演，再 `rag_cleanup_expired(dryRun=false, confirm=true)` 实际删除。
 - 清理与重建 / 目录导入共用进程内活动锁，不会并发写同一批数据。
+
+## 可选 Chat 对话（rag_chat）
+
+默认关闭，行为与纯 RAG 完全一致。设置 `CHAT_ENABLED=true` 并提供 `CHAT_BASE_URL` / `CHAT_API_KEY` / `CHAT_MODEL` 后，额外注册 `rag_chat`：先检索知识库，再由**独立的 Chat 模型**基于检索结果回答。Chat 端点与密钥独立于 Embedding，**不会回退**复用；开启但缺项时启动直接失败。
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `CHAT_ENABLED` | `false` | 是否启用 `rag_chat` 与 Chat 模型 |
+| `CHAT_BASE_URL` | 空 | OpenAI 兼容 Chat 端点（通常以 `/v1` 结尾）；启用时必填 |
+| `CHAT_API_KEY` | 空 | Chat 密钥，仅经环境变量注入；启用时必填 |
+| `CHAT_MODEL` | 空 | 对话模型名；启用时必填 |
+| `CHAT_TEMPERATURE` | `0.3` | 采样温度 |
+
+用法示例（同一会话追问）：
+
+1. 首次提问：`rag_chat(question="Qdrant 的 gRPC 端口是多少？")` → 返回 `{"answer": "... 6334 ...", "sessionId": "a1b2c3...", "sources": ["doc-id"]}`。
+2. 追问时带上一步返回的 `sessionId`：`rag_chat(sessionId="a1b2c3...", question="那 REST 端口呢？")` → 模型沿用该会话历史继续回答。
+
+会话历史仅保存在内存：每会话保留最近 10 轮，最多 100 个会话（LRU 淘汰），**进程重启即丢失**；`sources` 是本轮命中的文档 id（去重），便于溯源。知识库为空或检索无命中时直接返回提示，不调用 Chat 模型。
 
 ## CI/CD 与镜像标签
 
@@ -318,7 +344,7 @@ npx @modelcontextprotocol/inspector
 mvn test
 ```
 
-单测不依赖 Qdrant / 模型密钥；当前 158 个测试。
+单测不依赖 Qdrant / 模型密钥；当前 309 个测试。
 
 - 容器 E2E（需要 Docker / Podman）：`mvn verify -Pcontainer-it`。Testcontainers 启动真实 Qdrant，覆盖入库、检索、幂等 upsert 与孤儿清理。
 - 默认镜像 `qdrant/qdrant:latest`，可用 `-Dsmallrag.qdrant.image=...` 覆盖。
