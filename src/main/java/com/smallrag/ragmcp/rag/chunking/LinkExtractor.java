@@ -50,13 +50,35 @@ public final class LinkExtractor {
                 return List.copyOf(seen);
             }
         }
-        for (Matcher matcher = WIKILINK.matcher(text); matcher.find();) {
-            normalize(matcher.group(1), false).ifPresent(seen::add);
+        for (String target : extractWikilinks(text)) {
+            normalize(target, false).ifPresent(seen::add);
             if (seen.size() >= MAX_LINKS) {
                 return List.copyOf(seen);
             }
         }
         return List.copyOf(seen);
+    }
+
+    /**
+     * 提取 wikilink 目标原文（{@code [[target]]}、{@code [[target#anchor]]}、{@code [[target|alias]]}
+     * 都取 target），按首次出现去重，不做归一化。切分器的 {@code wikilinks} 元数据与
+     * {@link #extract} 的 wikilink 部分共用此方法，保证两处只维护一份正则。
+     *
+     * @param text 片段正文，可为 null
+     * @return 去重后的目标列表（保留顺序）；无 wikilink 时返回空列表
+     */
+    static List<String> extractWikilinks(String text) {
+        if (text == null || text.isBlank()) {
+            return List.of();
+        }
+        Set<String> targets = new LinkedHashSet<>();
+        for (Matcher matcher = WIKILINK.matcher(text); matcher.find();) {
+            String target = matcher.group(1).strip();
+            if (!target.isEmpty()) {
+                targets.add(target);
+            }
+        }
+        return List.copyOf(targets);
     }
 
     /** 纯百分号解码：仅处理 %XX（UTF-8 字节序），保留 '+'，不做表单解码。 */

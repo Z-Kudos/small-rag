@@ -172,6 +172,23 @@ class ChunkGraphTest {
     }
 
     @Test
+    void linksAmbiguousWarningIsIdenticalForBuildAndCatalogExpansion() {
+        List<ChunkSummary> chunks = List.of(
+                chunk("a1", "docA", "chunk", null, null, "0", "A 篇", "/data/a.md", List.of("same.md")),
+                chunk("x1", "docX", "chunk", null, null, "0", "X 篇", "/x/same.md", null),
+                chunk("y1", "docY", "chunk", null, null, "0", "Y 篇", "/y/same.md", null));
+
+        ChunkGraph.BuildResult full = ChunkGraph.build(chunks);
+        ChunkGraph.BuildResult fromCatalog =
+                ChunkGraph.expandFromCatalog(catalogOf(chunks), "doc:docA", 2, 100).orElseThrow();
+
+        // 两个入口共用同一解析助手，warning 文本必须逐字一致（filterWarnings 依赖该格式）
+        String expected = "links_ambiguous: chunk=a1 target=same.md candidates=[docX, docY]";
+        assertThat(full.warnings()).containsExactly(expected);
+        assertThat(fromCatalog.warnings()).containsExactly(expected);
+    }
+
+    @Test
     void expandFromCatalogRejectsUnknownSeed() {
         Optional<ChunkGraph.BuildResult> result = ChunkGraph.expandFromCatalog(
                 catalogOf(graphSample()), UUID.randomUUID().toString(), 1, 100);

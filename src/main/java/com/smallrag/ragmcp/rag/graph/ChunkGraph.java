@@ -116,17 +116,9 @@ public final class ChunkGraph {
                 continue;
             }
             String currentSource = stringField(chunk.metadata(), "source_path");
-            for (String target : links) {
-                LinkResolver.Result resolved = LinkResolver.resolve(target, currentSource, pathsByDocId);
-                if (!resolved.found()) {
-                    continue;
-                }
-                if (resolved.ambiguous()) {
-                    warnings.add("links_ambiguous: chunk=" + chunk.pointId()
-                            + " target=" + target + " candidates=" + resolved.docIds());
-                    continue;
-                }
-                edges.add(new GraphEdge(chunk.pointId(), "document:" + resolved.docIds().get(0), "links_to"));
+            for (ResolvedLink link : resolveLinks(chunk.pointId(), currentSource, links,
+                    pathsByDocId, warnings)) {
+                edges.add(link.edge());
             }
         }
 
@@ -483,22 +475,11 @@ public final class ChunkGraph {
                 }
                 List<String> links = linksMeta(metadata);
                 if (!links.isEmpty()) {
-                    Map<String, String> paths = pathsByDocId.get();
                     String currentSource = stringField(metadata, "source_path");
-                    for (String target : links) {
-                        LinkResolver.Result resolved = LinkResolver.resolve(target, currentSource, paths);
-                        if (!resolved.found()) {
-                            continue;
-                        }
-                        if (resolved.ambiguous()) {
-                            warnings.add("links_ambiguous: chunk=" + chunk.pointId()
-                                    + " target=" + target + " candidates=" + resolved.docIds());
-                            continue;
-                        }
-                        String targetDocId = resolved.docIds().get(0);
-                        GraphNode document = chunkDocumentNode(targetDocId, Map.of("doc_id", targetDocId));
-                        neighbors.add(new Neighbor(document,
-                                new GraphEdge(node.id(), document.id(), "links_to")));
+                    for (ResolvedLink link : resolveLinks(node.id(), currentSource, links,
+                            pathsByDocId.get(), warnings)) {
+                        GraphNode document = chunkDocumentNode(link.docId(), Map.of("doc_id", link.docId()));
+                        neighbors.add(new Neighbor(document, link.edge()));
                     }
                 }
             }
@@ -543,6 +524,31 @@ public final class ChunkGraph {
         }
     }
 
+    /**
+     * 解析一个 chunk 的 links 元数据：唯一命中生成 {@code links_to} 边，
+     * ambiguous 记入 warnings（{@code links_ambiguous: chunk=... target=... candidates=...}，
+     * 格式只在此处维护，{@link #filterWarnings} 依赖它）。
+     */
+    private static List<ResolvedLink> resolveLinks(String chunkId, String currentSource,
+            List<String> links, Map<String, String> pathsByDocId, List<String> warnings) {
+        List<ResolvedLink> resolvedLinks = new ArrayList<>();
+        for (String target : links) {
+            LinkResolver.Result resolved = LinkResolver.resolve(target, currentSource, pathsByDocId);
+            if (!resolved.found()) {
+                continue;
+            }
+            if (resolved.ambiguous()) {
+                warnings.add("links_ambiguous: chunk=" + chunkId
+                        + " target=" + target + " candidates=" + resolved.docIds());
+                continue;
+            }
+            String targetDocId = resolved.docIds().get(0);
+            resolvedLinks.add(new ResolvedLink(targetDocId,
+                    new GraphEdge(chunkId, "document:" + targetDocId, "links_to")));
+        }
+        return resolvedLinks;
+    }
+
     /** source_path（POSIX 归一化）→ doc_id 索引，仅在 links_to 解析需要时构建一次。 */
     private static Map<String, String> sourcePathsByDocId(ChunkCatalog catalog) {
         Map<String, String> paths = new LinkedHashMap<>();
@@ -582,6 +588,10 @@ public final class ChunkGraph {
     }
 
     private record Neighbor(GraphNode node, GraphEdge edge) {
+    }
+
+    /** 已解析的链接：目标文档 id 与对应的 {@code links_to} 边。 */
+    private record ResolvedLink(String docId, GraphEdge edge) {
     }
 
     /** 线程内单次求值的懒 Supplier（一次 expand 调用内复用）。 */

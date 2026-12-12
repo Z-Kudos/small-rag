@@ -3,6 +3,7 @@ package com.smallrag.ragmcp.rag.chunking;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -90,5 +91,30 @@ class LinkExtractorTest {
         List<String> links = LinkExtractor.extract("[a](a%23b.md)");
 
         assertThat(links).containsExactly("a#b.md");
+    }
+
+    @Test
+    void chunkerWikilinksMetadataComesFromSharedExtraction() {
+        String markdown = """
+                # 笔记
+
+                参见 [[笔记A]]、[[笔记B|别名]] 与 [[notes/c.md#anchor]]，重复 [[笔记A]]。
+                """;
+
+        List<TextChunk> chunks = MarkdownChunker.chunk(markdown, 500, 0, " > ", Map.of());
+
+        assertThat(chunks).hasSize(1);
+        String metadata = String.valueOf(chunks.get(0).metadata().getOrDefault("wikilinks", ""));
+        // 单点提取：chunker 元数据与 LinkExtractor 的共享方法完全一致（逗号拼接的原文目标）
+        assertThat(metadata).isEqualTo(String.join(",", LinkExtractor.extractWikilinks(markdown)));
+        assertThat(metadata).isEqualTo("笔记A,笔记B,notes/c.md");
+    }
+
+    @Test
+    void extractWikilinksKeepsRawTargetsDeduped() {
+        assertThat(LinkExtractor.extractWikilinks("[[a]] [[b|alias]] [[a]] [[c#x]]"))
+                .containsExactly("a", "b", "c");
+        assertThat(LinkExtractor.extractWikilinks(null)).isEmpty();
+        assertThat(LinkExtractor.extractWikilinks("no links")).isEmpty();
     }
 }

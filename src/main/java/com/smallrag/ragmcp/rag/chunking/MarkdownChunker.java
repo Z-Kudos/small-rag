@@ -13,8 +13,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -39,8 +37,6 @@ public final class MarkdownChunker {
     public static final String FIELD_HEADING = "heading";
     public static final String FIELD_HEADING_LEVEL = "heading_level";
     public static final String FIELD_HEADING_PATH = "heading_path";
-
-    private static final Pattern WIKILINK = Pattern.compile("\\[\\[([^\\]|#]{1,512})(?:[#|][^\\]]*)?]]");
 
     private MarkdownChunker() {
     }
@@ -436,7 +432,7 @@ public final class MarkdownChunker {
                 .map(block -> block.type().name().toLowerCase(Locale.ROOT))
                 .distinct()
                 .collect(Collectors.joining(",")));
-        String wikilinks = extractWikilinks(text);
+        String wikilinks = String.join(",", LinkExtractor.extractWikilinks(text));
         if (!wikilinks.isEmpty()) {
             metadata.put("wikilinks", wikilinks);
         }
@@ -444,18 +440,6 @@ public final class MarkdownChunker {
             metadata.put("oversized_block", true);
         }
         return new TextChunk(text.strip(), metadata);
-    }
-
-    private static String extractWikilinks(String text) {
-        Matcher matcher = WIKILINK.matcher(text);
-        Set<String> links = new LinkedHashSet<>();
-        while (matcher.find()) {
-            String target = matcher.group(1).strip();
-            if (!target.isEmpty()) {
-                links.add(target);
-            }
-        }
-        return String.join(",", links);
     }
 
     private static String joinBlocks(List<Block> blocks) {
