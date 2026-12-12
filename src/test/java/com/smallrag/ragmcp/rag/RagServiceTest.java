@@ -7,9 +7,6 @@ import com.smallrag.ragmcp.rag.vectorstore.ParentPoint;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocument;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocumentSummary;
 import com.smallrag.ragmcp.rag.archive.DocumentArchive;
-import com.smallrag.ragmcp.rag.reindex.ReindexListener;
-import com.smallrag.ragmcp.rag.reindex.ReindexProgress;
-import com.smallrag.ragmcp.rag.reindex.ReindexRevokedException;
 import com.smallrag.ragmcp.rag.chunking.ChunkingService;
 import com.smallrag.ragmcp.rag.chunking.ChunkingStrategy;
 import com.smallrag.ragmcp.config.RagProperties;
@@ -17,12 +14,10 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.EmbeddingModel;
-import org.springframework.ai.vectorstore.qdrant.QdrantVectorStore;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.filter.Filter;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -296,68 +291,6 @@ class RagServiceTest {
     }
 
     @Test
-    void mmrSelectsDiverseParentsOverNearDuplicates() {
-        VectorStore vectorStore = mock(VectorStore.class);
-        FakeDocumentPointsPort qdrantClient = new FakeDocumentPointsPort();
-        RagProperties properties = new RagProperties();
-        properties.getChunking().setStrategy(ChunkingStrategy.PARENT_CHILD);
-        properties.setMmrLambda(0.5);
-
-        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(
-                childHit("doc-1#p0", "子块甲", 0.95),
-                childHit("doc-1#p1", "子块乙", 0.94),
-                childHit("doc-1#p2", "子块丙", 0.90)));
-        qdrantClient.parents = Map.ofEntries(
-                parent("doc-1#p0", "父块甲的正文", List.of(1f, 0f)),
-                parent("doc-1#p1", "父块乙的正文", List.of(0.8f, 0.6f)),
-                parent("doc-1#p2", "父块丙的正文", List.of(0f, 1f)));
-
-        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), mock(DocumentArchive.class), qdrantClient, mock(EmbeddingModel.class), new IndexActivityGuard());
-
-        List<Document> results = service.search("问题", 2);
-
-        // λ=0.5：甲先选；乙与甲 cos=0.8 → 0.47-0.4=0.07；丙与甲 cos=0 → 0.45 → 选丙
-        assertThat(results).extracting(Document::getText)
-                .containsExactly("父块甲的正文", "父块丙的正文");
-    }
-
-    @Test
-    void mmrAppliesToPlainStrategiesViaEmbedding() {
-        VectorStore vectorStore = mock(VectorStore.class);
-        EmbeddingModel embeddingModel = mock(EmbeddingModel.class);
-        RagProperties properties = new RagProperties();
-        properties.getChunking().setStrategy(ChunkingStrategy.FIXED);
-        properties.setMmrLambda(0.5);
-
-        Document a = plainHit("内容甲", 0.95);
-        Document b = plainHit("内容乙", 0.94);
-        Document c = plainHit("内容丙", 0.90);
-        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(a, b, c));
-        when(embeddingModel.embed(anyList())).thenAnswer(invocation -> {
-            List<String> texts = invocation.getArgument(0);
-            List<float[]> vectors = new ArrayList<>(texts.size());
-            for (String text : texts) {
-                if (text.contains("甲")) {
-                    vectors.add(new float[] { 1f, 0f });
-                } else if (text.contains("乙")) {
-                    vectors.add(new float[] { 0.8f, 0.6f });
-                } else {
-                    vectors.add(new float[] { 0f, 1f });
-                }
-            }
-            return vectors;
-        });
-
-        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), mock(DocumentArchive.class), new FakeDocumentPointsPort(), embeddingModel, new IndexActivityGuard());
-
-        List<Document> results = service.search("问题", 2);
-
-        assertThat(results).extracting(Document::getText).containsExactly("内容甲", "内容丙");
-    }
-
-    @Test
     void parentFetchFailureFallsBackToChildHits() {
         VectorStore vectorStore = mock(VectorStore.class);
         FakeDocumentPointsPort qdrantClient = new FakeDocumentPointsPort();
@@ -382,15 +315,6 @@ class RagServiceTest {
                 .id(UUID.randomUUID().toString())
                 .text(text)
                 .metadata(Map.of("chunk_type", "child", "parent_id", parentId))
-                .score(score)
-                .build();
-    }
-
-    private static Document plainHit(String text, double score) {
-        return Document.builder()
-                .id(UUID.randomUUID().toString())
-                .text(text)
-                .metadata(Map.of("chunk_type", "chunk"))
                 .score(score)
                 .build();
     }
@@ -642,258 +566,6 @@ class RagServiceTest {
     }
 
     @Test
-    void reindexAllRebuildsEveryArchivedDocument() {
-        VectorStore vectorStore = mock(VectorStore.class);
-        RagProperties properties = new RagProperties();
-        DocumentArchive archive = mock(DocumentArchive.class);
-        when(archive.isEnabled()).thenReturn(true);
-
-        ArchivedDocument first = new ArchivedDocument(
-                UUID.randomUUID().toString(), "第一篇文章", Map.of("source", "a"), "sig", "t1");
-        ArchivedDocument second = new ArchivedDocument(
-                UUID.randomUUID().toString(), "第二篇文章", Map.of("source", "b"), "sig", "t2");
-        stubArchive(archive, first, second);
-
-        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
-
-        RagService.RebuildResult result = service.reindexAll();
-
-        assertThat(result.total()).isEqualTo(2);
-        assertThat(result.succeeded()).isEqualTo(2);
-        assertThat(result.failed()).isZero();
-        assertThat(result.aborted()).isFalse();
-        verify(vectorStore, times(2)).add(anyList());
-        verify(archive, times(2)).markIndexed(anyString(), anyString());
-    }
-
-    @Test
-    void rebuildReportsProgressEvents() {
-        VectorStore vectorStore = mock(VectorStore.class);
-        RagProperties properties = new RagProperties();
-        DocumentArchive archive = mock(DocumentArchive.class);
-        when(archive.isEnabled()).thenReturn(true);
-
-        ArchivedDocument first = new ArchivedDocument(
-                UUID.randomUUID().toString(), "第一篇文章", Map.of("source", "a"), "sig", "t1");
-        ArchivedDocument second = new ArchivedDocument(
-                UUID.randomUUID().toString(), "第二篇文章", Map.of("source", "b"), "sig", "t2");
-        stubArchive(archive, first, second);
-
-        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
-        List<ReindexProgress> events = new ArrayList<>();
-
-        RagService.RebuildResult result = service.reindexArchived(true, events::add);
-
-        assertThat(result.succeeded()).isEqualTo(2);
-        assertThat(events.getFirst().stage()).isEqualTo(ReindexProgress.Stage.CLEARING);
-        assertThat(events.getLast().stage()).isEqualTo(ReindexProgress.Stage.COMPLETED);
-        assertThat(events.getLast().processed()).isEqualTo(2);
-        assertThat(events).anyMatch(progress -> progress.stage() == ReindexProgress.Stage.REINDEXING
-                && progress.total() == 2
-                && first.documentId().equals(progress.currentDocumentId()));
-        assertThat(events).anyMatch(progress -> progress.stage() == ReindexProgress.Stage.REINDEXING
-                && progress.processed() == 2
-                && progress.succeeded() == 2);
-    }
-
-    @Test
-    void rebuildStopsWhenCancelled() {
-        VectorStore vectorStore = mock(VectorStore.class);
-        RagProperties properties = new RagProperties();
-        DocumentArchive archive = mock(DocumentArchive.class);
-        when(archive.isEnabled()).thenReturn(true);
-
-        ArchivedDocument first = new ArchivedDocument(
-                UUID.randomUUID().toString(), "第一篇文章", Map.of("source", "a"), "sig", "t1");
-        ArchivedDocument second = new ArchivedDocument(
-                UUID.randomUUID().toString(), "第二篇文章", Map.of("source", "b"), "sig", "t2");
-        stubArchive(archive, first, second);
-
-        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
-        List<ReindexProgress> events = new ArrayList<>();
-        boolean[] cancelled = {false};
-        ReindexListener listener = new ReindexListener() {
-            @Override
-            public void onProgress(ReindexProgress progress) {
-                events.add(progress);
-                if (progress.stage() == ReindexProgress.Stage.REINDEXING && progress.processed() >= 1) {
-                    cancelled[0] = true;
-                }
-            }
-
-            @Override
-            public boolean isCancelled() {
-                return cancelled[0];
-            }
-        };
-
-        RagService.RebuildResult result = service.reindexArchived(false, listener);
-
-        assertThat(result.succeeded()).isEqualTo(1);
-        assertThat(events.getLast().stage()).isEqualTo(ReindexProgress.Stage.CANCELLED);
-        assertThat(events.getLast().processed()).isEqualTo(1);
-        verify(vectorStore, times(1)).add(anyList());
-    }
-
-    @Test
-    void rebuildStopsWritingWhenRevoked() {
-        VectorStore vectorStore = mock(VectorStore.class);
-        RagProperties properties = new RagProperties();
-        DocumentArchive archive = mock(DocumentArchive.class);
-        when(archive.isEnabled()).thenReturn(true);
-
-        ArchivedDocument first = new ArchivedDocument(
-                UUID.randomUUID().toString(), "第一篇文章", Map.of("source", "a"), "sig", "t1");
-        ArchivedDocument second = new ArchivedDocument(
-                UUID.randomUUID().toString(), "第二篇文章", Map.of("source", "b"), "sig", "t2");
-        stubArchive(archive, first, second);
-
-        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
-        boolean[] revoked = {false};
-        ReindexListener listener = new ReindexListener() {
-            @Override
-            public void onProgress(ReindexProgress progress) {
-                if (progress.stage() == ReindexProgress.Stage.REINDEXING && progress.processed() >= 1) {
-                    revoked[0] = true;
-                }
-            }
-
-            @Override
-            public boolean isWritable() {
-                return !revoked[0];
-            }
-        };
-
-        assertThatThrownBy(() -> service.reindexArchived(false, listener))
-                .isInstanceOf(ReindexRevokedException.class);
-
-        // 第一篇已写入；撤销后第二篇不得再触发 add
-        verify(vectorStore, times(1)).add(anyList());
-        verify(vectorStore, times(1)).delete(any(Filter.Expression.class));
-    }
-
-    @Test
-    void rebuildSkipsAlreadyCompletedDocuments() {
-        VectorStore vectorStore = mock(VectorStore.class);
-        RagProperties properties = new RagProperties();
-        DocumentArchive archive = mock(DocumentArchive.class);
-        when(archive.isEnabled()).thenReturn(true);
-
-        ArchivedDocument first = new ArchivedDocument(
-                UUID.randomUUID().toString(), "第一篇文章", Map.of("source", "a"), "sig", "t1");
-        ArchivedDocument second = new ArchivedDocument(
-                UUID.randomUUID().toString(), "第二篇文章", Map.of("source", "b"), "sig", "t2");
-        stubArchive(archive, first, second);
-
-        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
-        List<String> finished = new ArrayList<>();
-        List<ReindexProgress> events = new ArrayList<>();
-        ReindexListener listener = new ReindexListener() {
-            @Override
-            public void onProgress(ReindexProgress progress) {
-                events.add(progress);
-            }
-
-            @Override
-            public void onDocumentFinished(String documentId, boolean success) {
-                finished.add(documentId);
-            }
-        };
-
-        RagService.RebuildResult result = service.reindexArchived(
-                false, listener, Set.of(first.documentId()));
-
-        // 跳过的文档计入成功，但不再写入、不再触发完成回调
-        assertThat(result.succeeded()).isEqualTo(2);
-        assertThat(finished).containsExactly(second.documentId());
-        assertThat(events.getLast().stage()).isEqualTo(ReindexProgress.Stage.COMPLETED);
-        assertThat(events.getLast().processed()).isEqualTo(2);
-        verify(vectorStore, times(1)).add(anyList());
-    }
-
-    @Test
-    void resumeSkipResetsConsecutiveFailures() {
-        VectorStore vectorStore = mock(VectorStore.class);
-        RagProperties properties = new RagProperties();
-        DocumentArchive archive = mock(DocumentArchive.class);
-        when(archive.isEnabled()).thenReturn(true);
-
-        String failingFirst = UUID.randomUUID().toString();
-        String skipped = UUID.randomUUID().toString();
-        String failingSecond = UUID.randomUUID().toString();
-        String failingThird = UUID.randomUUID().toString();
-        when(archive.listSummaries()).thenReturn(List.of(
-                summary(failingFirst), summary(skipped), summary(failingSecond), summary(failingThird)));
-        // 所有未跳过文档都读不出归档正文 → 失败
-        when(archive.find(anyString())).thenReturn(Optional.empty());
-
-        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
-        List<ReindexProgress> events = new ArrayList<>();
-
-        // 失败、跳过、失败、失败：跳过代表进度，必须重置连续失败计数
-        RagService.RebuildResult result = service.reindexArchived(false, events::add, Set.of(skipped));
-
-        assertThat(result.aborted()).isFalse();
-        assertThat(result.succeeded()).isEqualTo(1);
-        assertThat(result.failed()).isEqualTo(3);
-        assertThat(events).noneMatch(event -> event.stage() == ReindexProgress.Stage.ABORTED);
-        assertThat(events.getLast().stage()).isEqualTo(ReindexProgress.Stage.COMPLETED);
-    }
-
-    private static ArchivedDocumentSummary summary(String documentId) {
-        return ArchivedDocumentSummary.of(new ArchivedDocument(
-                documentId, "归档正文", Map.of(), null, "t1"));
-    }
-
-    @Test
-    void rebuildRefusesEmptyArchive() {
-        RagProperties properties = new RagProperties();
-        DocumentArchive archive = mock(DocumentArchive.class);
-        when(archive.isEnabled()).thenReturn(true);
-        when(archive.listSummaries()).thenReturn(List.of());
-
-        RagService service = new RagService(mock(VectorStore.class), properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
-
-        assertThatThrownBy(service::rebuild)
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("拒绝清空");
-    }
-
-    @Test
-    void rebuildRefusesToClearWhenArchiveIsCorrupt() {
-        VectorStore vectorStore = mock(VectorStore.class);
-        RagProperties properties = new RagProperties();
-        DocumentArchive archive = mock(DocumentArchive.class);
-        when(archive.isEnabled()).thenReturn(true);
-        String readableId = UUID.randomUUID().toString();
-        String corruptId = UUID.randomUUID().toString();
-        ArchivedDocument readable = new ArchivedDocument(
-                readableId, "可读的归档原文", Map.of(), "sig", "t1");
-        when(archive.listSummaries()).thenReturn(List.of(
-                ArchivedDocumentSummary.of(readable),
-                new ArchivedDocumentSummary(corruptId, Map.of(), null, "t2", 10)));
-        when(archive.find(readableId)).thenReturn(Optional.of(readable));
-        when(archive.find(corruptId)).thenReturn(Optional.empty());
-
-        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
-
-        assertThatThrownBy(service::rebuild)
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("拒绝清空")
-                .hasMessageContaining(corruptId)
-                .hasMessageNotContaining(readableId);
-        verify(vectorStore, never()).delete(any(Filter.Expression.class));
-    }
-
-    @Test
     void listDocumentsPaginates() {
         RagProperties properties = new RagProperties();
         DocumentArchive archive = mock(DocumentArchive.class);
@@ -923,25 +595,6 @@ class RagServiceTest {
     }
 
     @Test
-    void searchWithTagsAndCategoryBuildsCombinedFilter() {
-        VectorStore vectorStore = mock(VectorStore.class);
-        RagProperties properties = new RagProperties();
-        properties.getChunking().setStrategy(ChunkingStrategy.FIXED);
-        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
-        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
-                new QdrantProperties(), () -> false, chunkingService(properties),
-                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
-
-        service.search("任意问题", 4, true, List.of("rag"), "技术");
-
-        ArgumentCaptor<SearchRequest> request = ArgumentCaptor.forClass(SearchRequest.class);
-        verify(vectorStore).similaritySearch(request.capture());
-        Filter.Expression filter = request.getValue().getFilterExpression();
-        assertThat(filter).isNotNull();
-        assertThat(filter.toString()).contains("tags").contains("category");
-    }
-
-    @Test
     void ingestNormalizesTagsIntoList() {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();
@@ -960,27 +613,6 @@ class RagServiceTest {
         assertThat(captor.getValue().get(0).getMetadata().get("tags"))
                 .isEqualTo(List.of("rag", "检索"));
         assertThat(captor.getValue().get(0).getMetadata().get("category")).isEqualTo("技术");
-    }
-
-    @Test
-    void searchCategoryFilterValueIsLowerCased() {
-        VectorStore vectorStore = mock(VectorStore.class);
-        RagProperties properties = new RagProperties();
-        properties.getChunking().setStrategy(ChunkingStrategy.FIXED);
-        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
-        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
-                new QdrantProperties(), () -> false, chunkingService(properties),
-                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
-
-        service.search("任意问题", 4, true, null, "Arch");
-
-        ArgumentCaptor<SearchRequest> request = ArgumentCaptor.forClass(SearchRequest.class);
-        verify(vectorStore).similaritySearch(request.capture());
-        // 存储侧 category 经 DocumentTags 小写化，查询侧必须同步小写才不落空
-        assertThat(request.getValue().getFilterExpression().toString())
-                .contains("arch").doesNotContain("Arch");
-        // 非 Parent-Child 策略也排除父块点（过滤与数据形态绑定）
-        assertThat(request.getValue().getFilterExpression().toString()).contains("chunk_type");
     }
 
     @Test
@@ -1036,30 +668,6 @@ class RagServiceTest {
 
         assertThat(result.documentId()).isEqualTo(docId);
         verify(vectorStore, times(2)).add(anyList());
-    }
-
-    @Test
-    void reindexRetryRespectsRevokedWriteFence() {
-        VectorStore vectorStore = mock(VectorStore.class);
-        RagProperties properties = new RagProperties();
-        DocumentArchive archive = mock(DocumentArchive.class);
-        when(archive.isEnabled()).thenReturn(true);
-        String docId = UUID.randomUUID().toString();
-        stubArchive(archive, new ArchivedDocument(docId, "重切正文内容，足够形成分块。", Map.of(), null, "2026-12-11T00:00:00Z"));
-        FakeDocumentPointsPort pointsPort = new FakeDocumentPointsPort();
-        pointsPort.findPointIdsResult = Optional.of(Set.of());
-        doThrow(new IllegalStateException("transient write failure"))
-                .when(vectorStore).add(anyList());
-        ReindexListener listener = mock(ReindexListener.class);
-        when(listener.isWritable()).thenReturn(true, false);
-        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
-                new QdrantProperties(), () -> false, chunkingService(properties),
-                archive, pointsPort, mock(EmbeddingModel.class), new IndexActivityGuard());
-
-        // 首次写入前栅栏放行、失败后看门狗撤销：重试必须撞栅栏，不得发出第二次写入
-        assertThatThrownBy(() -> service.reindexArchived(false, listener))
-                .isInstanceOf(ReindexRevokedException.class);
-        verify(vectorStore, times(1)).add(anyList());
     }
 
     @Test

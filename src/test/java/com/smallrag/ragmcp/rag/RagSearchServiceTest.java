@@ -1,0 +1,177 @@
+package com.smallrag.ragmcp.rag;
+
+import com.smallrag.ragmcp.config.RagProperties;
+import com.smallrag.ragmcp.rag.chunking.ChunkingService;
+import com.smallrag.ragmcp.rag.chunking.ChunkingStrategy;
+import com.smallrag.ragmcp.rag.vectorstore.DocumentPointsPort;
+import com.smallrag.ragmcp.rag.vectorstore.FakeDocumentPointsPort;
+import com.smallrag.ragmcp.rag.vectorstore.ParentPoint;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.ai.document.Document;
+import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.ai.vectorstore.SearchRequest;
+import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.ai.vectorstore.filter.Filter;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 检索接缝：向量检索、Parent-Child 父块展开与 MMR 多样性选择。
+ *
+ * <p>检索 / MMR 用例从 {@link RagServiceTest} 迁移，断言不变。
+ *
+ * @author zjk
+ */
+class RagSearchServiceTest {
+
+    private static ChunkingService chunkingService(RagProperties properties) {
+        return new ChunkingService(properties, mock(EmbeddingModel.class));
+    }
+
+    private static RagSearchService searchService(VectorStore vectorStore, RagProperties properties,
+            DocumentPointsPort pointsPort, EmbeddingModel embeddingModel) {
+        return new RagSearchService(vectorStore, properties, new QueryCircuitBreaker(properties),
+                () -> false, chunkingService(properties), pointsPort, embeddingModel);
+    }
+
+    @Test
+    void mmrSelectsDiverseParentsOverNearDuplicates() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        FakeDocumentPointsPort qdrantClient = new FakeDocumentPointsPort();
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.PARENT_CHILD);
+        properties.setMmrLambda(0.5);
+
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(
+                childHit("doc-1#p0", "子块甲", 0.95),
+                childHit("doc-1#p1", "子块乙", 0.94),
+                childHit("doc-1#p2", "子块丙", 0.90)));
+        qdrantClient.parents = Map.ofEntries(
+                parent("doc-1#p0", "父块甲的正文", List.of(1f, 0f)),
+                parent("doc-1#p1", "父块乙的正文", List.of(0.8f, 0.6f)),
+                parent("doc-1#p2", "父块丙的正文", List.of(0f, 1f)));
+
+        RagSearchService service = searchService(vectorStore, properties, qdrantClient, mock(EmbeddingModel.class));
+
+        List<Document> results = service.search("问题", 2, true, null, null);
+
+        // λ=0.5：甲先选；乙与甲 cos=0.8 → 0.47-0.4=0.07；丙与甲 cos=0 → 0.45 → 选丙
+        assertThat(results).extracting(Document::getText)
+                .containsExactly("父块甲的正文", "父块丙的正文");
+    }
+
+    @Test
+    void mmrAppliesToPlainStrategiesViaEmbedding() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        EmbeddingModel embeddingModel = mock(EmbeddingModel.class);
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.FIXED);
+        properties.setMmrLambda(0.5);
+
+        Document a = plainHit("内容甲", 0.95);
+        Document b = plainHit("内容乙", 0.94);
+        Document c = plainHit("内容丙", 0.90);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(a, b, c));
+        when(embeddingModel.embed(anyList())).thenAnswer(invocation -> {
+            List<String> texts = invocation.getArgument(0);
+            List<float[]> vectors = new ArrayList<>(texts.size());
+            for (String text : texts) {
+                if (text.contains("甲")) {
+                    vectors.add(new float[] { 1f, 0f });
+                } else if (text.contains("乙")) {
+                    vectors.add(new float[] { 0.8f, 0.6f });
+                } else {
+                    vectors.add(new float[] { 0f, 1f });
+                }
+            }
+            return vectors;
+        });
+
+        RagSearchService service = searchService(vectorStore, properties,
+                new FakeDocumentPointsPort(), embeddingModel);
+
+        List<Document> results = service.search("问题", 2, true, null, null);
+
+        assertThat(results).extracting(Document::getText).containsExactly("内容甲", "内容丙");
+    }
+
+    @Test
+    void searchWithTagsAndCategoryBuildsCombinedFilter() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.FIXED);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
+        RagSearchService service = searchService(vectorStore, properties,
+                new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+
+        service.search("任意问题", 4, true, List.of("rag"), "技术");
+
+        ArgumentCaptor<SearchRequest> request = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(vectorStore).similaritySearch(request.capture());
+        Filter.Expression filter = request.getValue().getFilterExpression();
+        assertThat(filter).isNotNull();
+        assertThat(filter.toString()).contains("tags").contains("category");
+    }
+
+    @Test
+    void searchCategoryFilterValueIsLowerCased() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.FIXED);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
+        RagSearchService service = searchService(vectorStore, properties,
+                new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+
+        service.search("任意问题", 4, true, null, "Arch");
+
+        ArgumentCaptor<SearchRequest> request = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(vectorStore).similaritySearch(request.capture());
+        // 存储侧 category 经 DocumentTags 小写化，查询侧必须同步小写才不落空
+        assertThat(request.getValue().getFilterExpression().toString())
+                .contains("arch").doesNotContain("Arch");
+        // 非 Parent-Child 策略也排除父块点（过滤与数据形态绑定）
+        assertThat(request.getValue().getFilterExpression().toString()).contains("chunk_type");
+    }
+
+    private static Document childHit(String parentId, String text, double score) {
+        return Document.builder()
+                .id(UUID.randomUUID().toString())
+                .text(text)
+                .metadata(Map.of("chunk_type", "child", "parent_id", parentId))
+                .score(score)
+                .build();
+    }
+
+    private static Document plainHit(String text, double score) {
+        return Document.builder()
+                .id(UUID.randomUUID().toString())
+                .text(text)
+                .metadata(Map.of("chunk_type", "chunk"))
+                .score(score)
+                .build();
+    }
+
+    private static Map.Entry<String, ParentPoint> parent(String parentId, String text, List<Float> vector) {
+        float[] v = vector == null ? null : toFloatArray(vector);
+        return Map.entry(parentId, new ParentPoint(parentId, parentId, text, v));
+    }
+
+    private static float[] toFloatArray(List<Float> vector) {
+        float[] result = new float[vector.size()];
+        for (int i = 0; i < vector.size(); i++) {
+            result[i] = vector.get(i);
+        }
+        return result;
+    }
+}

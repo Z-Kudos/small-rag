@@ -6,32 +6,24 @@ import com.smallrag.ragmcp.rag.archive.ArchivedDocument;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocumentSummary;
 import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import com.smallrag.ragmcp.rag.reindex.ReindexListener;
-import com.smallrag.ragmcp.rag.reindex.ReindexProgress;
 import com.smallrag.ragmcp.rag.reindex.ReindexRevokedException;
 import com.smallrag.ragmcp.rag.chunking.ChunkingService;
 import com.smallrag.ragmcp.rag.chunking.ChunkingSignature;
-import com.smallrag.ragmcp.rag.chunking.ChunkingStrategy;
-import com.smallrag.ragmcp.rag.chunking.MarkdownChunker;
-import com.smallrag.ragmcp.rag.chunking.SemanticTextChunker;
 import com.smallrag.ragmcp.rag.chunking.TextChunk;
 import com.smallrag.ragmcp.rag.metadata.DocumentTags;
 import com.smallrag.ragmcp.rag.vectorstore.IndexNamespaces;
 import com.smallrag.ragmcp.rag.vectorstore.CleanupResult;
 import com.smallrag.ragmcp.rag.vectorstore.DocumentPointsPort;
-import com.smallrag.ragmcp.rag.vectorstore.ParentPoint;
 import com.smallrag.ragmcp.rag.vectorstore.PointIds;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.EmbeddingModel;
-import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,7 +31,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 /**
  * RAG 检索服务：分块入库 + 向量检索 + 上下文拼装。
@@ -66,19 +57,6 @@ public class RagService {
      */
     public static final String RETENTION_MARKER_PREFIX = "_retention_";
 
-    private static final int MAX_CONSECUTIVE_FAILURES = 3;
-
-    /**
-     * 候选放大倍数：父块去重 / MMR 都需要比 topK 更多的候选，
-     * 先取 topK × N 个命中再收敛到 topK。
-     */
-    private static final int CANDIDATE_MULTIPLIER = 4;
-
-    /**
-     * 内部检索候选量的硬上限，与对客户端暴露的 maxTopK 无关。
-     */
-    private static final int MAX_FETCH_TOPK = 100;
-
     private final VectorStore vectorStore;
     private final RagProperties properties;
     private final QueryCircuitBreaker queryBreaker;
@@ -90,6 +68,8 @@ public class RagService {
     private final EmbeddingModel embeddingModel;
     private final WriteGate writeGate;
     private final ContextAssembler contextAssembler;
+    private final RagSearchService searchService;
+    private final RagRebuildRunner rebuildRunner;
 
     public RagService(VectorStore vectorStore,
             RagProperties properties,
@@ -112,6 +92,9 @@ public class RagService {
         this.embeddingModel = embeddingModel;
         this.writeGate = new WriteGate(activity);
         this.contextAssembler = new ContextAssembler(properties);
+        this.searchService = new RagSearchService(vectorStore, properties, queryBreaker,
+                knowledgeBaseProbe, chunkingService, pointsPort, embeddingModel);
+        this.rebuildRunner = new RagRebuildRunner(this, documentArchive, vectorStore);
     }
 
     /**
@@ -187,81 +170,19 @@ public class RagService {
      */
     public List<Document> search(String query, Integer topK, boolean expandParents,
             List<String> tags, String category) {
-        if (query == null || query.isBlank()) {
-            return List.of();
-        }
-        // 探针纳入熔断：探针 RPC 慢/失败也不拖住每次请求（异常时探针自身 fail-open）
-        return queryBreaker.execute(() -> knowledgeBaseProbe.isEmpty()
-                ? List.of()
-                : searchInternal(query, topK, expandParents, tags, category));
+        return searchService.search(query, topK, expandParents, tags, category);
     }
 
     /**
      * 仅做向量检索。
      *
-     * <p>启用 MMR（{@code 0 < rag.mmr-lambda < 1}）或 Parent-Child 展开时，
-     * 先放大候选再收敛到 topK：Parent-Child 按父块去重后复用父块存储向量做
-     * MMR；其余策略对候选文本做一次批量 Embedding 后做 MMR。
-     *
      * @param query         自然语言查询
      * @param topK          返回片段数，null 或非正数时使用默认值
-     * @param expandParents Parent-Child 策略下是否展开为去重后的父块结果；
-     *                      false 时返回原始子块命中
+     * @param expandParents Parent-Child 策略下是否展开为去重后的父块结果
      * @return 按相似度降序排列的分块
      */
     public List<Document> search(String query, Integer topK, boolean expandParents) {
         return search(query, topK, expandParents, null, null);
-    }
-
-    private List<Document> searchInternal(String query, Integer topK, boolean expandParents,
-            List<String> tags, String category) {
-        boolean parentChild = chunkingService.strategy() == ChunkingStrategy.PARENT_CHILD;
-        int requestedTopK = resolveTopK(topK);
-        boolean expand = parentChild && expandParents;
-        boolean mmr = mmrEnabled();
-        List<String> effectiveTags = DocumentTags.copyOf(tags);
-        // 过滤条件会缩小候选集，按与 MMR / 父块展开相同的倍数放大召回
-        int fetchTopK = expand || mmr || !effectiveTags.isEmpty() || (category != null && !category.isBlank())
-                ? Math.min(requestedTopK * CANDIDATE_MULTIPLIER, MAX_FETCH_TOPK)
-                : requestedTopK;
-
-        SearchRequest.Builder request = SearchRequest.builder()
-                .query(query)
-                .topK(fetchTopK)
-                .similarityThreshold(properties.getMinScore());
-
-        // Parent-Child 只把子块写入向量库；过滤条件防止混入父块与其它类型的记录。
-        // 非 Parent-Child 策略排除父块点（PC 切换残留），使过滤与数据形态绑定而非当前配置。
-        FilterExpressionBuilder builder = new FilterExpressionBuilder();
-        FilterExpressionBuilder.Op filter;
-        if (parentChild) {
-            filter = builder.eq(ChunkingService.FIELD_CHUNK_TYPE, ChunkingService.CHUNK_TYPE_CHILD);
-        } else {
-            filter = builder.in(ChunkingService.FIELD_CHUNK_TYPE,
-                    ChunkingService.CHUNK_TYPE_CHUNK, ChunkingService.CHUNK_TYPE_CHILD);
-        }
-        if (category != null && !category.isBlank()) {
-            FilterExpressionBuilder.Op categoryFilter = builder.eq(DocumentTags.FIELD_CATEGORY,
-                    DocumentTags.canonicalCategory(category));
-            filter = builder.and(filter, categoryFilter);
-        }
-        if (!effectiveTags.isEmpty()) {
-            FilterExpressionBuilder.Op tagFilter = builder.in(DocumentTags.FIELD_TAGS, effectiveTags.toArray());
-            filter = builder.and(filter, tagFilter);
-        }
-        request.filterExpression(filter.build());
-
-        List<Document> documents = vectorStore.similaritySearch(request.build());
-        if (documents == null || documents.isEmpty()) {
-            return List.of();
-        }
-        if (expand) {
-            return expandToParents(documents, requestedTopK);
-        }
-        if (mmr && documents.size() > requestedTopK) {
-            return selectByMmrWithEmbedding(documents, requestedTopK);
-        }
-        return documents.size() > requestedTopK ? documents.subList(0, requestedTopK) : documents;
     }
 
     /**
@@ -329,8 +250,10 @@ public class RagService {
     /**
      * 带写栅栏的重建：Qdrant 变更前校验 {@link ReindexListener#isWritable()}，
      * 被看门狗撤销后立即停止写入。
+     *
+     * <p>包私有供 {@link RagRebuildRunner} 复用，避免与单篇重建路径重复。
      */
-    private IngestResult reindex(String documentId, String text, Map<String, String> metadata,
+    IngestResult reindex(String documentId, String text, Map<String, String> metadata,
             ReindexListener progress) {
         requireDocumentId(documentId);
         requireText(text);
@@ -509,7 +432,7 @@ public class RagService {
      * 手动重建全部已归档文档的向量；不会清理归档之外的残留片段。
      */
     public RebuildResult reindexAll() {
-        return reindexArchived(false, ReindexListener.NOOP);
+        return rebuildRunner.reindexAll();
     }
 
     /**
@@ -518,7 +441,7 @@ public class RagService {
      * <p>没有归档文档时拒绝执行，避免误清空知识库。
      */
     public RebuildResult rebuild() {
-        return reindexArchived(true, ReindexListener.NOOP);
+        return rebuildRunner.rebuild();
     }
 
     /**
@@ -554,7 +477,7 @@ public class RagService {
      * @return 重建统计
      */
     public RebuildResult reindexArchived(boolean clearFirst, ReindexListener listener) {
-        return reindexArchived(clearFirst, listener, Set.of());
+        return rebuildRunner.reindexArchived(clearFirst, listener);
     }
 
     /**
@@ -569,114 +492,7 @@ public class RagService {
      */
     public RebuildResult reindexArchived(boolean clearFirst, ReindexListener listener,
             Set<String> skipDocumentIds) {
-        requireArchiveEnabled();
-        ReindexListener progress = listener == null ? ReindexListener.NOOP : listener;
-        Set<String> skip = skipDocumentIds == null ? Set.of() : Set.copyOf(skipDocumentIds);
-
-        if (progress.isCancelled()) {
-            progress.onProgress(new ReindexProgress(
-                    ReindexProgress.Stage.CANCELLED, 0, 0, 0, 0, null, false));
-            return new RebuildResult(0, 0, 0, false);
-        }
-
-        if (documentArchive.listSummaries().isEmpty()) {
-            if (clearFirst) {
-                throw new IllegalStateException("没有归档文档，拒绝清空向量库");
-            }
-            progress.onProgress(new ReindexProgress(
-                    ReindexProgress.Stage.COMPLETED, 0, 0, 0, 0, null, false));
-            return new RebuildResult(0, 0, 0, false);
-        }
-
-        if (clearFirst) {
-            requireWritable(progress, "清空向量库");
-            // 清空不可逆：先逐篇确认归档全文仍可读，损坏文档的向量被清掉后无法重建
-            List<String> unreadable = new ArrayList<>();
-            for (ArchivedDocumentSummary summary : documentArchive.listSummaries()) {
-                if (documentArchive.find(summary.documentId()).isEmpty()) {
-                    unreadable.add(summary.documentId());
-                }
-            }
-            if (!unreadable.isEmpty()) {
-                throw new IllegalStateException("归档文档不可读，拒绝清空向量库: " + unreadable);
-            }
-            progress.onProgress(new ReindexProgress(
-                    ReindexProgress.Stage.CLEARING, 0, 0, 0, 0, null, false));
-            vectorStore.delete(new FilterExpressionBuilder()
-                    .in(ChunkingService.FIELD_CHUNK_TYPE,
-                            ChunkingService.CHUNK_TYPE_CHUNK,
-                            ChunkingService.CHUNK_TYPE_CHILD,
-                            ChunkingService.CHUNK_TYPE_PARENT)
-                    .build());
-            progress.onCleared();
-            log.info("已清空当前集合中由 small-rag 写入的片段，开始全量重建");
-        }
-
-        List<ArchivedDocumentSummary> documents = documentArchive.listSummaries();
-        int total = documents.size();
-        if (total == 0) {
-            progress.onProgress(new ReindexProgress(
-                    ReindexProgress.Stage.COMPLETED, 0, 0, 0, 0, null, false));
-            return new RebuildResult(0, 0, 0, false);
-        }
-
-        String signature = currentSignature();
-        int succeeded = 0;
-        int failed = 0;
-        int consecutiveFailures = 0;
-        progress.onProgress(new ReindexProgress(
-                ReindexProgress.Stage.REINDEXING, total, 0, 0, 0, null, false));
-
-        for (int index = 0; index < total; index++) {
-            if (progress.isCancelled()) {
-                log.info("重建任务已取消: processed={}/{}", index, total);
-                progress.onProgress(new ReindexProgress(ReindexProgress.Stage.CANCELLED,
-                        total, index, succeeded, failed, null, false));
-                return new RebuildResult(total, succeeded, failed, false);
-            }
-            ArchivedDocumentSummary summary = documents.get(index);
-            String documentId = summary.documentId();
-            if (skip.contains(documentId)) {
-                // 续接：上次已成功重建，直接计入进度；跳过代表进度，重置连续失败计数
-                succeeded++;
-                consecutiveFailures = 0;
-                progress.onProgress(new ReindexProgress(ReindexProgress.Stage.REINDEXING,
-                        total, index + 1, succeeded, failed, documentId, false));
-                continue;
-            }
-            progress.onProgress(new ReindexProgress(ReindexProgress.Stage.REINDEXING,
-                    total, index, succeeded, failed, documentId, false));
-            try {
-                ArchivedDocument document = documentArchive.find(documentId)
-                        .orElseThrow(() -> new IllegalStateException("归档文档不存在: " + documentId));
-                reindex(documentId, document.text(), document.metadata(), progress);
-                documentArchive.markIndexed(documentId, signature);
-                succeeded++;
-                consecutiveFailures = 0;
-                progress.onDocumentFinished(documentId, true);
-            } catch (ReindexRevokedException e) {
-                // 写权限已被撤销：立即停止，不能把后续文档算作失败
-                log.warn("重建任务写权限已撤销，停止重建: docId={}", documentId);
-                throw e;
-            } catch (Exception e) {
-                failed++;
-                consecutiveFailures++;
-                progress.onDocumentFinished(documentId, false);
-                log.warn("重建失败: docId={}, 原因={}", documentId, e.toString());
-                if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-                    log.error("连续 {} 篇重建失败，中止本次任务", consecutiveFailures);
-                    progress.onProgress(new ReindexProgress(ReindexProgress.Stage.ABORTED,
-                            total, index + 1, succeeded, failed, documentId, true));
-                    return new RebuildResult(total, succeeded, failed, true);
-                }
-            }
-            progress.onProgress(new ReindexProgress(ReindexProgress.Stage.REINDEXING,
-                    total, index + 1, succeeded, failed, documentId, false));
-        }
-        log.info("重建完成: total={}, succeeded={}, failed={}", total, succeeded, failed);
-        progress.onProgress(new ReindexProgress(
-                ReindexProgress.Stage.COMPLETED, total, total, succeeded, failed, null, false));
-        return new RebuildResult(total, succeeded, failed, false);
+        return rebuildRunner.reindexArchived(clearFirst, listener, skipDocumentIds);
     }
 
     private void markIndexedQuietly(String documentId) {
@@ -688,11 +504,11 @@ public class RagService {
         }
     }
 
-    private String currentSignature() {
+    String currentSignature() {
         return ChunkingSignature.of(properties, IndexNamespaces.of(properties, qdrantProperties));
     }
 
-    private void requireArchiveEnabled() {
+    void requireArchiveEnabled() {
         if (!documentArchive.isEnabled()) {
             throw new IllegalStateException("原始文档归档不可用，无法执行该管理操作");
         }
@@ -716,7 +532,7 @@ public class RagService {
     /**
      * 写栅栏：看门狗撤销写权限后，旧任务不得再发起 Qdrant 变更。
      */
-    private static void requireWritable(ReindexListener progress, String action) {
+    static void requireWritable(ReindexListener progress, String action) {
         if (!progress.isWritable()) {
             throw new ReindexRevokedException("重建任务写权限已撤销，拒绝" + action);
         }
@@ -851,62 +667,6 @@ public class RagService {
     }
 
     /**
-     * Parent-Child 检索结果展开：按 parent_id 去重，从 Qdrant 取回父块独立 point，
-     * 用父块正文替换命中的子块正文。
-     *
-     * <p>同一父块的多个子块命中只保留最高分的一条，避免父块正文重复占用
-     * 上下文预算；子块原文（去除 heading 前缀）保留在 {@code matched_text}
-     * 元数据中，便于排查召回精度，也作为上下文窗口截断的定位锚点。
-     * 父块 point 缺失（旧数据 / 取回失败）时回退为子块原文。
-     */
-    private List<Document> expandToParents(List<Document> children, int limit) {
-        if (children == null || children.isEmpty()) {
-            return children == null ? List.of() : children;
-        }
-
-        // 输入已按相似度降序；putIfAbsent 保留每个父块的最高分命中
-        Map<String, Document> bestByParent = new LinkedHashMap<>();
-        for (Document child : children) {
-            Object parentId = child.getMetadata().get(ChunkingService.FIELD_PARENT_ID);
-            String key = parentId != null && !String.valueOf(parentId).isBlank()
-                    ? String.valueOf(parentId)
-                    : "point:" + child.getId();
-            bestByParent.putIfAbsent(key, child);
-        }
-
-        Set<String> realParentIds = bestByParent.keySet().stream()
-                .filter(key -> !key.startsWith("point:"))
-                .collect(Collectors.toSet());
-        Map<String, ParentPoint> parents = fetchParents(realParentIds);
-
-        List<Candidate> candidates = new ArrayList<>(bestByParent.size());
-        for (Map.Entry<String, Document> entry : bestByParent.entrySet()) {
-            Document child = entry.getValue();
-            ParentPoint parent = parents.get(entry.getKey());
-            if (parent == null) {
-                // 回退：父块 point 缺失时保留子块原文，保证检索不中断
-                candidates.add(new Candidate(child, null, scoreOrZero(child)));
-                continue;
-            }
-            Map<String, Object> metadata = new LinkedHashMap<>(child.getMetadata());
-            metadata.put("matched_text", stripHeadingPrefix(child.getText(),
-                    metadata.get(MarkdownChunker.FIELD_HEADING_PATH)));
-            Document parentDoc = Document.builder()
-                    .id(parent.pointId())
-                    .text(parent.text())
-                    .metadata(metadata)
-                    .score(child.getScore())
-                    .build();
-            candidates.add(new Candidate(parentDoc, parent.vector(), scoreOrZero(child)));
-        }
-        return selectTop(candidates, limit);
-    }
-
-    private Map<String, ParentPoint> fetchParents(Set<String> parentIds) {
-        return pointsPort.fetchParents(parentIds);
-    }
-
-    /**
      * parent_id → 父块 point id 的确定性映射，重切后保持稳定。
      */
     public static UUID parentPointUuid(String parentId) {
@@ -926,120 +686,6 @@ public class RagService {
      */
     private static UUID chunkPointUuid(String documentId, String signature, int index) {
         return PointIds.chunkPointUuid(documentId, signature, index);
-    }
-
-    /**
-     * MMR 是否启用：{@code 0 < rag.mmr-lambda < 1} 时启用，λ=1 为纯相关排序。
-     */
-    private boolean mmrEnabled() {
-        double lambda = properties.getMmrLambda();
-        return lambda > 0d && lambda < 1d;
-    }
-
-    /**
-     * 从候选中选出最终 topK：候选不多或 MMR 关闭时按分数截取。
-     */
-    private List<Document> selectTop(List<Candidate> candidates, int limit) {
-        if (candidates.size() <= limit) {
-            return candidates.stream().map(Candidate::document).toList();
-        }
-        if (!mmrEnabled()) {
-            return candidates.stream()
-                    .sorted(Comparator.comparingDouble(Candidate::score).reversed())
-                    .limit(limit)
-                    .map(Candidate::document)
-                    .toList();
-        }
-        return selectByMmr(candidates, limit);
-    }
-
-    /**
-     * MMR（最大边际相关）选择：每轮选出
-     * {@code λ·score − (1−λ)·与已选集合的最大余弦相似度} 最大的候选，
-     * 在相关性与多样性之间折中。无向量的候选按相似度 0 参与（退化为纯相关）。
-     */
-    private List<Document> selectByMmr(List<Candidate> candidates, int limit) {
-        double lambda = Math.min(1d, Math.max(0d, properties.getMmrLambda()));
-        List<Candidate> pool = new ArrayList<>(candidates);
-        List<Candidate> selected = new ArrayList<>(limit);
-
-        Candidate first = pool.stream().max(Comparator.comparingDouble(Candidate::score)).orElse(null);
-        if (first == null) {
-            return List.of();
-        }
-        selected.add(first);
-        pool.remove(first);
-
-        while (selected.size() < limit && !pool.isEmpty()) {
-            Candidate best = null;
-            double bestValue = Double.NEGATIVE_INFINITY;
-            for (Candidate candidate : pool) {
-                double value = lambda * candidate.score()
-                        - (1 - lambda) * maxSimilarity(candidate.vector(), selected);
-                if (value > bestValue) {
-                    bestValue = value;
-                    best = candidate;
-                }
-            }
-            selected.add(best);
-            pool.remove(best);
-        }
-        return selected.stream().map(Candidate::document).toList();
-    }
-
-    /**
-     * 非 Parent-Child 策略的 MMR：对候选文本做一次批量 Embedding 后选择。
-     * 向量化失败时回退为纯相关排序（输入本身已按分数降序）。
-     */
-    private List<Document> selectByMmrWithEmbedding(List<Document> documents, int limit) {
-        try {
-            List<String> texts = documents.stream().map(Document::getText).toList();
-            int batchSize = Math.max(1, properties.getChunking().getSemantic().getBatchSize());
-            List<float[]> vectors = SemanticTextChunker.embedAll(embeddingModel, texts, batchSize);
-            List<Candidate> candidates = new ArrayList<>(documents.size());
-            for (int i = 0; i < documents.size(); i++) {
-                candidates.add(new Candidate(documents.get(i), vectors.get(i), scoreOrZero(documents.get(i))));
-            }
-            return selectByMmr(candidates, limit);
-        } catch (RuntimeException e) {
-            log.warn("MMR 候选向量化失败，回退为纯相关排序: {}", e.toString());
-            return documents.subList(0, limit);
-        }
-    }
-
-    private static double maxSimilarity(float[] vector, List<Candidate> selected) {
-        if (vector == null || vector.length == 0) {
-            return 0d;
-        }
-        double max = 0d;
-        for (Candidate candidate : selected) {
-            if (candidate.vector() == null || candidate.vector().length != vector.length) {
-                continue;
-            }
-            max = Math.max(max, SemanticTextChunker.cosine(vector, candidate.vector()));
-        }
-        return max;
-    }
-
-    private static double scoreOrZero(Document document) {
-        return document.getScore() == null ? 0d : document.getScore();
-    }
-
-    /**
-     * 去掉子块正文前置的 heading_path，得到可在父块中定位的原始子块文本。
-     */
-    private static String stripHeadingPrefix(String text, Object headingPath) {
-        if (text == null || headingPath == null) {
-            return text;
-        }
-        String prefix = headingPath + "\n";
-        return text.startsWith(prefix) ? text.substring(prefix.length()) : text;
-    }
-
-    private int resolveTopK(Integer topK) {
-        int requested = (topK == null || topK <= 0) ? properties.getDefaultTopK() : topK;
-        int max = Math.max(1, properties.getMaxTopK());
-        return Math.min(requested, max);
     }
 
     private static String rootMessage(Throwable throwable) {

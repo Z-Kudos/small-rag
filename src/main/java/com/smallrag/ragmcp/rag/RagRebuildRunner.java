@@ -1,0 +1,189 @@
+package com.smallrag.ragmcp.rag;
+
+import com.smallrag.ragmcp.rag.archive.ArchivedDocument;
+import com.smallrag.ragmcp.rag.archive.ArchivedDocumentSummary;
+import com.smallrag.ragmcp.rag.archive.DocumentArchive;
+import com.smallrag.ragmcp.rag.chunking.ChunkingService;
+import com.smallrag.ragmcp.rag.reindex.ReindexListener;
+import com.smallrag.ragmcp.rag.reindex.ReindexProgress;
+import com.smallrag.ragmcp.rag.reindex.ReindexRevokedException;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * 全量重建循环：清空、续接跳过、逐篇重建与进度上报。
+ *
+ * <p>从 {@link RagService} 抽出，行为不变。单篇重建、归档签名与写栅栏仍由
+ * {@link RagService} 提供（同包 package-private），避免与单篇写入路径重复。
+ *
+ * @author zjk
+ */
+@Slf4j
+class RagRebuildRunner {
+
+    private static final int MAX_CONSECUTIVE_FAILURES = 3;
+
+    private final RagService owner;
+    private final DocumentArchive documentArchive;
+    private final VectorStore vectorStore;
+
+    RagRebuildRunner(RagService owner, DocumentArchive documentArchive, VectorStore vectorStore) {
+        this.owner = owner;
+        this.documentArchive = documentArchive;
+        this.vectorStore = vectorStore;
+    }
+
+    /**
+     * 手动重建全部已归档文档的向量；不会清理归档之外的残留片段。
+     */
+    RagService.RebuildResult reindexAll() {
+        return reindexArchived(false, ReindexListener.NOOP);
+    }
+
+    /**
+     * 全量重建：先清空当前集合中由 small-rag 写入的片段，再按归档重建全部文档。
+     *
+     * <p>没有归档文档时拒绝执行，避免误清空知识库。
+     */
+    RagService.RebuildResult rebuild() {
+        return reindexArchived(true, ReindexListener.NOOP);
+    }
+
+    /**
+     * 按归档重建全部文档，并通过 listener 上报阶段与逐篇进度。
+     *
+     * @param clearFirst 是否先清空当前集合中由本服务写入的片段
+     * @param listener   进度回调；为 null 时忽略
+     * @return 重建统计
+     */
+    RagService.RebuildResult reindexArchived(boolean clearFirst, ReindexListener listener) {
+        return reindexArchived(clearFirst, listener, Set.of());
+    }
+
+    /**
+     * 按归档重建全部文档；{@code skipDocumentIds} 中的文档视为已完成，直接跳过。
+     *
+     * <p>重启续接时使用：不重新清空，只补做上次未完成的文档。
+     *
+     * @param clearFirst      是否先清空当前集合中由本服务写入的片段
+     * @param listener        进度回调；为 null 时忽略
+     * @param skipDocumentIds 已完成、应跳过的文档 id
+     * @return 重建统计
+     */
+    RagService.RebuildResult reindexArchived(boolean clearFirst, ReindexListener listener,
+            Set<String> skipDocumentIds) {
+        owner.requireArchiveEnabled();
+        ReindexListener progress = listener == null ? ReindexListener.NOOP : listener;
+        Set<String> skip = skipDocumentIds == null ? Set.of() : Set.copyOf(skipDocumentIds);
+
+        if (progress.isCancelled()) {
+            progress.onProgress(new ReindexProgress(
+                    ReindexProgress.Stage.CANCELLED, 0, 0, 0, 0, null, false));
+            return new RagService.RebuildResult(0, 0, 0, false);
+        }
+
+        if (documentArchive.listSummaries().isEmpty()) {
+            if (clearFirst) {
+                throw new IllegalStateException("没有归档文档，拒绝清空向量库");
+            }
+            progress.onProgress(new ReindexProgress(
+                    ReindexProgress.Stage.COMPLETED, 0, 0, 0, 0, null, false));
+            return new RagService.RebuildResult(0, 0, 0, false);
+        }
+
+        if (clearFirst) {
+            RagService.requireWritable(progress, "清空向量库");
+            // 清空不可逆：先逐篇确认归档全文仍可读，损坏文档的向量被清掉后无法重建
+            List<String> unreadable = new ArrayList<>();
+            for (ArchivedDocumentSummary summary : documentArchive.listSummaries()) {
+                if (documentArchive.find(summary.documentId()).isEmpty()) {
+                    unreadable.add(summary.documentId());
+                }
+            }
+            if (!unreadable.isEmpty()) {
+                throw new IllegalStateException("归档文档不可读，拒绝清空向量库: " + unreadable);
+            }
+            progress.onProgress(new ReindexProgress(
+                    ReindexProgress.Stage.CLEARING, 0, 0, 0, 0, null, false));
+            vectorStore.delete(new FilterExpressionBuilder()
+                    .in(ChunkingService.FIELD_CHUNK_TYPE,
+                            ChunkingService.CHUNK_TYPE_CHUNK,
+                            ChunkingService.CHUNK_TYPE_CHILD,
+                            ChunkingService.CHUNK_TYPE_PARENT)
+                    .build());
+            progress.onCleared();
+            log.info("已清空当前集合中由 small-rag 写入的片段，开始全量重建");
+        }
+
+        List<ArchivedDocumentSummary> documents = documentArchive.listSummaries();
+        int total = documents.size();
+        if (total == 0) {
+            progress.onProgress(new ReindexProgress(
+                    ReindexProgress.Stage.COMPLETED, 0, 0, 0, 0, null, false));
+            return new RagService.RebuildResult(0, 0, 0, false);
+        }
+
+        String signature = owner.currentSignature();
+        int succeeded = 0;
+        int failed = 0;
+        int consecutiveFailures = 0;
+        progress.onProgress(new ReindexProgress(
+                ReindexProgress.Stage.REINDEXING, total, 0, 0, 0, null, false));
+
+        for (int index = 0; index < total; index++) {
+            if (progress.isCancelled()) {
+                log.info("重建任务已取消: processed={}/{}", index, total);
+                progress.onProgress(new ReindexProgress(ReindexProgress.Stage.CANCELLED,
+                        total, index, succeeded, failed, null, false));
+                return new RagService.RebuildResult(total, succeeded, failed, false);
+            }
+            ArchivedDocumentSummary summary = documents.get(index);
+            String documentId = summary.documentId();
+            if (skip.contains(documentId)) {
+                // 续接：上次已成功重建，直接计入进度；跳过代表进度，重置连续失败计数
+                succeeded++;
+                consecutiveFailures = 0;
+                progress.onProgress(new ReindexProgress(ReindexProgress.Stage.REINDEXING,
+                        total, index + 1, succeeded, failed, documentId, false));
+                continue;
+            }
+            progress.onProgress(new ReindexProgress(ReindexProgress.Stage.REINDEXING,
+                    total, index, succeeded, failed, documentId, false));
+            try {
+                ArchivedDocument document = documentArchive.find(documentId)
+                        .orElseThrow(() -> new IllegalStateException("归档文档不存在: " + documentId));
+                owner.reindex(documentId, document.text(), document.metadata(), progress);
+                documentArchive.markIndexed(documentId, signature);
+                succeeded++;
+                consecutiveFailures = 0;
+                progress.onDocumentFinished(documentId, true);
+            } catch (ReindexRevokedException e) {
+                // 写权限已被撤销：立即停止，不能把后续文档算作失败
+                log.warn("重建任务写权限已撤销，停止重建: docId={}", documentId);
+                throw e;
+            } catch (Exception e) {
+                failed++;
+                consecutiveFailures++;
+                progress.onDocumentFinished(documentId, false);
+                log.warn("重建失败: docId={}, 原因={}", documentId, e.toString());
+                if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                    log.error("连续 {} 篇重建失败，中止本次任务", consecutiveFailures);
+                    progress.onProgress(new ReindexProgress(ReindexProgress.Stage.ABORTED,
+                            total, index + 1, succeeded, failed, documentId, true));
+                    return new RagService.RebuildResult(total, succeeded, failed, true);
+                }
+            }
+            progress.onProgress(new ReindexProgress(ReindexProgress.Stage.REINDEXING,
+                    total, index + 1, succeeded, failed, documentId, false));
+        }
+        log.info("重建完成: total={}, succeeded={}, failed={}", total, succeeded, failed);
+        progress.onProgress(new ReindexProgress(
+                ReindexProgress.Stage.COMPLETED, total, total, succeeded, failed, null, false));
+        return new RagService.RebuildResult(total, succeeded, failed, false);
+    }
+}
