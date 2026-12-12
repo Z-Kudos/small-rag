@@ -2,7 +2,7 @@
 title: v0.0.6 设计优化第四轮：全量精读审计后的设计模式、健壮性与测试收口
 status: draft
 version: 0.0.6
-updated: 2026-12-12
+updated: 2026-12-13
 owners: [zjk]
 template: docs/templates/design.md
 related: [docs/v0.0.6/design/design-optimization-3.md, docs/v0.0.6/plan.md, DEV-MEMORY.md, docs/v0.0.6/design/limitations.md]
@@ -76,7 +76,7 @@ related: [docs/v0.0.6/design/design-optimization-3.md, docs/v0.0.6/plan.md, DEV-
 | # | 重复 | 决策 |
 | --- | --- | --- |
 | 1 | F-2-9 / F-2-2 MCP try/catch 样板与错误策略漂移 | `McpToolSupport.call(objectMapper, action, supplier)` 统一日志与收敛：`IllegalArgumentException`/`IllegalStateException` 返回原始 message（不加前缀），其余 `"<动作>失败: " + rootMessage`；特殊工具（`rag_query` 纯文本）单独处理 |
-| 2 | F-9-4 ChatCallBreaker 与 QueryCircuitBreaker 逐行重复 | 抽 `ResilientCallBreaker`（enabled 直通、打开抛可配置异常、`isOpen/state`），两者变为薄配置工厂；实例可注入以便测试 |
+| 2 | F-9-4 ChatCallBreaker 与 QueryCircuitBreaker 逐行重复 | 抽 `ResilientCallBreaker`（enabled 直通、打开抛可配置异常、`isOpen/state`），两者变为薄配置工厂；实例可注入以便测试。`rag.query-breaker.*` / `rag.chat.breaker.*` 绑定与默认值不变，Chat 慢调用阈值 60s（`application.yml`）保留 |
 | 3 | F-4-6 size/overlap 归一化三处三种写法 + isAsciiWordChar 两份 | 新增 `ChunkWindow.normalizeSize/normalizeOverlap` 与 `TextWeights.isAsciiWordChar`，三处切分器统一调用；Markdown 的上限一半作为显式参数 |
 | 4 | F-10-11 ChunkGraph links_to 解析重复 | 抽 `resolveLinks(...)` 返回边列表，两处复用 |
 | 5 | F-5-10 WIKILINK 正则两份 | `LinkExtractor` 提供共享提取方法，chunker 复用 |

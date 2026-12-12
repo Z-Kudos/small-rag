@@ -1,86 +1,28 @@
 package com.smallrag.ragmcp.rag.chat;
 
 import com.smallrag.ragmcp.config.RagProperties;
-import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
-import io.github.resilience4j.circuitbreaker.CircuitBreaker;
-import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
-import lombok.extern.slf4j.Slf4j;
-
-import java.util.function.Supplier;
+import com.smallrag.ragmcp.rag.ResilientCallBreaker;
 
 /**
- * 对话模型调用熔断器（单机版，直接使用 Resilience4j）。
+ * 对话模型调用熔断器：共享 {@link ResilientCallBreaker} 的装配，仅提供对话配置与异常翻译。
  *
- * <p>只包住 {@code chatModel.call}：连续失败或慢调用达到阈值后打开熔断，
- * 后续对话请求快速失败，避免请求线程被慢调用占满。配置关闭时退化为直接调用。
+ * <p>只包住 {@code chatModel.call}：连续失败或慢调用达到阈值后打开熔断，后续对话请求快速失败，
+ * 避免请求线程被慢调用占满；配置关闭时退化为直接调用。熔断打开时抛
+ * {@link ChatUnavailableException}。慢调用阈值由 {@code rag.chat.breaker.slow-call-duration-threshold}
+ * 单独配置（默认 60s，对话生成天然比检索慢）。
  *
  * @author zjk
  */
-@Slf4j
-public class ChatCallBreaker {
+public class ChatCallBreaker extends ResilientCallBreaker {
 
     private static final String NAME = "ragChat";
-
-    private final boolean enabled;
-    private final CircuitBreaker breaker;
 
     /**
      * @param properties 熔断配置（{@code rag.chat.breaker.*}）
      */
     public ChatCallBreaker(RagProperties.QueryBreaker properties) {
-        this.enabled = properties.isEnabled();
-        if (!enabled) {
-            this.breaker = null;
-            return;
-        }
-        CircuitBreakerConfig config = CircuitBreakerConfig.custom()
-                .slidingWindowSize(properties.effectiveSlidingWindowSize())
-                .minimumNumberOfCalls(properties.effectiveMinimumNumberOfCalls())
-                .failureRateThreshold(properties.getFailureRateThreshold())
-                .waitDurationInOpenState(properties.getWaitDurationInOpenState())
-                .permittedNumberOfCallsInHalfOpenState(properties.effectivePermittedCalls())
-                .slowCallDurationThreshold(properties.getSlowCallDurationThreshold())
-                .slowCallRateThreshold(properties.getSlowCallRateThreshold())
-                .automaticTransitionFromOpenToHalfOpenEnabled(true)
-                .build();
-        this.breaker = CircuitBreaker.of(NAME, config);
-        breaker.getEventPublisher().onStateTransition(event -> log.warn(
-                "对话熔断状态变化: {} -> {}, 失败率={}%",
-                event.getStateTransition().getFromState(),
-                event.getStateTransition().getToState(),
-                breaker.getMetrics().getFailureRate()));
-    }
-
-    /**
-     * 执行一次受保护的对话模型调用。
-     *
-     * @param supplier 调用逻辑
-     * @param <T>      返回类型
-     * @return 调用结果
-     * @throws ChatUnavailableException 熔断已打开，本次调用被拒绝
-     */
-    public <T> T execute(Supplier<T> supplier) {
-        if (!enabled || breaker == null) {
-            return supplier.get();
-        }
-        try {
-            return breaker.executeSupplier(supplier);
-        } catch (CallNotPermittedException e) {
-            throw new ChatUnavailableException("对话模型暂时不可用（熔断已打开，请稍后重试）", e);
-        }
-    }
-
-    /**
-     * @return 熔断是否打开（诊断用）
-     */
-    public boolean isOpen() {
-        return breaker != null && breaker.getState() == CircuitBreaker.State.OPEN;
-    }
-
-    /**
-     * @return 当前熔断状态；未启用时为 {@code DISABLED}
-     */
-    public String state() {
-        return breaker == null ? "DISABLED" : breaker.getState().name();
+        super(properties, NAME,
+                cause -> new ChatUnavailableException("对话模型暂时不可用（熔断已打开，请稍后重试）", cause),
+                properties.isEnabled());
     }
 }

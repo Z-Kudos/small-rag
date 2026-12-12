@@ -81,7 +81,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - `ChatConfig` 仅在 `rag.chat.enabled=true` 时用官方 OpenAI SDK + 既有 `OpenAiHttpClientBuilderCustomizer` 构建独立 `ChatModel`；`spring.ai.model.chat` 保持 `none`。**无回退**：绝不复用 Embedding 端点或密钥。
 - `ChatService`：`RagService.search` 检索 → `buildContext` 拼上下文 → SystemMessage + 会话历史 + UserMessage → `chatModel.call`；返回 `answer`/`sessionId`/`sources`；无命中直接返回空库提示，不调用模型。
 - 会话：内存 `LinkedHashMap(access-order)`，每会话 10 轮（20 条消息），最多 100 会话 LRU；只存原始问答；`sessionId` 缺省时服务端生成并返回；**进程重启即失**。
-- `ChatCallBreaker`（Resilience4j，`rag.chat.breaker.*`）包住模型调用，打开时抛 `ChatUnavailableException`；会话累计字符上限 `rag.chat.max-history-chars`（默认 20000），单条消息先截断到 4000 字符。
+- `ChatCallBreaker`（继承 `ResilientCallBreaker`，配置 `rag.chat.breaker.*`）包住模型调用，打开时抛 `ChatUnavailableException`；会话累计字符上限 `rag.chat.max-history-chars`（默认 20000），单条消息先截断到 4000 字符。
 - MCP `rag_chat`（`RagChatMcpTools`）仅开启时注册：默认 23 工具，开启后 24。
 
 ### 4.3 重建任务与单机互斥
@@ -104,7 +104,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 
 ### 4.5 健康与熔断
 
-- `QueryCircuitBreaker` 直接使用 Resilience4j（`rag.query-breaker.*`），只保护 `rag_search` / `rag_query`；打开时抛 `QueryUnavailableException`。
+- `ResilientCallBreaker`（`rag/`）统一 Resilience4j 装配：enabled 直通、`execute`/`isOpen`/`state`/`failureRate`，熔断打开时用注入的异常工厂翻译；`QueryCircuitBreaker`（`rag.query-breaker.*`，只保护 `rag_search` / `rag_query`，抛 `QueryUnavailableException`）与 `ChatCallBreaker`（`rag.chat.breaker.*`，抛 `ChatUnavailableException`，慢调用阈值 60s）都是它的薄配置子类。
 - `/actuator/health` 只暴露 health；无自定义锁/任务健康组件。
 - Spring Boot 4 包名：`org.springframework.boot.health.contributor.Health/HealthIndicator`。
 
