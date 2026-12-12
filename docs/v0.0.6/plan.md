@@ -20,7 +20,7 @@ related: [ROADMAP.md, DEV-MEMORY.md, docs/v0.0.6/adr/0001-ci-tagging-and-retenti
   2. 文档支持 `tags`（数组）/ `category`（单值）；`rag_search` / `rag_query` 可按 `tags`（任一）/ `category` 过滤；新增 `rag_set_tags` / `rag_list_tags`，MCP 19 → 23。
   3. `rag.retention.*`（env `RAG_RETENTION_*`，默认关闭）定时清理 + MCP `rag_cleanup_expired` / `rag_retention_status`；清理与重建 / 目录导入互斥。
   4. 内存：容器 `MEM_LIMIT=4g`、JVM 显式内存池、llama.cpp ctx 4096 + q8 KV Cache + 2 线程、Qdrant 配额与线程上限、SQLite 页缓存上限、`ChunkCatalog.findByPointId` 定向查询。
-  5. `mvn clean package` 成功；`mvn test` 全绿（2026-12-11 全量审计后实测 268，原 206 含新增用例）；README 双语 / DEV-MEMORY / AGENTS / ROADMAP 同步。
+  5. `mvn clean package` 成功；`mvn test` 全绿（当前 353 个测试）；README 双语 / DEV-MEMORY / AGENTS / ROADMAP 同步。
 - 非目标：不引入 Spring Cloud；默认不调用 Chat / 生成模型（可选 `rag_chat` 例外：仅 `CHAT_ENABLED=true` 时装配独立模型，见 [`design/chat.md`](design/chat.md)）；不改切分算法口径（仅版本同步触发一次全量重切）；不做镜像体积优化（jlink / 删静态资源等仍禁止）。
 
 ## 2. 现状与差距

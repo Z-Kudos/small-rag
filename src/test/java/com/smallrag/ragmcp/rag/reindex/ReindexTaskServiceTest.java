@@ -175,7 +175,8 @@ class ReindexTaskServiceTest {
         // 租约在 worker 内转交：worker 判定持有；提交线程不再持有；任务结束后锁已释放
         assertThat(workerHeldLease).isTrue();
         assertThat(guard.isHeldByCurrentThread()).isFalse();
-        assertThat(guard.owner()).isEmpty();
+        // 终态在 markTerminal 后即可见，而 releaseLock 在其后的 worker finally 中执行：有界轮询等待释放
+        awaitLeaseReleased(5);
     }
 
     @Test
@@ -683,6 +684,14 @@ class ReindexTaskServiceTest {
         service = newService();
         // 关停时已请求取消的意图不得丢失：恢复后应直接 cancelled 而非可续接的 interrupted
         assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("cancelled");
+    }
+
+    private void awaitLeaseReleased(int seconds) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+        while (guard.owner().isPresent() && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertThat(guard.owner()).isEmpty();
     }
 
     private ReindexTaskService.ReindexTaskView awaitTerminal(String taskId, int seconds)

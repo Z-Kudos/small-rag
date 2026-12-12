@@ -72,14 +72,14 @@ related: [docs/v0.0.6/design/chat.md, docs/v0.0.6/design/design-optimization-2.m
 ### 3.5 A 安全收口
 
 - **Chat 会话字节上限**：每会话累计字符上限（默认 20,000 字符，`rag.chat.max-history-chars`），超出成对丢弃最早问答；单条超限在追加时截断。
-- **Chat 调用熔断**：新增 `ChatCallBreaker`（Resilience4j，配置 `rag.chat.breaker.*` 默认与 query-breaker 同值），包住 `chatModel.call`；打开抛 `ChatUnavailableException("对话模型暂时不可用")`；配置关闭时直通。
+- **Chat 调用熔断**：新增 `ChatCallBreaker`（Resilience4j，配置 `rag.chat.breaker.*`；默认与 query-breaker 同值，唯慢调用阈值放宽到 60s——对话生成天然比检索慢，query 为 10s），包住 `chatModel.call`；打开抛 `ChatUnavailableException("对话模型暂时不可用")`；配置关闭时直通。
 - **`CHAT_BASE_URL` 校验**：`Chat.validate()` 增查必须包含 `/v1`（与 Embedding 同口径）。
 - **TTL 防饿死（R3）**：`delete-archive=false` 时，向量删除成功后以 `markMetadata(docId, "_retention_vectors_deleted_at", now)` 在归档中打标记（保留原 `updatedAt`）；判定过期时“标记存在且归档 `updatedAt` ≤ 标记时间”才跳过计数（扫描数仍计入 scanned），重新入库刷新 `updatedAt` 后自动失效；标记键在 `RagService.baseMetadata` 过滤不入向量 payload。`DocumentArchive` 新增 `markMetadata`（读-改-写单篇，不改 updatedAt/签名）。
 - **目录导入墓碑（状态缺失）**：`removeFromState` 在状态缺失时扫描已配置源根（文件指纹照 `documentIdFor(label, file)` 反查匹配文档 id），命中即以该文件指纹写墓碑；无命中只告警。
 - **`fitCharsBefore` 钳制**：入口 `endIndex` 落点修正到 code point 边界（若指向低代理字符且前一字符为高代理，`endIndex--`）。
 - **`embedAll` 守卫**：`batchSize < 1` 抛 `IllegalArgumentException`。
 - **`ChunkCatalog` 默认方法删除**：`findByPointId` 改为抽象方法；测试 lambda 改匿名类实现两方法。
-- **Qdrant digest 钉版**：Dockerfile/compose/CI 默认 `QDRANT_IMAGE` 的 `:latest` 改为已拉取 digest（`sha256:8429213d813aadfb69405529ed613147837a092610f25f73624403b5bc929182`，形式 `docker.io/qdrant/qdrant@sha256:<digest>`），并加注释“升级时更新 digest”；`.env` 镜像站覆盖保持原样不钉。
+- **Qdrant digest 钉版**：Dockerfile/compose/CI 默认 `QDRANT_IMAGE` 的 `:latest` 改为已拉取 digest（`sha256:8429213d813aadfb69405529ed613147837a092610f25f73624403b5bc929182`，形式 `docker.io/qdrant/qdrant@sha256:<digest>`），并加注释“升级时更新 digest”；`.env` 镜像站覆盖保持原样不钉。（已被 §7 裁决取代：最终钉版 digest 为 `sha256:688a…3649`，此处保留历史记录。）
 - **compose 透传**：`compose.yaml` environment 增加 `CHAT_*` 五项（默认与 yml 一致）。
 
 ## 4. 影响面

@@ -243,7 +243,11 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `EMBEDDING_CACHE_TYPE_K` / `EMBEDDING_CACHE_TYPE_V` | `q8_0` | KV-cache quantization (half the memory of f16) |
 | `QDRANT_MAX_RESIDENT_MEMORY_PERCENT` | `60` | Qdrant resident-memory cap |
 
+> Chat history and breaker knobs are also available: `CHAT_MAX_HISTORY_CHARS` (default `20000`) plus `CHAT_BREAKER_ENABLED` / `CHAT_BREAKER_WINDOW` / `CHAT_BREAKER_MIN_CALLS` / `CHAT_BREAKER_FAILURE_RATE` / `CHAT_BREAKER_OPEN_WAIT` / `CHAT_BREAKER_HALF_OPEN_CALLS` / `CHAT_BREAKER_SLOW_CALL` / `CHAT_BREAKER_SLOW_RATE`; defaults live in `application.yml` (same as the retrieval breaker except the 60s slow-call threshold).
+
 > Chunk sizes use **full-width character equivalents**: CJK counts as 1 and Latin / half-width as 0.25; English hard splits fall back to word boundaries.
+
+> The `SEMANTIC` chunking signature includes `EMBEDDING_MODEL` and `EMBEDDING_BASE_URL`: override the embedding endpoint through those variables, not `spring.ai.openai.base-url` directly (otherwise the signature and the actual endpoint diverge).
 
 ## MCP tools
 
@@ -283,6 +287,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 - Filter retrieval: `rag_search(query, tags=["Architecture"], category="Operations")` or `rag_query(..., tags=[...])`. Use `rag_list_tags()` to discover available values.
 - Retention: disabled by default. With `RAG_RETENTION_ENABLED=true`, expired documents are determined from archive update time and cleaned on a schedule. Use `rag_cleanup_expired()` for a dry run, then `rag_cleanup_expired(dryRun=false, confirm=true)` to actually delete.
 - Cleanup shares the in-process activity lock with reindex and directory import, so they never write the same data concurrently.
+- Reserved prefix: metadata keys starting with `_retention_` are reserved (TTL marker) and are filtered out of the vector payload.
 
 ## Optional chat (rag_chat)
 

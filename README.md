@@ -243,7 +243,11 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `EMBEDDING_CACHE_TYPE_K` / `EMBEDDING_CACHE_TYPE_V` | `q8_0` | KV Cache 量化类型（相比 f16 减半内存） |
 | `QDRANT_MAX_RESIDENT_MEMORY_PERCENT` | `60` | Qdrant 常驻内存占比上限 |
 
+> Chat 会话与熔断另有 `CHAT_MAX_HISTORY_CHARS`（默认 `20000`）及 `CHAT_BREAKER_ENABLED` / `CHAT_BREAKER_WINDOW` / `CHAT_BREAKER_MIN_CALLS` / `CHAT_BREAKER_FAILURE_RATE` / `CHAT_BREAKER_OPEN_WAIT` / `CHAT_BREAKER_HALF_OPEN_CALLS` / `CHAT_BREAKER_SLOW_CALL` / `CHAT_BREAKER_SLOW_RATE`，默认值见 `application.yml`（除慢调用阈值 60s 外与检索熔断同值）。
+
 > 切分尺寸单位是**全宽字符当量**：CJK 计 1，拉丁 / 半角计 0.25；英文硬切回退单词边界。
+
+> `SEMANTIC` 切分签名包含 `EMBEDDING_MODEL` 与 `EMBEDDING_BASE_URL`：覆盖 Embedding 端点请走这两个变量，不要直接改 `spring.ai.openai.base-url`（否则签名与实际端点不一致）。
 
 ## MCP 工具
 
@@ -283,6 +287,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 - 检索过滤：`rag_search(query, tags=["架构"], category="运维")` 或 `rag_query(..., tags=[...])`。可先用 `rag_list_tags()` 查看可用值。
 - 有效期：默认关闭。开启 `RAG_RETENTION_ENABLED=true` 后按归档更新时间判定过期，定时清理向量与（可选）归档；也可用 `rag_cleanup_expired()` 先预演，再 `rag_cleanup_expired(dryRun=false, confirm=true)` 实际删除。
 - 清理与重建 / 目录导入共用进程内活动锁，不会并发写同一批数据。
+- 保留前缀：`_retention_` 开头的元数据键为系统保留（TTL 标记），会被过滤，不写入向量 payload。
 
 ## 可选 Chat 对话（rag_chat）
 
