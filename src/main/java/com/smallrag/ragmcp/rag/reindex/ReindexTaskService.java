@@ -16,9 +16,11 @@ import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -488,15 +490,13 @@ public class ReindexTaskService {
     }
 
     /**
-     * 持久化任务状态；失败只告警，不打断重建。
+     * 持久化任务状态：快照在任务监视器内构建，写盘在监视器外执行，避免慢 IO 阻塞进度更新；
+     * 失败只告警，不打断重建。
      */
     private void persist(Task task) {
+        ReindexStateStore.PersistedTask persisted = task.snapshotForPersist();
         try {
-            ReindexTaskView view = task.isSuspendedForRestart()
-                    ? task.interruptedSnapshot()
-                    : task.snapshot();
-            stateStore.save(new ReindexStateStore.PersistedTask(
-                    view, task.isCleared(), task.completedDocumentIds()));
+            stateStore.save(persisted);
         } catch (Exception e) {
             log.warn("重建任务状态持久化失败: taskId={}, 原因={}", task.taskId, e.toString());
         }
@@ -603,24 +603,35 @@ public class ReindexTaskService {
 
     /**
      * 只清理已结束的任务（内存 + 磁盘）；最老的未终态任务会让清理暂停，避免误删正在执行的任务。
+     *
+     * <p>待删 id 在服务监视器内收集，后端删除在监视器外逐个执行：只有删除成功才摘除内存条目；
+     * 删除失败立即停止本轮，保留条目到下轮重试，避免重启后残留行复活。
      */
-    private synchronized void trim() {
-        while (taskOrder.size() > MAX_RETAINED_TASKS) {
-            String oldest = taskOrder.peekFirst();
-            if (oldest == null) {
+    private void trim() {
+        List<String> stale = new ArrayList<>();
+        synchronized (this) {
+            int excess = taskOrder.size() - MAX_RETAINED_TASKS;
+            Iterator<String> iterator = taskOrder.iterator();
+            while (excess > 0 && iterator.hasNext()) {
+                String oldest = iterator.next();
+                Task task = tasks.get(oldest);
+                if (task != null && !task.isTerminal()) {
+                    return;
+                }
+                stale.add(oldest);
+                excess--;
+            }
+        }
+        for (String taskId : stale) {
+            if (!stateStore.delete(taskId)) {
                 return;
             }
-            Task task = tasks.get(oldest);
-            if (task != null && !task.isTerminal()) {
-                return;
-            }
-            if (!stateStore.delete(oldest)) {
-                // 后端删除失败：保留内存条目，下轮 trim 重试，避免重启后残留行复活
-                return;
-            }
-            taskOrder.removeFirst();
-            if (task != null) {
-                tasks.remove(oldest, task);
+            synchronized (this) {
+                Task task = tasks.get(taskId);
+                taskOrder.remove(taskId);
+                if (task != null) {
+                    tasks.remove(taskId, task);
+                }
             }
         }
     }
@@ -948,6 +959,15 @@ public class ReindexTaskService {
                     succeeded, failed, percent, currentDocumentId,
                     Instant.now().toString(), false, cancelRequested, startedAt, null, false, null,
                     revoked, null);
+        }
+
+        /**
+         * 供 {@code persist(Task)} 使用：在任务监视器内构建待落盘快照，
+         * 写盘由调用方在监视器外执行。
+         */
+        private synchronized ReindexStateStore.PersistedTask snapshotForPersist() {
+            ReindexTaskView view = suspendedForRestart ? interruptedSnapshot() : snapshot();
+            return new ReindexStateStore.PersistedTask(view, cleared, completedDocumentIds());
         }
 
         /**
