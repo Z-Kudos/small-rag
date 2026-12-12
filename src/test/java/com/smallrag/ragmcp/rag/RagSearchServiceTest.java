@@ -107,6 +107,45 @@ class RagSearchServiceTest {
     }
 
     @Test
+    void mmrUsesTrueNegativeMaxSimilarityInsteadOfClampingToZero() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        EmbeddingModel embeddingModel = mock(EmbeddingModel.class);
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.FIXED);
+        properties.setMmrLambda(0.5);
+
+        Document a = plainHit("内容甲", 0.95);
+        Document b = plainHit("内容乙", 0.80);
+        Document c = plainHit("内容丙", 0.90);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(a, b, c));
+        when(embeddingModel.embed(anyList())).thenAnswer(invocation -> {
+            List<String> texts = invocation.getArgument(0);
+            List<float[]> vectors = new ArrayList<>(texts.size());
+            for (String text : texts) {
+                if (text.contains("甲")) {
+                    vectors.add(new float[] { 1f, 0f });
+                } else if (text.contains("乙")) {
+                    // 与甲方向相反：余弦为 -1
+                    vectors.add(new float[] { -1f, 0f });
+                } else {
+                    vectors.add(new float[] { 0f, 1f });
+                }
+            }
+            return vectors;
+        });
+
+        RagSearchService service = searchService(vectorStore, properties,
+                new FakeDocumentPointsPort(), embeddingModel);
+
+        List<Document> results = service.search("问题", 2, true, null, null);
+
+        // 甲先选（分数最高）。乙与甲 cos=-1：
+        // 真实最大值 → 0.5*0.8 + 0.5*1 = 0.9，大于丙 0.45 → 选乙；
+        // 旧实现把负余弦钳到 0 → 乙 0.4，小于丙 0.45 → 选丙。
+        assertThat(results).extracting(Document::getText).containsExactly("内容甲", "内容乙");
+    }
+
+    @Test
     void searchWithTagsAndCategoryBuildsCombinedFilter() {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();
