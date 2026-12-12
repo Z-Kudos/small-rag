@@ -118,6 +118,14 @@ public final class ChunkingSignature {
 
     private static String safeEndpoint(RagProperties properties) {
         String endpoint = properties.getEmbedding().getBaseUrl();
-        return (endpoint == null || endpoint.isBlank()) ? "" : endpoint.strip();
+        if (endpoint == null || endpoint.isBlank()) {
+            return "";
+        }
+        String normalized = endpoint.strip();
+        // 尾部斜杠不影响实际端点，归一化避免 "https://x/v1" 与 "https://x/v1/" 触发多余重切
+        while (normalized.endsWith("/")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        return normalized;
     }
 }

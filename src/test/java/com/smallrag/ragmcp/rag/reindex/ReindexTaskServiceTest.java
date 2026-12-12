@@ -19,6 +19,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -355,6 +358,55 @@ class ReindexTaskServiceTest {
     }
 
     @Test
+    void checkpointSaveDoesNotHoldTaskMonitor() throws Exception {
+        BlockingReindexStateBackend blockingBackend = new BlockingReindexStateBackend();
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
+
+        CountDownLatch workerStarted = new CountDownLatch(1);
+        CountDownLatch triggerCheckpoint = new CountDownLatch(1);
+        when(ragService.reindexArchived(anyBoolean(), any(), any())).thenAnswer(invocation -> {
+            ReindexListener listener = invocation.getArgument(1);
+            listener.onProgress(new ReindexProgress(
+                    ReindexProgress.Stage.REINDEXING, 1, 0, 0, 0, "doc-1", false));
+            workerStarted.countDown();
+            assertThat(triggerCheckpoint.await(5, TimeUnit.SECONDS)).isTrue();
+            for (int i = 0; i < 20; i++) {
+                listener.onDocumentFinished("doc-" + i, true);
+            }
+            listener.onProgress(new ReindexProgress(
+                    ReindexProgress.Stage.COMPLETED, 1, 20, 20, 0, null, false));
+            return new RagService.RebuildResult(20, 20, 0, false);
+        });
+
+        service = new ReindexTaskService(ragService, archive, properties, qdrantProperties,
+                new ReindexStateStore(blockingBackend), guard);
+        String taskId = service.submit("reindex", false).taskId();
+        assertThat(workerStarted.await(5, TimeUnit.SECONDS)).isTrue();
+
+        blockingBackend.blockNextSave();
+        triggerCheckpoint.countDown();
+        assertThat(blockingBackend.saveEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+        // 检查点落盘阻塞期间，任务监视器必须仍可获取（旧实现把 save 放在同步块内）
+        ExecutorService probe = Executors.newSingleThreadExecutor();
+        try {
+            Future<ReindexTaskService.ReindexTaskView> future =
+                    probe.submit(() -> service.status(taskId).orElseThrow());
+            ReindexTaskService.ReindexTaskView view = future.get(2, TimeUnit.SECONDS);
+            assertThat(view.status()).isEqualTo("reindexing");
+        } finally {
+            blockingBackend.releaseSave();
+            probe.shutdownNow();
+        }
+
+        assertThat(awaitTerminal(taskId, 5).status()).isEqualTo("completed");
+        // 终态快照最终落盘：旧检查点快照不得覆盖新快照
+        ReindexStateStore.PersistedTask persisted = awaitPersistedStatus(blockingBackend, taskId, "completed", 5);
+        assertThat(persisted.view().status()).isEqualTo("completed");
+    }
+
+    @Test
     void restoresInterruptedTaskKeepsLockAndResumesSkippingCompletedDocuments() throws Exception {
         String taskId = UUID.randomUUID().toString();
         ReindexStateStore stateStore = new ReindexStateStore(stateBackend);
@@ -684,6 +736,20 @@ class ReindexTaskServiceTest {
         throw new AssertionError("重建任务未在 " + seconds + " 秒内标记为 stalled: " + taskId);
     }
 
+    private static ReindexStateStore.PersistedTask awaitPersistedStatus(
+            BlockingReindexStateBackend backend, String taskId, String status, int seconds)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+        while (System.nanoTime() < deadline) {
+            ReindexStateStore.PersistedTask task = backend.find(taskId);
+            if (task != null && status.equals(task.view().status())) {
+                return task;
+            }
+            Thread.sleep(10);
+        }
+        throw new AssertionError("落盘状态未在 " + seconds + " 秒内变为 " + status + ": " + taskId);
+    }
+
     private static ArchivedDocument document(String documentId) {
         return new ArchivedDocument(documentId, "正文", Map.of("source", "test"), "sig", "t");
     }
@@ -715,6 +781,61 @@ class ReindexTaskServiceTest {
         @Override
         public String location() {
             return "memory-counting";
+        }
+    }
+
+    /**
+     * 可阻塞的内存后端：{@link #blockNextSave()} 后下一次 save 停在闩锁上，
+     * 用于验证落盘期间不占用任务监视器。
+     */
+    private static final class BlockingReindexStateBackend implements ReindexStateBackend {
+
+        private final InMemoryReindexStateBackend delegate = new InMemoryReindexStateBackend();
+        private final CountDownLatch saveEntered = new CountDownLatch(1);
+        private final CountDownLatch releaseSave = new CountDownLatch(1);
+        private final AtomicBoolean blockNextSave = new AtomicBoolean();
+
+        void blockNextSave() {
+            blockNextSave.set(true);
+        }
+
+        void releaseSave() {
+            releaseSave.countDown();
+        }
+
+        @Override
+        public List<ReindexStateStore.PersistedTask> loadAll() {
+            return delegate.loadAll();
+        }
+
+        @Override
+        public void save(ReindexStateStore.PersistedTask task) {
+            if (blockNextSave.compareAndSet(true, false)) {
+                saveEntered.countDown();
+                try {
+                    assertThat(releaseSave.await(10, TimeUnit.SECONDS)).isTrue();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            delegate.save(task);
+        }
+
+        @Override
+        public void delete(String taskId) {
+            delegate.delete(taskId);
+        }
+
+        @Override
+        public String location() {
+            return "memory-blocking";
+        }
+
+        ReindexStateStore.PersistedTask find(String taskId) {
+            return delegate.loadAll().stream()
+                    .filter(task -> task.view().taskId().equals(taskId))
+                    .findFirst()
+                    .orElse(null);
         }
     }
 

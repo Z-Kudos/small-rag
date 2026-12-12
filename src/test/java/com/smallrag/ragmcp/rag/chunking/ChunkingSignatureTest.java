@@ -98,6 +98,43 @@ class ChunkingSignatureTest {
     }
 
     @Test
+    void semanticSignatureTreatsBlankEndpointAsEmpty() {
+        RagProperties nullEndpoint = new RagProperties();
+        nullEndpoint.getChunking().setStrategy(ChunkingStrategy.SEMANTIC);
+        nullEndpoint.getEmbedding().setBaseUrl(null);
+
+        RagProperties blankEndpoint = new RagProperties();
+        blankEndpoint.getChunking().setStrategy(ChunkingStrategy.SEMANTIC);
+        blankEndpoint.getEmbedding().setBaseUrl("   ");
+
+        assertThat(ChunkingSignature.of(nullEndpoint)).isEqualTo(ChunkingSignature.of(blankEndpoint));
+    }
+
+    @Test
+    void semanticSignatureNormalizesTrailingSlashInEndpoint() {
+        RagProperties plain = new RagProperties();
+        plain.getChunking().setStrategy(ChunkingStrategy.SEMANTIC);
+        plain.getEmbedding().setBaseUrl("https://endpoint.example/v1");
+
+        RagProperties trailing = new RagProperties();
+        trailing.getChunking().setStrategy(ChunkingStrategy.SEMANTIC);
+        trailing.getEmbedding().setBaseUrl("https://endpoint.example/v1///");
+
+        assertThat(ChunkingSignature.of(trailing)).isEqualTo(ChunkingSignature.of(plain));
+    }
+
+    @Test
+    void nonSemanticSignatureIgnoresEndpoint() {
+        RagProperties first = new RagProperties();
+        first.getEmbedding().setBaseUrl("https://endpoint-a.example/v1");
+
+        RagProperties second = new RagProperties();
+        second.getEmbedding().setBaseUrl("https://endpoint-b.example/v1");
+
+        assertThat(ChunkingSignature.of(first)).isEqualTo(ChunkingSignature.of(second));
+    }
+
+    @Test
     void nonSemanticSignatureIgnoresEmbeddingModelIdentity() {
         RagProperties first = new RagProperties();
         first.getEmbedding().setModel("model-a");
