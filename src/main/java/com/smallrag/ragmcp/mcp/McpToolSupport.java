@@ -1,21 +1,54 @@
 package com.smallrag.ragmcp.mcp;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * MCP 工具类共享的异常收敛与文本截断助手。
  *
- * <p>三个工具类（{@code RagMcpTools}、{@code TagMcpTools}、{@code RetentionMcpTools}）
- * 都以 {@code {"error": "..."}} JSON 收敛运行期故障，此处的实现保持原有输出格式不变。
+ * <p>各工具类（{@code RagMcpTools}、{@code TagMcpTools}、{@code RetentionMcpTools}、
+ * {@code RagChatMcpTools}）都以 {@code {"error": "..."}} JSON 收敛运行期故障，
+ * 此处的实现保持原有输出格式不变；{@link #call} 统一了各工具的日志与收敛策略。
  *
  * @author zjk
  */
 final class McpToolSupport {
 
+    private static final Logger log = LoggerFactory.getLogger(McpToolSupport.class);
+
     private McpToolSupport() {
+    }
+
+    /**
+     * 执行工具主体并收敛异常。
+     *
+     * <p>参数/状态类异常（{@link IllegalArgumentException}、{@link IllegalStateException}）
+     * 直接透出原始 message（用户可据此修正输入或稍后重试）；其余异常返回
+     * {@code "<action>失败: <根因>"}，避免把无意义的包装信息丢给客户端。
+     *
+     * @param objectMapper JSON 序列化器
+     * @param action       动作名，用于错误前缀与日志（如“入库”“检索”）
+     * @param body         工具主体
+     * @return 工具主体的返回值，或收敛后的错误 JSON
+     */
+    static String call(ObjectMapper objectMapper, String action, Supplier<String> body) {
+        try {
+            return body.get();
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            log.debug("MCP {} 参数/状态错误: {}", action, e.toString());
+            return error(objectMapper, e.getMessage());
+        } catch (Exception e) {
+            log.warn("MCP {} 失败: 原因={}", action, e.toString());
+            return error(objectMapper, action + "失败: " + rootMessage(e));
+        }
     }
 
     /**
@@ -38,12 +71,16 @@ final class McpToolSupport {
     /**
      * 取异常链最深层的原因信息。
      *
+     * <p>按对象身份去重，成环的 cause 链（A→B→A）也能终止。
+     *
      * @param throwable 异常
      * @return 根因信息；为空时退回根因类型名
      */
     static String rootMessage(Throwable throwable) {
         Throwable cause = throwable;
-        while (cause.getCause() != null && cause.getCause() != cause) {
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        seen.add(cause);
+        while (cause.getCause() != null && seen.add(cause.getCause())) {
             cause = cause.getCause();
         }
         String message = cause.getMessage();

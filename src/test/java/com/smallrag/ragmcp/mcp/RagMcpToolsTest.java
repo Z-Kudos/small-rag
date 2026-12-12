@@ -145,10 +145,59 @@ class RagMcpToolsTest {
 
     @Test
     void deleteReturnsDeletedFlag() {
+        when(ragService.delete("doc-1"))
+                .thenReturn(new RagService.DeleteResult(true, RagService.ArchiveStatus.DELETED));
+
         assertThat(tools.ragDelete("doc-1"))
                 .contains("\"documentId\":\"doc-1\"")
                 .contains("\"deleted\":true");
         verify(ragService).delete("doc-1");
+        verify(sourceSyncService).removeFromState("doc-1");
+    }
+
+    @Test
+    void deleteReceiptReportsArchiveStatus() {
+        when(ragService.delete("doc-1"))
+                .thenReturn(new RagService.DeleteResult(true, RagService.ArchiveStatus.DELETED))
+                .thenReturn(new RagService.DeleteResult(false, RagService.ArchiveStatus.NOT_FOUND))
+                .thenReturn(new RagService.DeleteResult(false, RagService.ArchiveStatus.DISABLED))
+                .thenReturn(new RagService.DeleteResult(true, RagService.ArchiveStatus.FAILED));
+
+        assertThat(tools.ragDelete("doc-1")).contains("\"archiveStatus\":\"deleted\"");
+        assertThat(tools.ragDelete("doc-1")).contains("\"archiveStatus\":\"not-found\"");
+        assertThat(tools.ragDelete("doc-1")).contains("\"archiveStatus\":\"disabled\"");
+        assertThat(tools.ragDelete("doc-1")).contains("\"archiveStatus\":\"failed\"");
+    }
+
+    @Test
+    void queryConvergesContextFailureToPlainText() {
+        when(ragService.query("q", null, null, null)).thenThrow(
+                new RuntimeException("上下文拼装失败", new IllegalStateException("metadata 为空")));
+
+        String result = tools.ragQuery("q", null, null, null);
+
+        assertThat(result)
+                .contains("查询失败")
+                .contains("metadata 为空")
+                .doesNotContain("\"error\"");
+    }
+
+    @Test
+    void updateValidationErrorHasNoPrefix() {
+        when(ragService.update("doc-1", "text", null)).thenThrow(
+                new IllegalArgumentException("归档文档不存在: doc-1"));
+
+        assertThat(tools.ragUpdate("doc-1", "text", null))
+                .isEqualTo("{\"error\":\"归档文档不存在: doc-1\"}");
+    }
+
+    @Test
+    void editChunkDescriptionRejectsNull() throws Exception {
+        java.lang.reflect.Method method = RagMcpTools.class.getMethod(
+                "ragEditChunk", String.class, String.class, String.class);
+
+        assertThat(method.getAnnotation(org.springframework.ai.mcp.annotation.McpTool.class).description())
+                .contains("空串清空、null 拒绝");
     }
 
     @Test

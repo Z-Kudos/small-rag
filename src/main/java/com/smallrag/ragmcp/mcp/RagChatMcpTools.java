@@ -45,16 +45,13 @@ public class RagChatMcpTools {
             @McpToolParam(description = "分类过滤（单值），可用 rag_list_tags 查看", required = false) String category) {
         log.debug("MCP rag_chat 调用，sessionId={}, question={}, topK={}, tags={}, category={}",
                 sessionId, question, topK, tags, category);
-        try {
+        return McpToolSupport.call(objectMapper, "对话", () -> {
             ChatService.ChatResult result = chatService.chat(sessionId, question, topK, tags, category);
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("answer", result.answer());
             data.put("sessionId", result.sessionId());
             data.put("sources", result.sources());
             return objectMapper.writeValueAsString(data);
-        } catch (Exception e) {
-            log.warn("MCP rag_chat 失败: 原因={}", McpToolSupport.rootMessage(e));
-            return McpToolSupport.error(objectMapper, "对话失败: " + McpToolSupport.rootMessage(e));
-        }
+        });
     }
 }

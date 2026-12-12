@@ -30,7 +30,7 @@ import java.util.Set;
  *
  * <p>方法上的 Javadoc 与 {@code @McpTool} 描述会作为工具说明提供给 Agent。
  * 所有运行期故障都收敛为 {@code {"error": "..."}} JSON，避免客户端收到协议层异常。
- * 例外：{@code rag_query} 由 {@code RagService} 收敛，成功与失败均为纯文本。
+ * 例外：{@code rag_query} 保持纯文本契约，失败时返回纯文本提示。
  *
  * @author zjk
  */
@@ -61,7 +61,12 @@ public class RagMcpTools {
             @McpToolParam(description = "标签列表，命中任一即保留；可用 rag_list_tags 查看可用标签", required = false) List<String> tags,
             @McpToolParam(description = "分类过滤（单值），可用 rag_list_tags 查看", required = false) String category) {
         log.debug("MCP rag_query 调用，query={}, topK={}, tags={}, category={}", query, topK, tags, category);
-        return ragService.query(query, topK, tags, category);
+        try {
+            return ragService.query(query, topK, tags, category);
+        } catch (Exception e) {
+            log.warn("MCP rag_query 失败: 原因={}", e.toString());
+            return "查询失败: " + McpToolSupport.rootMessage(e);
+        }
     }
 
     /**
@@ -85,31 +90,30 @@ public class RagMcpTools {
             @McpToolParam(description = "分类过滤（单值），可用 rag_list_tags 查看", required = false) String category) {
         log.debug("MCP rag_search 调用，query={}, topK={}, expand={}, expandGraph={}, tags={}, category={}",
                 query, topK, expand, expandGraph, tags, category);
-        try {
-            List<Document> documents = ragService.search(query, topK, !Boolean.FALSE.equals(expand), tags, category);
-            List<Map<String, Object>> hits = new ArrayList<>(documents.size());
-            for (Document document : documents) {
-                Map<String, Object> hit = new LinkedHashMap<>();
-                hit.put("id", document.getId());
-                hit.put("score", document.getScore());
-                hit.put("text", document.getText());
-                hit.put("metadata", document.getMetadata());
-                hits.add(hit);
+        return McpToolSupport.call(objectMapper, "检索", () -> {
+            try {
+                List<Document> documents = ragService.search(query, topK, !Boolean.FALSE.equals(expand), tags, category);
+                List<Map<String, Object>> hits = new ArrayList<>(documents.size());
+                for (Document document : documents) {
+                    Map<String, Object> hit = new LinkedHashMap<>();
+                    hit.put("id", document.getId());
+                    hit.put("score", document.getScore());
+                    hit.put("text", document.getText());
+                    hit.put("metadata", document.getMetadata());
+                    hits.add(hit);
+                }
+                Map<String, Object> data = new LinkedHashMap<>();
+                data.put("query", query);
+                data.put("hitCount", hits.size());
+                data.put("hits", hits);
+                if (Boolean.TRUE.equals(expandGraph)) {
+                    data.put("graph", searchGraph(hits));
+                }
+                return objectMapper.writeValueAsString(data);
+            } catch (QueryUnavailableException e) {
+                return McpToolSupport.error(objectMapper, e.getMessage());
             }
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("query", query);
-            data.put("hitCount", hits.size());
-            data.put("hits", hits);
-            if (Boolean.TRUE.equals(expandGraph)) {
-                data.put("graph", searchGraph(hits));
-            }
-            return objectMapper.writeValueAsString(data);
-        } catch (QueryUnavailableException e) {
-            return McpToolSupport.error(objectMapper, e.getMessage());
-        } catch (Exception e) {
-            log.warn("MCP rag_search 失败: query={}, 原因={}", query, e.toString());
-            return McpToolSupport.error(objectMapper, "检索失败: " + McpToolSupport.rootMessage(e));
-        }
+        });
     }
 
     /**
@@ -124,14 +128,7 @@ public class RagMcpTools {
             @McpToolParam(description = "要入库的文本", required = true) String text,
             @McpToolParam(description = "文档元数据键值对，可为空", required = false) Map<String, String> metadata) {
         log.debug("MCP rag_ingest 调用，textLength={}", text == null ? 0 : text.length());
-        try {
-            return ingestResult(ragService.ingest(text, metadata));
-        } catch (IllegalArgumentException e) {
-            return McpToolSupport.error(objectMapper, e.getMessage());
-        } catch (Exception e) {
-            log.warn("MCP rag_ingest 失败: 原因={}", e.toString());
-            return McpToolSupport.error(objectMapper, "入库失败: " + McpToolSupport.rootMessage(e));
-        }
+        return McpToolSupport.call(objectMapper, "入库", () -> ingestResult(ragService.ingest(text, metadata)));
     }
 
     /**
@@ -148,12 +145,8 @@ public class RagMcpTools {
             @McpToolParam(description = "新的完整文本", required = true) String text,
             @McpToolParam(description = "新元数据；不传则保留原元数据", required = false) Map<String, String> metadata) {
         log.debug("MCP rag_update 调用，documentId={}, textLength={}", documentId, text == null ? 0 : text.length());
-        try {
-            return ingestResult(ragService.update(documentId, text, metadata));
-        } catch (Exception e) {
-            log.warn("MCP rag_update 失败: documentId={}, 原因={}", documentId, e.toString());
-            return McpToolSupport.error(objectMapper, "更新失败: " + McpToolSupport.rootMessage(e));
-        }
+        return McpToolSupport.call(objectMapper, "更新",
+                () -> ingestResult(ragService.update(documentId, text, metadata)));
     }
 
     /**
@@ -166,17 +159,15 @@ public class RagMcpTools {
     public String ragDelete(
             @McpToolParam(description = "文档 id（UUID）", required = true) String documentId) {
         log.debug("MCP rag_delete 调用，documentId={}", documentId);
-        try {
-            ragService.delete(documentId);
+        return McpToolSupport.call(objectMapper, "删除", () -> {
+            RagService.DeleteResult result = ragService.delete(documentId);
             sourceSyncService.removeFromState(documentId);
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("documentId", documentId);
             data.put("deleted", true);
+            data.put("archiveStatus", archiveStatus(result.archiveStatus()));
             return objectMapper.writeValueAsString(data);
-        } catch (Exception e) {
-            log.warn("MCP rag_delete 失败: documentId={}, 原因={}", documentId, e.toString());
-            return McpToolSupport.error(objectMapper, "删除失败: " + McpToolSupport.rootMessage(e));
-        }
+        });
     }
 
     /**
@@ -191,12 +182,8 @@ public class RagMcpTools {
             @McpToolParam(description = "每页数量，默认 20，最大 100", required = false) Integer limit,
             @McpToolParam(description = "偏移量，默认 0", required = false) Integer offset) {
         log.debug("MCP rag_list 调用，limit={}, offset={}", limit, offset);
-        try {
-            return objectMapper.writeValueAsString(ragService.listDocuments(limit, offset));
-        } catch (Exception e) {
-            log.warn("MCP rag_list 失败: 原因={}", e.toString());
-            return McpToolSupport.error(objectMapper, "查询失败: " + McpToolSupport.rootMessage(e));
-        }
+        return McpToolSupport.call(objectMapper, "查询",
+                () -> objectMapper.writeValueAsString(ragService.listDocuments(limit, offset)));
     }
 
     /**
@@ -209,18 +196,15 @@ public class RagMcpTools {
     public String ragReindex(
             @McpToolParam(description = "文档 id（UUID）；不传表示异步重建全部，空白串会被拒绝", required = false) String documentId) {
         log.debug("MCP rag_reindex 调用，documentId={}", documentId);
-        try {
-            if (documentId != null && documentId.isBlank()) {
-                return McpToolSupport.error(objectMapper, "documentId 空白时请改为不传该参数（不传表示异步重建全部）");
-            }
+        if (documentId != null && documentId.isBlank()) {
+            return McpToolSupport.error(objectMapper, "documentId 空白时请改为不传该参数（不传表示异步重建全部）");
+        }
+        return McpToolSupport.call(objectMapper, "重建", () -> {
             if (documentId == null) {
                 return objectMapper.writeValueAsString(reindexTaskService.submit("reindex", false));
             }
             return ingestResult(ragService.reindexDocument(documentId));
-        } catch (Exception e) {
-            log.warn("MCP rag_reindex 失败: documentId={}, 原因={}", documentId, e.toString());
-            return McpToolSupport.error(objectMapper, "重建失败: " + McpToolSupport.rootMessage(e));
-        }
+        });
     }
 
     /**
@@ -236,12 +220,8 @@ public class RagMcpTools {
         if (!Boolean.TRUE.equals(confirm)) {
             return McpToolSupport.error(objectMapper, "必须传 confirm=true 才能执行全量重建");
         }
-        try {
-            return objectMapper.writeValueAsString(reindexTaskService.submit("rebuild", true));
-        } catch (Exception e) {
-            log.warn("MCP rag_rebuild 失败: 原因={}", e.toString());
-            return McpToolSupport.error(objectMapper, "全量重建失败: " + McpToolSupport.rootMessage(e));
-        }
+        return McpToolSupport.call(objectMapper, "全量重建",
+                () -> objectMapper.writeValueAsString(reindexTaskService.submit("rebuild", true)));
     }
 
     /**
@@ -256,14 +236,9 @@ public class RagMcpTools {
     public String ragTaskStatus(
             @McpToolParam(description = "任务 id；为空表示最近一次重建任务", required = false) String taskId) {
         log.debug("MCP rag_task_status 调用，taskId={}", taskId);
-        try {
-            return reindexTaskService.status(taskId)
-                    .map(objectMapper::writeValueAsString)
-                    .orElseGet(() -> objectMapper.writeValueAsString(Map.of("status", "IDLE")));
-        } catch (Exception e) {
-            log.warn("MCP rag_task_status 失败: taskId={}, 原因={}", taskId, e.toString());
-            return McpToolSupport.error(objectMapper, "查询任务失败: " + McpToolSupport.rootMessage(e));
-        }
+        return McpToolSupport.call(objectMapper, "查询任务", () -> reindexTaskService.status(taskId)
+                .map(objectMapper::writeValueAsString)
+                .orElseGet(() -> objectMapper.writeValueAsString(Map.of("status", "IDLE"))));
     }
 
     /**
@@ -276,12 +251,8 @@ public class RagMcpTools {
     public String ragTaskCancel(
             @McpToolParam(description = "任务 id；为空表示最近一次重建任务", required = false) String taskId) {
         log.debug("MCP rag_task_cancel 调用，taskId={}", taskId);
-        try {
-            return objectMapper.writeValueAsString(reindexTaskService.cancel(taskId));
-        } catch (Exception e) {
-            log.warn("MCP rag_task_cancel 失败: taskId={}, 原因={}", taskId, e.toString());
-            return McpToolSupport.error(objectMapper, "取消任务失败: " + McpToolSupport.rootMessage(e));
-        }
+        return McpToolSupport.call(objectMapper, "取消任务",
+                () -> objectMapper.writeValueAsString(reindexTaskService.cancel(taskId)));
     }
 
     /**
@@ -294,12 +265,8 @@ public class RagMcpTools {
     public String ragTaskResume(
             @McpToolParam(description = "任务 id；为空表示最近一次重建任务", required = false) String taskId) {
         log.debug("MCP rag_task_resume 调用，taskId={}", taskId);
-        try {
-            return objectMapper.writeValueAsString(reindexTaskService.resume(taskId));
-        } catch (Exception e) {
-            log.warn("MCP rag_task_resume 失败: taskId={}, 原因={}", taskId, e.toString());
-            return McpToolSupport.error(objectMapper, "续接任务失败: " + McpToolSupport.rootMessage(e));
-        }
+        return McpToolSupport.call(objectMapper, "续接任务",
+                () -> objectMapper.writeValueAsString(reindexTaskService.resume(taskId)));
     }
 
     /**
@@ -313,12 +280,8 @@ public class RagMcpTools {
     public String ragSyncSources(
             @McpToolParam(description = "true 时忽略文件指纹强制重新切分；默认 false（仅处理新增/变更文件）", required = false) Boolean force) {
         log.debug("MCP rag_sync_sources 调用，force={}", force);
-        try {
-            return objectMapper.writeValueAsString(sourceSyncService.syncAsync(Boolean.TRUE.equals(force)));
-        } catch (Exception e) {
-            log.warn("MCP rag_sync_sources 失败: 原因={}", e.toString());
-            return McpToolSupport.error(objectMapper, "目录导入失败: " + McpToolSupport.rootMessage(e));
-        }
+        return McpToolSupport.call(objectMapper, "目录导入",
+                () -> objectMapper.writeValueAsString(sourceSyncService.syncAsync(Boolean.TRUE.equals(force))));
     }
 
     /**
@@ -329,12 +292,8 @@ public class RagMcpTools {
     @McpTool(name = "rag_sync_status", description = "查询目录导入状态：是否启用/运行/排队、最近一次触发、扫描统计与错误")
     public String ragSyncStatus() {
         log.debug("MCP rag_sync_status 调用");
-        try {
-            return objectMapper.writeValueAsString(sourceSyncService.status());
-        } catch (Exception e) {
-            log.warn("MCP rag_sync_status 失败: 原因={}", e.toString());
-            return McpToolSupport.error(objectMapper, "查询目录导入状态失败: " + McpToolSupport.rootMessage(e));
-        }
+        return McpToolSupport.call(objectMapper, "查询目录导入状态",
+                () -> objectMapper.writeValueAsString(sourceSyncService.status()));
     }
 
     private String ingestResult(RagService.IngestResult result) {
@@ -343,6 +302,15 @@ public class RagMcpTools {
         data.put("chunkCount", result.chunkCount());
         data.put("parentCount", result.parentCount());
         return objectMapper.writeValueAsString(data);
+    }
+
+    private static String archiveStatus(RagService.ArchiveStatus status) {
+        return switch (status) {
+            case DELETED -> "deleted";
+            case NOT_FOUND -> "not-found";
+            case DISABLED -> "disabled";
+            case FAILED -> "failed";
+        };
     }
 
     /**
@@ -359,7 +327,7 @@ public class RagMcpTools {
         if (documentId == null || documentId.isBlank()) {
             return McpToolSupport.error(objectMapper, "documentId 不能为空");
         }
-        try {
+        return McpToolSupport.call(objectMapper, "列出 chunk", () -> {
             List<ChunkSummary> chunks = chunkCatalog.listChunks(documentId);
             int effective = limit == null ? 200 : Math.max(1, Math.min(500, limit));
             List<Map<String, Object>> items = new ArrayList<>(Math.min(chunks.size(), effective));
@@ -388,10 +356,7 @@ public class RagMcpTools {
                     "count", items.size(),
                     "truncated", chunks.size() > items.size(),
                     "chunks", items));
-        } catch (Exception e) {
-            log.warn("MCP rag_chunks 失败: documentId={}, 原因={}", documentId, e.toString());
-            return McpToolSupport.error(objectMapper, "列出 chunk 失败: " + McpToolSupport.rootMessage(e));
-        }
+        });
     }
 
     /**
@@ -408,7 +373,7 @@ public class RagMcpTools {
             @McpToolParam(description = "种子节点：doc:<uuid>、chunk:<pointId>、section|<docId>|<headingPath>，或裸文档 UUID/heading_path", required = true) String seed,
             @McpToolParam(description = "扩展步数，默认 1，最大 2", required = false) Integer depth,
             @McpToolParam(description = "节点数上限，默认 500，最大 5000", required = false) Integer limit) {
-        try {
+        return McpToolSupport.call(objectMapper, "图查询", () -> {
             int effectiveLimit = limit == null ? 500 : Math.max(1, Math.min(5000, limit));
             Optional<ChunkGraph.BuildResult> graph = ChunkGraph.expandFromCatalog(
                     chunkCatalog, seed, depth == null ? 1 : depth, effectiveLimit);
@@ -420,10 +385,7 @@ public class RagMcpTools {
                 return objectMapper.writeValueAsString(Map.of("note", "知识库为空"));
             }
             return McpToolSupport.error(objectMapper, "seed 不匹配任何节点: " + seed);
-        } catch (Exception e) {
-            log.warn("MCP rag_graph 失败: seed={}, 原因={}", seed, e.toString());
-            return McpToolSupport.error(objectMapper, "图查询失败: " + McpToolSupport.rootMessage(e));
-        }
+        });
     }
 
     /**
@@ -435,7 +397,7 @@ public class RagMcpTools {
     @McpTool(name = "rag_graph_export", description = "导出全库切片图 JSON（documents/sections/chunks 三层 + contains/section/parent_of/links_to 边），供外部可视化")
     public String ragGraphExport(
             @McpToolParam(description = "节点数上限，默认 1000，最大 5000", required = false) Integer limit) {
-        try {
+        return McpToolSupport.call(objectMapper, "图导出", () -> {
             ChunkGraph.BuildResult full = ChunkGraph.build(chunkCatalog.listChunks(null));
             int effectiveLimit = limit == null ? 1000 : Math.max(1, Math.min(5000, limit));
             boolean truncated = full.nodes().size() > effectiveLimit;
@@ -454,10 +416,7 @@ public class RagMcpTools {
             out.put("warnings", full.warnings());
             out.put("truncated", truncated);
             return objectMapper.writeValueAsString(out);
-        } catch (Exception e) {
-            log.warn("MCP rag_graph_export 失败: 原因={}", e.toString());
-            return McpToolSupport.error(objectMapper, "图导出失败: " + McpToolSupport.rootMessage(e));
-        }
+        });
     }
 
     /**
@@ -469,14 +428,8 @@ public class RagMcpTools {
     @McpTool(name = "rag_get_chunk", description = "读取单个 chunk 的正文与元数据；编辑前必读，用于生成 expectedText")
     public String ragGetChunk(
             @McpToolParam(description = "chunk 点 id（pointId），来自 rag_chunks / rag_search 的 id", required = true) String pointId) {
-        try {
-            return chunkEditService.getChunk(pointId);
-        } catch (IllegalArgumentException e) {
-            return McpToolSupport.error(objectMapper, e.getMessage());
-        } catch (Exception e) {
-            log.warn("MCP rag_get_chunk 失败: pointId={}, 原因={}", pointId, e.toString());
-            return McpToolSupport.error(objectMapper, "读取 chunk 失败: " + McpToolSupport.rootMessage(e));
-        }
+        return McpToolSupport.call(objectMapper, "读取 chunk",
+                () -> chunkEditService.getChunk(pointId));
     }
 
     /**
@@ -485,23 +438,17 @@ public class RagMcpTools {
      * <p>{@code expectedText} 非空时必须与当前 chunk 内容一致，否则拒绝；用于防止基于过期快照覆盖更新的内容。
      *
      * @param pointId     目标 chunk 的点 id
-     * @param newText     要替换的新正文（可为空串，代表删除该片段内容）
+     * @param newText     要替换的新正文（空串代表清空该片段，null 会被拒绝）
      * @param expectedText 非空时必须与当前 chunk 内容完全一致；不一致返回错误并附当前内容
      * @return 包含 documentId、chunkCount、parentCount、chunkingSignature 的 JSON 回执
      */
-    @McpTool(name = "rag_edit_chunk", description = "编辑 chunk 正文：expectedText 非空时必须与当前内容一致，不传则直接覆盖（建议先 rag_get_chunk 读取当前内容）；newText 为空等价清空该片段，无 confirm 门；回写归档后按当前切分签名整篇重切")
+    @McpTool(name = "rag_edit_chunk", description = "编辑 chunk 正文：expectedText 非空时必须与当前内容一致，不传则直接覆盖（建议先 rag_get_chunk 读取当前内容）；newText 空串清空、null 拒绝，无 confirm 门；回写归档后按当前切分签名整篇重切")
     public String ragEditChunk(
             @McpToolParam(description = "目标 chunk 的 pointId（来自 rag_chunks / rag_get_chunk）", required = true) String pointId,
-            @McpToolParam(description = "要替换的新正文（可为空串代表清空该片段）", required = true) String newText,
+            @McpToolParam(description = "要替换的新正文（空串代表清空该片段，null 会被拒绝）", required = true) String newText,
             @McpToolParam(description = "非空时必须与当前 chunk 内容完全一致；不一致则拒绝并返回当前内容", required = false) String expectedText) {
-        try {
-            return chunkEditService.editChunk(pointId, newText, expectedText);
-        } catch (IllegalArgumentException | IllegalStateException e) {
-            return McpToolSupport.error(objectMapper, e.getMessage());
-        } catch (Exception e) {
-            log.warn("MCP rag_edit_chunk 失败: pointId={}, 原因={}", pointId, e.toString());
-            return McpToolSupport.error(objectMapper, "编辑 chunk 失败: " + McpToolSupport.rootMessage(e));
-        }
+        return McpToolSupport.call(objectMapper, "编辑 chunk",
+                () -> chunkEditService.editChunk(pointId, newText, expectedText));
     }
 
     /**
@@ -519,14 +466,8 @@ public class RagMcpTools {
             @McpToolParam(description = "目标 chunk 的 pointId", required = true) String pointId,
             @McpToolParam(description = "必须为 true 才执行删除；否则返回错误说明", required = true) Boolean confirm,
             @McpToolParam(description = "非空时必须与当前 chunk 内容完全一致；不一致则拒绝并返回当前内容", required = false) String expectedText) {
-        try {
-            return chunkEditService.deleteChunk(pointId, Boolean.TRUE.equals(confirm), expectedText);
-        } catch (IllegalArgumentException | IllegalStateException e) {
-            return McpToolSupport.error(objectMapper, e.getMessage());
-        } catch (Exception e) {
-            log.warn("MCP rag_delete_chunk 失败: pointId={}, 原因={}", pointId, e.toString());
-            return McpToolSupport.error(objectMapper, "删除 chunk 失败: " + McpToolSupport.rootMessage(e));
-        }
+        return McpToolSupport.call(objectMapper, "删除 chunk",
+                () -> chunkEditService.deleteChunk(pointId, Boolean.TRUE.equals(confirm), expectedText));
     }
 
     private String graphJson(ChunkGraph.BuildResult result) {

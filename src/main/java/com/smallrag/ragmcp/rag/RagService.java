@@ -437,17 +437,29 @@ public class RagService {
 
     /**
      * 删除文档的全部向量与原文归档。
+     *
+     * @param documentId 文档 id
+     * @return 删除结果：归档中是否存在该文档，以及归档删除状态
      */
-    public void delete(String documentId) {
+    public DeleteResult delete(String documentId) {
         // 廉价参数校验先于门控
         requireDocumentId(documentId);
         IndexActivityGuard.Lease lease = gateWrite("delete");
         try {
             vectorStore.delete(new FilterExpressionBuilder().eq("doc_id", documentId).build());
-            if (!documentArchive.delete(documentId)) {
+            boolean archiveEnabled = documentArchive.isEnabled();
+            boolean documentExisted = archiveEnabled && documentArchive.find(documentId).isPresent();
+            ArchiveStatus archiveStatus;
+            if (!archiveEnabled) {
+                archiveStatus = ArchiveStatus.DISABLED;
+            } else if (documentArchive.delete(documentId)) {
+                archiveStatus = documentExisted ? ArchiveStatus.DELETED : ArchiveStatus.NOT_FOUND;
+            } else {
+                archiveStatus = ArchiveStatus.FAILED;
                 log.warn("删除文档时归档删除失败，摘要索引可能残留幽灵条目: docId={}", documentId);
             }
-            log.info("文档已删除: docId={}", documentId);
+            log.info("文档已删除: docId={}, archiveStatus={}", documentId, archiveStatus);
+            return new DeleteResult(documentExisted, archiveStatus);
         } finally {
             releaseWrite(lease);
         }
@@ -1160,6 +1172,29 @@ public class RagService {
      * @param parentCount 父块数；非 Parent-Child 策略为 0
      */
     public record IngestResult(String documentId, int chunkCount, int parentCount) {
+    }
+
+    /**
+     * 归档删除状态。
+     */
+    public enum ArchiveStatus {
+        /** 归档中存在该文档且已删除 */
+        DELETED,
+        /** 归档中没有该文档（向量已删除，无原文可删） */
+        NOT_FOUND,
+        /** 归档未启用，未执行归档删除 */
+        DISABLED,
+        /** 归档删除失败，摘要索引可能残留幽灵条目 */
+        FAILED
+    }
+
+    /**
+     * 删除结果。
+     *
+     * @param documentExisted 归档启用时该文档是否存在于归档；归档禁用时为 false
+     * @param archiveStatus   归档删除状态
+     */
+    public record DeleteResult(boolean documentExisted, ArchiveStatus archiveStatus) {
     }
 
     /**

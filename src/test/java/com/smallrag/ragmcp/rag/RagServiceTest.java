@@ -579,14 +579,66 @@ class RagServiceTest {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();
         DocumentArchive archive = mock(DocumentArchive.class);
+        when(archive.isEnabled()).thenReturn(true);
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
                 chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
         String documentId = UUID.randomUUID().toString();
+        when(archive.find(documentId)).thenReturn(Optional.of(new ArchivedDocument(
+                documentId, "旧文本", Map.of("source", "handbook"), "sig", "t1")));
+        when(archive.delete(documentId)).thenReturn(true);
 
-        service.delete(documentId);
+        RagService.DeleteResult result = service.delete(documentId);
 
         verify(vectorStore).delete(any(Filter.Expression.class));
         verify(archive).delete(documentId);
+        assertThat(result.documentExisted()).isTrue();
+        assertThat(result.archiveStatus()).isEqualTo(RagService.ArchiveStatus.DELETED);
+    }
+
+    @Test
+    void deleteReportsNotFoundWhenArchiveEntryMissing() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.delete("11111111-1111-1111-1111-111111111111")).thenReturn(true);
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
+                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
+
+        RagService.DeleteResult result = service.delete("11111111-1111-1111-1111-111111111111");
+
+        assertThat(result.documentExisted()).isFalse();
+        assertThat(result.archiveStatus()).isEqualTo(RagService.ArchiveStatus.NOT_FOUND);
+    }
+
+    @Test
+    void deleteReportsDisabledWhenArchiveDisabled() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
+                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
+
+        RagService.DeleteResult result = service.delete("22222222-2222-2222-2222-222222222222");
+
+        assertThat(result.documentExisted()).isFalse();
+        assertThat(result.archiveStatus()).isEqualTo(RagService.ArchiveStatus.DISABLED);
+        verify(archive, never()).delete(anyString());
+    }
+
+    @Test
+    void deleteReportsFailedWhenArchiveDeleteFails() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.delete("33333333-3333-3333-3333-333333333333")).thenReturn(false);
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
+                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
+
+        RagService.DeleteResult result = service.delete("33333333-3333-3333-3333-333333333333");
+
+        assertThat(result.archiveStatus()).isEqualTo(RagService.ArchiveStatus.FAILED);
     }
 
     @Test

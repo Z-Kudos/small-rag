@@ -2,7 +2,6 @@ package com.smallrag.ragmcp.mcp;
 
 import com.smallrag.ragmcp.rag.retention.RetentionCleanupService;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.mcp.annotation.McpTool;
 import org.springframework.ai.mcp.annotation.McpToolParam;
 import tools.jackson.databind.ObjectMapper;
@@ -16,7 +15,6 @@ import tools.jackson.databind.ObjectMapper;
  * @author zjk
  */
 @RequiredArgsConstructor
-@Slf4j
 public class RetentionMcpTools {
 
     private final RetentionCleanupService cleanupService;
@@ -39,13 +37,9 @@ public class RetentionMcpTools {
         if (!preview && !Boolean.TRUE.equals(confirm)) {
             return McpToolSupport.error(objectMapper, "实际删除必须显式传 confirm=true（或保持 dryRun=true 先预演）");
         }
-        try {
-            Long override = ttlSeconds != null && ttlSeconds > 0 ? ttlSeconds.longValue() : null;
-            return objectMapper.writeValueAsString(cleanupService.cleanup(preview, override));
-        } catch (Exception e) {
-            log.warn("MCP rag_cleanup_expired 失败: 原因={}", e.toString());
-            return McpToolSupport.error(objectMapper, "清理失败: " + McpToolSupport.rootMessage(e));
-        }
+        Long override = ttlSeconds != null && ttlSeconds > 0 ? ttlSeconds.longValue() : null;
+        return McpToolSupport.call(objectMapper, "清理",
+                () -> objectMapper.writeValueAsString(cleanupService.cleanup(preview, override)));
     }
 
     /**
@@ -55,11 +49,7 @@ public class RetentionMcpTools {
      */
     @McpTool(name = "rag_retention_status", description = "查询向量数据有效期配置（启用状态、TTL、间隔、是否删归档）与最近一次清理统计")
     public String ragRetentionStatus() {
-        try {
-            return objectMapper.writeValueAsString(cleanupService.status());
-        } catch (Exception e) {
-            log.warn("MCP rag_retention_status 失败: 原因={}", e.toString());
-            return McpToolSupport.error(objectMapper, "查询有效期状态失败: " + McpToolSupport.rootMessage(e));
-        }
+        return McpToolSupport.call(objectMapper, "查询有效期状态",
+                () -> objectMapper.writeValueAsString(cleanupService.status()));
     }
 }

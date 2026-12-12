@@ -11,6 +11,7 @@ import java.lang.reflect.Method;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -44,6 +45,14 @@ class TagMcpToolsTest {
                 org.mockito.ArgumentMatchers.anyString(),
                 org.mockito.ArgumentMatchers.anyString(),
                 org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void setTagsRequiresAtLeastOneField() {
+        assertThat(tools.ragSetTags("doc-1", null, null))
+                .contains("\"error\"")
+                .contains("tags 与 category 至少需要一个");
+        verifyNoInteractions(tagService);
     }
 
     @Test
