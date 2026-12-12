@@ -13,6 +13,7 @@ import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.ClosedWatchServiceException;
 import java.nio.file.FileSystems;
@@ -29,6 +30,7 @@ import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -276,12 +278,27 @@ public class SourceSyncService {
                         candidate.path(), BasicFileAttributes.class);
                 long size = attributes.size();
                 long modified = attributes.lastModifiedTime().toMillis();
-                String sha256 = sha256(Files.readAllBytes(candidate.path()));
+                // 流式摘要：此路径不经过 max-file-bytes 限流，不能把整个文件读进内存
+                String sha256 = sha256(candidate.path());
                 SourceStateStore.IgnoredFile tombstone = new SourceStateStore.IgnoredFile(
                         documentId, candidate.rootKey(), candidate.rootPath(), candidate.file(),
                         size, modified, sha256);
-                stateStore.save(new SourceStateStore.State(Map.of(),
-                        Map.of(candidate.key(), tombstone)));
+                // 保存前复查：期间并发同步可能已写入状态，合并而不是覆盖
+                SourceStateStore.Snapshot latest = stateStore.load();
+                SourceStateStore.State state;
+                if (latest.present()) {
+                    Map<String, SourceStateStore.FileState> files =
+                            new LinkedHashMap<>(latest.state().files());
+                    Map<String, SourceStateStore.IgnoredFile> ignored =
+                            new LinkedHashMap<>(latest.state().ignored());
+                    files.remove(candidate.key());
+                    ignored.put(candidate.key(), tombstone);
+                    state = new SourceStateStore.State(files, ignored);
+                } else {
+                    state = new SourceStateStore.State(Map.of(),
+                            Map.of(candidate.key(), tombstone));
+                }
+                stateStore.save(state);
                 log.info("目录导入状态缺失，已按源文件指纹留下墓碑: docId={}, file={}",
                         documentId, candidate.file());
             } catch (Exception e) {
@@ -804,6 +821,26 @@ public class SourceSyncService {
         } catch (Exception e) {
             throw new IllegalStateException("计算源文件 SHA-256 失败", e);
         }
+    }
+
+    /**
+     * 流式计算文件 SHA-256：固定缓冲区，不随文件大小增长内存占用。
+     */
+    private static String sha256(Path path) throws IOException {
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("计算源文件 SHA-256 失败", e);
+        }
+        try (InputStream in = Files.newInputStream(path)) {
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                digest.update(buffer, 0, read);
+            }
+        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 
     private static String rootMessage(Throwable throwable) {

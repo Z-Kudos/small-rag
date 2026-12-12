@@ -150,7 +150,7 @@ public class RetentionCleanupService {
                 if (expired >= limit && limit > 0) {
                     break;
                 }
-                if (!isExpired(summary, cutoff)) {
+                if (!isExpired(summary, cutoff, retention.isDeleteArchive())) {
                     continue;
                 }
                 expired++;
@@ -203,7 +203,7 @@ public class RetentionCleanupService {
         return status;
     }
 
-    private static boolean isExpired(ArchivedDocumentSummary summary, Instant cutoff) {
+    private static boolean isExpired(ArchivedDocumentSummary summary, Instant cutoff, boolean deleteArchive) {
         if (summary.updatedAt() == null || summary.updatedAt().isBlank()) {
             return false;
         }
@@ -215,10 +215,13 @@ public class RetentionCleanupService {
                     summary.documentId(), summary.updatedAt());
             return false;
         }
-        Instant vectorsDeletedAt = parseMarker(summary.metadata());
-        if (vectorsDeletedAt != null && !updatedAt.isAfter(vectorsDeletedAt)) {
-            // 向量已删且归档未再刷新（重新入库 / 重切会更新 updatedAt）：跳过，防止饿死其他过期文档
-            return false;
+        if (!deleteArchive) {
+            Instant vectorsDeletedAt = parseMarker(summary.metadata());
+            if (vectorsDeletedAt != null && !updatedAt.isAfter(vectorsDeletedAt)) {
+                // 向量已删且归档未再刷新（重新入库 / 重切会更新 updatedAt）：
+                // 跳过，防止饿死其他过期文档；deleteArchive=true 时忽略标记，保证归档最终被删除
+                return false;
+            }
         }
         return updatedAt.isBefore(cutoff);
     }

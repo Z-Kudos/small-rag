@@ -72,8 +72,8 @@ class TextWeightsTest {
     void fitCharsBeforeClampsMidSurrogateEndIndex() {
         String text = "😀a";
 
-        // endIndex=1 落在代理对中间：入口钳制到 0，任何预算都不得返回 1
-        for (double maxWeight : new double[] {0.1d, 0.25d, 0.5d, 1.0d}) {
+        // endIndex=1 落在代理对中间：入口钳制到 0，任何预算（含 0）都不得返回 1
+        for (double maxWeight : new double[] {0d, 0.1d, 0.25d, 0.5d, 1.0d}) {
             assertThat(TextWeights.fitCharsBefore(text, 1, maxWeight))
                     .as("fitCharsBefore(endIndex=1, %s)", maxWeight)
                     .isZero();

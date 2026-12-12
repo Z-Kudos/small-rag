@@ -102,16 +102,20 @@ public final class TextWeights {
      * 因此任何预算下都不会返回代理对中间的位置。
      */
     public static int fitCharsBefore(String text, int endIndex, double maxWeight) {
-        if (text == null || maxWeight <= 0d) {
+        if (text == null) {
             return endIndex;
         }
-        double acc = 0d;
         int i = Math.min(endIndex, text.length());
+        // 先钳制再判预算：maxWeight <= 0 时同样不得返回代理对中间的位置
         if (i > 0 && i < text.length()
                 && Character.isLowSurrogate(text.charAt(i))
                 && Character.isHighSurrogate(text.charAt(i - 1))) {
             i--;
         }
+        if (maxWeight <= 0d) {
+            return i;
+        }
+        double acc = 0d;
         while (i > 0) {
             int start = i - 1;
             if (Character.isLowSurrogate(text.charAt(start))

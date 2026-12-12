@@ -291,6 +291,29 @@ class SourceSyncServiceTest {
     }
 
     @Test
+    void stateReappearingBeforeTombstoneSaveIsMergedNotClobbered() throws Exception {
+        write(notes, "a.md", "AAA");
+        String documentId = SourceSyncService.documentIdFor("notes", "a.md");
+        SourceStateStore store = org.mockito.Mockito.spy(new SourceStateStore(objectMapper, properties));
+        SourceStateStore.FileState concurrent = new SourceStateStore.FileState(
+                "concurrent-doc", "wiki", wiki.toString(), "x.md", 1, 1, "sha", "now");
+        // 第一次 load：状态缺失；保存前复查：并发同步已写入状态
+        when(store.load()).thenReturn(
+                new SourceStateStore.Snapshot(SourceStateStore.State.empty(), false),
+                new SourceStateStore.Snapshot(new SourceStateStore.State(
+                        Map.of("wiki::x.md", concurrent), Map.of()), true));
+        SourceSyncService raceService = new SourceSyncService(ragService,
+                new DocumentArchive(objectMapper, properties), properties, store, guard);
+
+        raceService.removeFromState(documentId);
+
+        ArgumentCaptor<SourceStateStore.State> saved = ArgumentCaptor.forClass(SourceStateStore.State.class);
+        verify(store).save(saved.capture());
+        assertThat(saved.getValue().files()).containsKey("wiki::x.md");
+        assertThat(saved.getValue().ignored()).containsKey("notes::a.md");
+    }
+
+    @Test
     void syncAsyncRunsInBackground() throws Exception {
         write(notes, "a.md", "AAA");
 

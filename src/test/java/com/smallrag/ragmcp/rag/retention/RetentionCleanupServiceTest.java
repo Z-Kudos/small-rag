@@ -142,10 +142,36 @@ class RetentionCleanupServiceTest {
         RetentionCleanupService.CleanupReport report = service.cleanup(false, null);
 
         assertThat(report.deleted()).isEqualTo(1);
+        ArgumentCaptor<String> marker = ArgumentCaptor.forClass(String.class);
         verify(archive).markMetadata(eq("expired"),
-                eq(RetentionCleanupService.VECTORS_DELETED_MARKER),
-                org.mockito.ArgumentMatchers.startsWith("20"));
+                eq(RetentionCleanupService.VECTORS_DELETED_MARKER), marker.capture());
+        assertThat(Instant.parse(marker.getValue()))
+                .isCloseTo(Instant.now(), org.assertj.core.api.Assertions.within(5, ChronoUnit.SECONDS));
         verify(archive, never()).delete(any());
+    }
+
+    @Test
+    void markerIsIgnoredWhenArchiveDeletionIsEnabled() {
+        Instant markedAt = Instant.now().minusSeconds(7200);
+        when(archive.listSummaries()).thenReturn(List.of(
+                markedSummary("marked", markedAt.minusSeconds(3600), markedAt)));
+
+        RetentionCleanupService.CleanupReport report = service.cleanup(false, null);
+
+        // deleteArchive=true：标记不参与判定，否则切换配置后已删向量的归档会被永久保留
+        assertThat(report.expired()).isEqualTo(1);
+        verify(archive).delete("marked");
+    }
+
+    @Test
+    void unparseableMarkerIsTreatedAsAbsent() {
+        properties.getRetention().setDeleteArchive(false);
+        ArchivedDocumentSummary summary = new ArchivedDocumentSummary("bad-marker",
+                Map.of(RetentionCleanupService.VECTORS_DELETED_MARKER, "not-a-time"),
+                null, Instant.now().minus(2, ChronoUnit.HOURS).toString(), 10);
+        when(archive.listSummaries()).thenReturn(List.of(summary));
+
+        assertThat(service.cleanup(false, null).expired()).isEqualTo(1);
     }
 
     @Test

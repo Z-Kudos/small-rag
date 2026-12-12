@@ -194,6 +194,41 @@ class ChatServiceTest {
     }
 
     @Test
+    void truncationKeepsCodePointBoundary() {
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        // emoji 恰好横跨第 4000 个 UTF-16 单元（高代理在 3999，低代理在 4000）
+        String answer = "a".repeat(ChatService.MAX_MESSAGE_CHARS - 1) + "😀" + "tail";
+        stubChat(answer, "second");
+
+        service.chat("session-codepoint", "q1", 3, null, null);
+        service.chat("session-codepoint", "q2", 3, null, null);
+
+        String secondPrompt = promptText(capturedPrompts(2).get(1));
+        assertThat(secondPrompt).contains("a".repeat(ChatService.MAX_MESSAGE_CHARS - 1));
+        // 不得留下未配对的高代理（Chat API 序列化会拒绝）
+        assertThat(secondPrompt).doesNotContain("\uD83D");
+    }
+
+    @Test
+    void disabledBreakerCallsModelDirectly() {
+        properties.getChat().getBreaker().setEnabled(false);
+        properties.getChat().getBreaker().setMinimumNumberOfCalls(1);
+        ChatService directService = new ChatService(chatModel, ragService, properties);
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        when(chatModel.call(any(Prompt.class))).thenThrow(new IllegalStateException("chat down"));
+
+        // 关闭熔断：失败原样抛出，连续失败也不会被包装成 ChatUnavailableException
+        assertThatThrownBy(() -> directService.chat("s-disabled", "q1", 3, null, null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("chat down");
+        assertThatThrownBy(() -> directService.chat("s-disabled", "q2", 3, null, null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("chat down");
+    }
+
+    @Test
     void openBreakerFailsFastWithoutCallingModel() {
         properties.getChat().getBreaker().setSlidingWindowSize(2);
         properties.getChat().getBreaker().setMinimumNumberOfCalls(1);

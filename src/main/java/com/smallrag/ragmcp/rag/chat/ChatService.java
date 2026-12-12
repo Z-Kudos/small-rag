@@ -159,6 +159,12 @@ public class ChatService {
         }
     }
 
+    /**
+     * 追加一轮问答并按会话预算淘汰。
+     *
+     * <p>字符上限是软上限：至少保留最新一轮（单轮最多 {@code 2 × MAX_MESSAGE_CHARS}），
+     * 即使它本身超过 {@code rag.chat.max-history-chars} 也不丢弃，避免刚生成的回答立刻丢失。
+     */
     private void appendToHistory(Deque<Message> history, String question, String answer) {
         history.addLast(new UserMessage(truncate(question)));
         history.addLast(new AssistantMessage(truncate(answer)));
@@ -177,7 +183,15 @@ public class ChatService {
         if (text == null) {
             return "";
         }
-        return text.length() <= MAX_MESSAGE_CHARS ? text : text.substring(0, MAX_MESSAGE_CHARS);
+        if (text.length() <= MAX_MESSAGE_CHARS) {
+            return text;
+        }
+        int end = MAX_MESSAGE_CHARS;
+        // 不在代理对中间截断：否则历史里会留下未配对代理，序列化到 Chat API 可能被拒绝
+        if (Character.isLowSurrogate(text.charAt(end)) && Character.isHighSurrogate(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(0, end);
     }
 
     private static int totalChars(Deque<Message> history) {
