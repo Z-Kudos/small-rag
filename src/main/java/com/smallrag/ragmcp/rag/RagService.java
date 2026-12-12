@@ -704,7 +704,15 @@ public class RagService {
         }
     }
 
-    private String buildContext(List<Document> documents) {
+    /**
+     * 把检索命中的分块拼装成带编号、来源与相似度的上下文文本。
+     *
+     * <p>供 {@code rag_query} 与对话服务共用：按字符预算截断，全部片段都装不进预算时回退固定提示。
+     *
+     * @param documents 检索命中的分块，按相似度降序
+     * @return 上下文文本
+     */
+    public String buildContext(List<Document> documents) {
         int maxContextChars = Math.max(1, properties.getMaxContextChars());
         int maxChunkChars = Math.max(1, properties.getMaxChunkChars());
 

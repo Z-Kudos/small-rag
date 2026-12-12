@@ -5,6 +5,7 @@ import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -126,6 +127,11 @@ public class RagProperties {
      * 向量数据有效期（TTL）与到期清理。默认关闭，需显式开启。
      */
     private Retention retention = new Retention();
+
+    /**
+     * 可选 Chat 对话模型（rag.chat.*）。默认关闭；开启后独立于 Embedding 端点，无回退。
+     */
+    private Chat chat = new Chat();
 
     /**
      * 切分配置。
@@ -581,6 +587,66 @@ public class RagProperties {
          * 清理向量时是否同时删除原文归档；关闭时只删向量，保留归档便于恢复。
          */
         private boolean deleteArchive = true;
+    }
+
+    /**
+     * 可选 Chat 对话模型配置（rag.chat.*）。
+     *
+     * <p>与 Embedding 完全独立、无回退：启用时 base-url / api-key / model 三项必须显式提供，
+     * 缺失则在启动时快速失败；密钥只应通过环境变量注入，不写入配置文件。
+     */
+    @Data
+    public static class Chat {
+
+        /**
+         * 是否启用 rag_chat 工具与 ChatModel；默认关闭。
+         */
+        private boolean enabled = false;
+
+        /**
+         * OpenAI 兼容 Chat 端点（通常以 /v1 结尾）。
+         */
+        private String baseUrl = "";
+
+        /**
+         * Chat 端点密钥；仅经环境变量注入，不写明文。
+         */
+        private String apiKey = "";
+
+        /**
+         * 对话模型名。
+         */
+        private String model = "";
+
+        /**
+         * 采样温度。
+         */
+        private double temperature = 0.3d;
+
+        /**
+         * 校验启用时的必填项：任一项空白即失败，并列出缺失的 env 名。
+         *
+         * <p>不做任何回退（不复用 Embedding 的端点或密钥），避免把向量模型误当对话模型。
+         */
+        public void validate() {
+            if (!enabled) {
+                return;
+            }
+            List<String> missing = new ArrayList<>();
+            if (baseUrl == null || baseUrl.isBlank()) {
+                missing.add("CHAT_BASE_URL");
+            }
+            if (apiKey == null || apiKey.isBlank()) {
+                missing.add("CHAT_API_KEY");
+            }
+            if (model == null || model.isBlank()) {
+                missing.add("CHAT_MODEL");
+            }
+            if (!missing.isEmpty()) {
+                throw new IllegalStateException("rag.chat.enabled=true 但缺少必填配置（无回退）: "
+                        + String.join(", ", missing) + "；请显式设置对应环境变量");
+            }
+        }
     }
 
     /**
