@@ -249,7 +249,8 @@ public class RagProperties {
     }
 
     /**
-     * Embedding 服务调用超时与模型名（模型名用于切分签名）。服务假死时避免重建线程被永久占用。
+     * Embedding 服务调用超时、模型名与端点（模型名和端点用于切分签名）。
+     * 服务假死时避免重建线程被永久占用。
      */
     @Data
     public static class Embedding {
@@ -258,6 +259,13 @@ public class RagProperties {
          * Embedding 模型名。仅用于切分签名：semantic 切分的结果随模型变化，签名据此触发重切。
          */
         private String model = "text-embedding-3-small";
+
+        /**
+         * Embedding 端点（OpenAI 兼容，通常以 {@code /v1} 结尾），与
+         * {@code spring.ai.openai.base-url} 同源。仅用于切分签名：semantic 切分的结果
+         * 随模型服务变化，换端点同样触发重切。
+         */
+        private String baseUrl = "https://api.openai.com/v1";
 
         /**
          * 建立连接超时（毫秒）。

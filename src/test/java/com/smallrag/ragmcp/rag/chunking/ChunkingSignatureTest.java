@@ -55,12 +55,12 @@ class ChunkingSignatureTest {
     }
 
     @Test
-    void versionIsR3() throws Exception {
+    void versionIsR4() throws Exception {
         // VERSION 是私有常量，签名哈希无法反推版本字面值，这里直接读取常量
         Field version = ChunkingSignature.class.getDeclaredField("VERSION");
         version.setAccessible(true);
 
-        assertThat(version.get(null)).isEqualTo("v0.0.6-r3");
+        assertThat(version.get(null)).isEqualTo("v0.0.6-r4");
     }
 
     @Test
@@ -80,6 +80,19 @@ class ChunkingSignatureTest {
         RagProperties second = new RagProperties();
         second.getChunking().setStrategy(ChunkingStrategy.SEMANTIC);
         second.getEmbedding().setModel("model-b");
+
+        assertThat(ChunkingSignature.of(first)).isNotEqualTo(ChunkingSignature.of(second));
+    }
+
+    @Test
+    void semanticSignatureIncludesEndpoint() {
+        RagProperties first = new RagProperties();
+        first.getChunking().setStrategy(ChunkingStrategy.SEMANTIC);
+        first.getEmbedding().setBaseUrl("https://endpoint-a.example/v1");
+
+        RagProperties second = new RagProperties();
+        second.getChunking().setStrategy(ChunkingStrategy.SEMANTIC);
+        second.getEmbedding().setBaseUrl("https://endpoint-b.example/v1");
 
         assertThat(ChunkingSignature.of(first)).isNotEqualTo(ChunkingSignature.of(second));
     }

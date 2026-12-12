@@ -29,10 +29,11 @@ public final class ChunkingSignature {
      * →0.0.5（版本同步，切分口径不变，升级触发一次全量重切）
      * →0.0.6（新增分类 / 标签元数据、TTL 与内存优化，切分口径仍不变，版本同步触发一次全量重切）
      * →v0.0.6-r2（overlap 改为全宽字符当量；semantic 签名纳入 embedding 模型身份）
-     * →v0.0.6-r3（TextWeights 按 code point 计量并补增补平面 CJK / 谚文 Jamo 宽度）。
+     * →v0.0.6-r3（TextWeights 按 code point 计量并补增补平面 CJK / 谚文 Jamo 宽度）
+     * →v0.0.6-r4（semantic 签名纳入 embedding 端点）。
      * 版本号变化时旧归档会自动重切。
      */
-    private static final String VERSION = "v0.0.6-r3";
+    private static final String VERSION = "v0.0.6-r4";
 
     private ChunkingSignature() {
     }
@@ -83,7 +84,8 @@ public final class ChunkingSignature {
                     .append("|threshold=").append(chunking.getSemantic().getSimilarityThreshold())
                     .append("|breakpoint-percentile=").append(chunking.getSemantic().getBreakpointPercentile())
                     .append("|heading-separator=").append(safeHeadingSeparator(chunking))
-                    .append("|model=").append(safeModel(properties));
+                    .append("|model=").append(safeModel(properties))
+                    .append("|endpoint=").append(safeEndpoint(properties));
             case PARENT_CHILD -> value
                     .append("|parent=").append(chunking.getParentChild().getParentSize())
                     .append('|').append(chunking.getParentChild().getParentOverlap())
@@ -112,5 +114,10 @@ public final class ChunkingSignature {
     private static String safeModel(RagProperties properties) {
         String model = properties.getEmbedding().getModel();
         return (model == null || model.isBlank()) ? "" : model.strip();
+    }
+
+    private static String safeEndpoint(RagProperties properties) {
+        String endpoint = properties.getEmbedding().getBaseUrl();
+        return (endpoint == null || endpoint.isBlank()) ? "" : endpoint.strip();
     }
 }
