@@ -4,6 +4,7 @@ import com.smallrag.ragmcp.config.RagProperties;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -55,12 +56,59 @@ class ChunkingSignatureTest {
     }
 
     @Test
-    void versionIsR4() throws Exception {
+    void versionIsR5() throws Exception {
         // VERSION 是私有常量，签名哈希无法反推版本字面值，这里直接读取常量
         Field version = ChunkingSignature.class.getDeclaredField("VERSION");
         version.setAccessible(true);
 
-        assertThat(version.get(null)).isEqualTo("v0.0.6-r4");
+        assertThat(version.get(null)).isEqualTo("v0.0.6-r5");
+    }
+
+    @Test
+    void collectionNamesContainingDelimitersStayDistinct() {
+        RagProperties properties = new RagProperties();
+
+        String plain = ChunkingSignature.of(properties, "coll");
+        String withPipe = ChunkingSignature.of(properties, "coll|extra");
+        String withUnitSeparator = ChunkingSignature.of(properties, "coll\u001fextra");
+
+        assertThat(withPipe).isNotEqualTo(plain);
+        assertThat(withUnitSeparator).isNotEqualTo(plain);
+        assertThat(withPipe).isNotEqualTo(withUnitSeparator);
+    }
+
+    @Test
+    void unitSeparatorInsideSeparatorElementDoesNotCollide() {
+        RagProperties twoElements = new RagProperties();
+        twoElements.getChunking().setStrategy(ChunkingStrategy.RECURSIVE);
+        twoElements.getChunking().getRecursive().setSeparators(List.of("a", "b"));
+
+        RagProperties oneElement = new RagProperties();
+        oneElement.getChunking().setStrategy(ChunkingStrategy.RECURSIVE);
+        oneElement.getChunking().getRecursive().setSeparators(List.of("a\u001fb"));
+
+        assertThat(ChunkingSignature.of(oneElement)).isNotEqualTo(ChunkingSignature.of(twoElements));
+    }
+
+    @Test
+    void nullAndExplicitDefaultSeparatorsProduceSameSignature() {
+        List<String> defaults = List.of("\n\n", "\n", "。", "！", "？", "；", "，", " ");
+
+        RagProperties nullSeparators = new RagProperties();
+        nullSeparators.getChunking().setStrategy(ChunkingStrategy.RECURSIVE);
+        nullSeparators.getChunking().getRecursive().setSeparators(null);
+
+        RagProperties emptySeparators = new RagProperties();
+        emptySeparators.getChunking().setStrategy(ChunkingStrategy.RECURSIVE);
+        emptySeparators.getChunking().getRecursive().setSeparators(List.of());
+
+        RagProperties explicitDefaults = new RagProperties();
+        explicitDefaults.getChunking().setStrategy(ChunkingStrategy.RECURSIVE);
+        explicitDefaults.getChunking().getRecursive().setSeparators(defaults);
+
+        assertThat(ChunkingSignature.of(explicitDefaults))
+                .isEqualTo(ChunkingSignature.of(nullSeparators))
+                .isEqualTo(ChunkingSignature.of(emptySeparators));
     }
 
     @Test

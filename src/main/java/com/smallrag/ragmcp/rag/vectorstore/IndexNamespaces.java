@@ -20,7 +20,8 @@ public final class IndexNamespaces {
     }
 
     /**
-     * @return Qdrant 后端为集合名；SQLite 后端为 {@code sqlite:<规范化绝对路径>}
+     * @return Qdrant 后端为 {@code host:port/集合名}（更换端点即换命名空间）；
+     *         SQLite 后端为 {@code sqlite:<规范化绝对路径>}
      *         ——切换数据库文件（如指向新空库）时签名随之变化，触发归档驱动的全量重切，
      *         不会把空库误判为已索引
      */
@@ -29,6 +30,6 @@ public final class IndexNamespaces {
             String path = rag.getVectorStore().getSqlite().getPath();
             return SQLITE_NAMESPACE + ":" + Paths.get(path).toAbsolutePath().normalize();
         }
-        return qdrant.getCollectionName();
+        return qdrant.getHost() + ":" + qdrant.getPort() + "/" + qdrant.getCollectionName();
     }
 }

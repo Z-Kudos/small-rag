@@ -10,6 +10,7 @@ import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import com.smallrag.ragmcp.rag.chunking.ChunkingSignature;
 import com.smallrag.ragmcp.rag.chunking.ChunkingStrategy;
 import com.smallrag.ragmcp.config.RagProperties;
+import com.smallrag.ragmcp.rag.vectorstore.IndexNamespaces;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.ApplicationArguments;
 
@@ -41,7 +42,8 @@ class ChunkingReindexRunnerTest {
         QdrantProperties qdrantProperties = new QdrantProperties();
         when(archive.isEnabled()).thenReturn(true);
 
-        String currentSignature = ChunkingSignature.of(properties, qdrantProperties.getCollectionName());
+        String currentSignature = ChunkingSignature.of(properties,
+                IndexNamespaces.of(properties, qdrantProperties));
         ArchivedDocument outdated = new ArchivedDocument(
                 UUID.randomUUID().toString(), "旧策略原文", Map.of("source", "handbook"), null, "t1");
         ArchivedDocument upToDate = new ArchivedDocument(

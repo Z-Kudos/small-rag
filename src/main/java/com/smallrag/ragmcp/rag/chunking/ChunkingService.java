@@ -39,6 +39,25 @@ public class ChunkingService {
     private final EmbeddingModel embeddingModel;
 
     /**
+     * 内置默认分隔符：{@code recursive.separators} 为 null 或空列表时使用。
+     */
+    private static final List<String> DEFAULT_SEPARATORS =
+            List.of("\n\n", "\n", "。", "！", "？", "；", "，", " ");
+
+    /**
+     * 有效分隔符：null 或空列表回落到内置默认值。
+     *
+     * <p>切分器与 {@link ChunkingSignature} 共用同一函数，保证“显式配置默认列表”
+     * 与“未配置”产生相同签名（不触发多余重切），而真实变化仍会改变签名。
+     *
+     * @param configured 配置的分隔符列表，可为 null
+     * @return 实际参与切分的分隔符列表
+     */
+    public static List<String> effectiveSeparators(List<String> configured) {
+        return (configured == null || configured.isEmpty()) ? DEFAULT_SEPARATORS : configured;
+    }
+
+    /**
      * @param text       原文
      * @param documentId 本次入库的文档 id，用于生成稳定的 parent_id
      * @return 片段列表与父块数量（非 Parent-Child 策略为 0）
@@ -231,11 +250,7 @@ public class ChunkingService {
     }
 
     private List<String> separators() {
-        List<String> configured = properties.getChunking().getRecursive().getSeparators();
-        if (configured == null || configured.isEmpty()) {
-            return List.of("\n\n", "\n", "。", "！", "？", "；", "，", " ");
-        }
-        return configured;
+        return effectiveSeparators(properties.getChunking().getRecursive().getSeparators());
     }
 
     public static String strategyName(ChunkingStrategy strategy) {

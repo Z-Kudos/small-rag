@@ -15,6 +15,11 @@ import java.util.List;
  * 不一致就说明切分策略/参数变了，需要自动重切。刻意不包含
  * {@code semantic.batch-size} 这类只影响性能、不影响结果的参数。
  *
+ * <p>canonical 串由若干 {@code |name=<长度>:<值>} 字段组成，列表字段为
+ * {@code |name=<元素数>:<长度>:<元素>...}。长度是值的 UTF-16 字符数，
+ * 长度前缀保证字段值中出现 {@code |} 或 {@code \u001f} 时仍可唯一解码，
+ * 不会与另一种配置碰撞；同一组输入总是产生相同的串。
+ *
  * @author zjk
  */
 public final class ChunkingSignature {
@@ -30,10 +35,12 @@ public final class ChunkingSignature {
      * →0.0.6（新增分类 / 标签元数据、TTL 与内存优化，切分口径仍不变，版本同步触发一次全量重切）
      * →v0.0.6-r2（overlap 改为全宽字符当量；semantic 签名纳入 embedding 模型身份）
      * →v0.0.6-r3（TextWeights 按 code point 计量并补增补平面 CJK / 谚文 Jamo 宽度）
-     * →v0.0.6-r4（semantic 签名纳入 embedding 端点）。
+     * →v0.0.6-r4（semantic 签名纳入 embedding 端点）
+     * →v0.0.6-r5（canonical 字段改为长度前缀编码，消除分隔符碰撞；显式默认分隔符与
+     * null/空列表等价；Qdrant 命名空间纳入 host:port）。
      * 版本号变化时旧归档会自动重切。
      */
-    private static final String VERSION = "v0.0.6-r4";
+    private static final String VERSION = "v0.0.6-r5";
 
     private ChunkingSignature() {
     }
@@ -67,43 +74,64 @@ public final class ChunkingSignature {
                 ? ChunkingStrategy.PARENT_CHILD
                 : chunking.getStrategy();
 
-        StringBuilder value = new StringBuilder(VERSION)
-                .append("|collection=").append(collectionName == null ? "" : collectionName)
-                .append("|strategy=").append(strategy);
+        StringBuilder value = new StringBuilder();
+        appendField(value, "version", VERSION);
+        appendField(value, "collection", collectionName);
+        appendField(value, "strategy", strategy);
         switch (strategy) {
-            case FIXED -> value
-                    .append("|size=").append(properties.getChunkSize())
-                    .append("|overlap=").append(properties.getChunkOverlap());
-            case RECURSIVE -> value
-                    .append("|size=").append(properties.getChunkSize())
-                    .append("|overlap=").append(properties.getChunkOverlap())
-                    .append("|separators=").append(String.join("\u001f", safeSeparators(chunking)));
-            case SEMANTIC -> value
-                    .append("|max=").append(semanticMaxChars(properties))
-                    .append("|min=").append(chunking.getSemantic().getMinChunkChars())
-                    .append("|threshold=").append(chunking.getSemantic().getSimilarityThreshold())
-                    .append("|breakpoint-percentile=").append(chunking.getSemantic().getBreakpointPercentile())
-                    .append("|heading-separator=").append(safeHeadingSeparator(chunking))
-                    .append("|model=").append(safeModel(properties))
-                    .append("|endpoint=").append(safeEndpoint(properties));
-            case PARENT_CHILD -> value
-                    .append("|parent=").append(chunking.getParentChild().getParentSize())
-                    .append('|').append(chunking.getParentChild().getParentOverlap())
-                    .append("|child=").append(chunking.getParentChild().getChildSize())
-                    .append('|').append(chunking.getParentChild().getChildOverlap())
-                    .append("|heading-separator=").append(safeHeadingSeparator(chunking));
+            case FIXED -> {
+                appendField(value, "size", properties.getChunkSize());
+                appendField(value, "overlap", properties.getChunkOverlap());
+            }
+            case RECURSIVE -> {
+                appendField(value, "size", properties.getChunkSize());
+                appendField(value, "overlap", properties.getChunkOverlap());
+                appendListField(value, "separators", ChunkingService.effectiveSeparators(
+                        chunking.getRecursive().getSeparators()));
+            }
+            case SEMANTIC -> {
+                appendField(value, "max", semanticMaxChars(properties));
+                appendField(value, "min", chunking.getSemantic().getMinChunkChars());
+                appendField(value, "threshold", chunking.getSemantic().getSimilarityThreshold());
+                appendField(value, "breakpoint-percentile", chunking.getSemantic().getBreakpointPercentile());
+                appendField(value, "heading-separator", safeHeadingSeparator(chunking));
+                appendField(value, "model", safeModel(properties));
+                appendField(value, "endpoint", safeEndpoint(properties));
+            }
+            case PARENT_CHILD -> {
+                appendField(value, "parent-size", chunking.getParentChild().getParentSize());
+                appendField(value, "parent-overlap", chunking.getParentChild().getParentOverlap());
+                appendField(value, "child-size", chunking.getParentChild().getChildSize());
+                appendField(value, "child-overlap", chunking.getParentChild().getChildOverlap());
+                appendField(value, "heading-separator", safeHeadingSeparator(chunking));
+            }
         }
         return value.toString();
+    }
+
+    /**
+     * 追加字段 {@code |name=<长度>:<值>}；null 值编码为空串。
+     */
+    private static void appendField(StringBuilder target, String name, Object value) {
+        String text = value == null ? "" : String.valueOf(value);
+        target.append('|').append(name).append('=').append(text.length()).append(':').append(text);
+    }
+
+    /**
+     * 追加列表字段 {@code |name=<元素数>:<长度>:<元素>...}：逐元素长度前缀，
+     * 元素内部含 {@code \u001f} 时不会与多元素列表碰撞。
+     */
+    private static void appendListField(StringBuilder target, String name, List<String> values) {
+        target.append('|').append(name).append('=').append(values.size()).append(':');
+        for (String value : values) {
+            String text = value == null ? "" : value;
+            target.append(text.length()).append(':').append(text);
+        }
     }
 
     private static int semanticMaxChars(RagProperties properties) {
         int configured = properties.getChunking().getSemantic().getMaxChunkChars();
         return configured > 0 ? configured : properties.getChunkSize();
-    }
-
-    private static List<String> safeSeparators(RagProperties.Chunking chunking) {
-        List<String> separators = chunking.getRecursive().getSeparators();
-        return separators == null ? List.of() : separators;
     }
 
     private static String safeHeadingSeparator(RagProperties.Chunking chunking) {
