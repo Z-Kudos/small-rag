@@ -229,4 +229,84 @@ class MarkdownChunkerTest {
                 assertThat(String.valueOf(chunk.metadata().getOrDefault("wikilinks", "")))
                         .doesNotContain(longTarget));
     }
+
+    @Test
+    void quoteFollowedByHorizontalRuleIsNotSetextHeading() {
+        List<TextChunk> chunks = MarkdownChunker.chunk("> 引用\n---\n正文。", 500, 0, " > ", Map.of());
+
+        assertThat(chunks).hasSize(1);
+        assertThat(chunks.get(0).metadata())
+                .containsEntry("markdown_block_types", "quote,hr,paragraph")
+                .doesNotContainKey("heading");
+    }
+
+    @Test
+    void paragraphSetextHeadingIsStillRecognized() {
+        List<TextChunk> chunks = MarkdownChunker.chunk("标题\n===\n\n正文。", 500, 0, " > ", Map.of());
+
+        assertThat(chunks.get(0).metadata())
+                .containsEntry("heading", "标题")
+                .containsEntry("heading_level", 1);
+    }
+
+    @Test
+    void headingKeepsTrailingHashThatIsNotAClosingSequence() {
+        List<TextChunk> chunks = MarkdownChunker.chunk("# C#\n\n正文。", 500, 0, " > ", Map.of());
+
+        assertThat(chunks.get(0).metadata())
+                .containsEntry("heading", "C#")
+                .containsEntry("heading_path", "C#");
+    }
+
+    @Test
+    void headingStillStripsClosingHashSequence() {
+        List<TextChunk> chunks = MarkdownChunker.chunk("## 标题 ##\n\n正文。", 500, 0, " > ", Map.of());
+
+        assertThat(chunks.get(0).metadata())
+                .containsEntry("heading", "标题")
+                .containsEntry("heading_level", 2);
+    }
+
+    @Test
+    void frontMatterBlockScalarContinuationLinesBelongToOriginalKey() {
+        String markdown = """
+                ---
+                description: |
+                  第一行: 含冒号的说明
+                  第二行
+                title: 标题
+                ---
+                正文。
+                """;
+
+        List<TextChunk> chunks = MarkdownChunker.chunk(markdown, 500, 0, " > ", Map.of());
+
+        assertThat(chunks).isNotEmpty();
+        assertThat(String.valueOf(chunks.get(0).metadata().get("frontmatter_description")))
+                .contains("第一行: 含冒号的说明")
+                .contains("第二行");
+        assertThat(chunks.get(0).metadata()).containsEntry("frontmatter_title", "标题");
+    }
+
+    @Test
+    void frontMatterFlowSequenceElementsAreUnquoted() {
+        List<TextChunk> chunks = MarkdownChunker.chunk(
+                "---\ntags: [\"a\", \"b\"]\n---\n正文。", 500, 0, " > ", Map.of());
+
+        assertThat(chunks.get(0).metadata()).containsEntry("frontmatter_tags", "a, b");
+    }
+
+    @Test
+    void keyLikeLineBetweenHorizontalRulesIsTreatedAsFrontMatter() {
+        // 已知歧义：列 0 的 key: 行会让 --- ... --- 被当作 frontmatter 吞掉（见 MarkdownDocumentParser Javadoc）
+        assertThat(MarkdownChunker.chunk("---\nNote: 正文\n---", 500, 0, " > ", Map.of())).isEmpty();
+    }
+
+    @Test
+    void headingOnlyDocumentStillProducesAChunk() {
+        List<TextChunk> chunks = MarkdownChunker.chunk("# 标题\n\n## 子标题", 500, 0, " > ", Map.of());
+
+        assertThat(chunks).hasSize(1);
+        assertThat(chunks.get(0).text()).contains("# 标题").contains("## 子标题");
+    }
 }

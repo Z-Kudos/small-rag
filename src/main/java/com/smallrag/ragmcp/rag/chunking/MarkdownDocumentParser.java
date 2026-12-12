@@ -24,7 +24,7 @@ import static com.smallrag.ragmcp.rag.chunking.MarkdownChunker.FIELD_HEADING_PAT
  */
 final class MarkdownDocumentParser {
 
-    private static final Pattern HEADING = Pattern.compile("^(#{1,6})\\s+(.+?)\\s*#*\\s*$");
+    private static final Pattern HEADING = Pattern.compile("^(#{1,6})\\s+(.*?)(?:\\s+#+)?\\s*$");
     private static final Pattern SETEXT_UNDERLINE = Pattern.compile("^\\s*(=+|-+)\\s*$");
     static final Pattern FENCE_START = Pattern.compile("^\\s*(`{3,}|~{3,})(.*)$");
     private static final Pattern LIST_ITEM = Pattern.compile("^(\\s*)([-*+]|\\d+[.)])\\s+(.*)$");
@@ -55,6 +55,12 @@ final class MarkdownDocumentParser {
 
     /**
      * 解析 YAML frontmatter，返回正文和可用的元数据。
+     *
+     * <p>识别是启发式的：文档以 {@code ---} 开头，且在下一条 {@code ---}/{@code ...}
+     * 之前存在列 0 的 {@code key:} 行时，整段按 frontmatter 处理。这与常见 Markdown
+     * 工具一致，但也意味着“水平线 + 含 {@code Note: ...} 的正文 + 水平线”会被误判并
+     * 吞掉中间正文：{@code ---\nNote: 正文\n---} 不产出任何片段。该歧义是已知行为，
+     * 由测试固定，不在此静默改变判定。
      */
     private static Parsed parseFrontMatter(String markdown) {
         String[] lines = markdown.split("\n", -1);
@@ -99,13 +105,35 @@ final class MarkdownDocumentParser {
         Map<String, Object> metadata = new LinkedHashMap<>();
         String currentKey = null;
         List<String> currentValues = new ArrayList<>();
+        boolean blockScalar = false;
 
         for (String rawLine : lines) {
             String line = rawLine.strip();
-            if (line.isEmpty() || line.startsWith("#")) {
+            if (line.isEmpty()) {
                 continue;
             }
-            if (line.startsWith("- ") && currentKey != null) {
+            if (!blockScalar && line.startsWith("#")) {
+                continue;
+            }
+            // 只有列 0 的行才开始新 key；缩进行属于当前 key（块标量按文本行收集）
+            boolean indented = !rawLine.isEmpty() && Character.isWhitespace(rawLine.charAt(0));
+            if (indented) {
+                if (currentKey == null) {
+                    continue;
+                }
+                if (blockScalar) {
+                    currentValues.add(line);
+                } else if (line.startsWith("- ")) {
+                    currentValues.add(unquote(line.substring(2).strip()));
+                } else if (currentValues.isEmpty()) {
+                    currentValues.add(line);
+                } else {
+                    int last = currentValues.size() - 1;
+                    currentValues.set(last, currentValues.get(last) + " " + line);
+                }
+                continue;
+            }
+            if (line.startsWith("- ") && currentKey != null && !blockScalar) {
                 currentValues.add(unquote(line.substring(2).strip()));
                 continue;
             }
@@ -118,7 +146,8 @@ final class MarkdownDocumentParser {
             currentKey = line.substring(0, colon).strip().toLowerCase(Locale.ROOT);
             String value = line.substring(colon + 1).strip();
             currentValues = new ArrayList<>();
-            if (!value.isEmpty()) {
+            blockScalar = value.matches("[|>][+-]?");
+            if (!value.isEmpty() && !blockScalar) {
                 currentValues.add(unquote(value));
             }
         }
@@ -132,7 +161,12 @@ final class MarkdownDocumentParser {
         }
         String value = String.join(", ", values);
         if (value.startsWith("[") && value.endsWith("]")) {
-            value = value.substring(1, value.length() - 1).strip();
+            // flow 序列逐元素去引号，使 ["a", "b"] 与 [a, b] 得到同样的标签
+            value = Arrays.stream(value.substring(1, value.length() - 1).split(","))
+                    .map(String::strip)
+                    .filter(element -> !element.isEmpty())
+                    .map(MarkdownDocumentParser::unquote)
+                    .collect(Collectors.joining(", "));
         }
         switch (key) {
             case "title" -> metadata.put("frontmatter_title", value);
@@ -211,7 +245,7 @@ final class MarkdownDocumentParser {
             }
 
             Matcher heading = HEADING.matcher(line);
-            if (heading.matches()) {
+            if (heading.matches() && !heading.group(2).isBlank()) {
                 int level = heading.group(1).length();
                 String text = heading.group(2).strip();
                 blocks.add(new Block(BlockType.HEADING, line.strip(), level, text));
@@ -220,10 +254,8 @@ final class MarkdownDocumentParser {
             }
 
             if (i + 1 < lines.length
-                    && !line.isBlank()
-                    && !LIST_ITEM.matcher(line).matches()
-                    && SETEXT_UNDERLINE.matcher(lines[i + 1]).matches()
-                    && !SETEXT_UNDERLINE.matcher(line).matches()) {
+                    && isSetextCandidate(lines, i)
+                    && SETEXT_UNDERLINE.matcher(lines[i + 1]).matches()) {
                 String underline = lines[i + 1].strip();
                 int level = underline.startsWith("=") ? 1 : 2;
                 blocks.add(new Block(BlockType.HEADING,
@@ -355,6 +387,25 @@ final class MarkdownDocumentParser {
                 && TABLE_SEPARATOR.matcher(lines[index + 1]).matches();
     }
 
+    /**
+     * Setext 标题候选：只有普通段落行才能被下一行下划线升级为标题。
+     * 引用、围栏、表格、数学、列表、分隔线与缩进代码的起始行都排除，
+     * 例如 {@code > quote} + {@code ---} 必须保持为引用加水平线。
+     */
+    private static boolean isSetextCandidate(String[] lines, int index) {
+        String line = lines[index];
+        return !line.isBlank()
+                && !SETEXT_UNDERLINE.matcher(line).matches()
+                && !LIST_ITEM.matcher(line).matches()
+                && !HORIZONTAL_RULE.matcher(line).matches()
+                && !FENCE_START.matcher(line).matches()
+                && !line.stripLeading().startsWith(">")
+                && !line.strip().startsWith("$$")
+                && !isTableStart(lines, index)
+                && !line.startsWith("    ")
+                && !line.startsWith("\t");
+    }
+
     private static boolean isBlockStart(String[] lines, int index) {
         String line = lines[index];
         if (line.isBlank()) {
@@ -372,7 +423,7 @@ final class MarkdownDocumentParser {
             return true;
         }
         return index + 1 < lines.length
-                && !SETEXT_UNDERLINE.matcher(line).matches()
+                && isSetextCandidate(lines, index)
                 && SETEXT_UNDERLINE.matcher(lines[index + 1]).matches();
     }
 
@@ -429,10 +480,14 @@ final class MarkdownDocumentParser {
         if (hasContent(currentBlocks)) {
             sections.add(new Section(currentMetadata, currentBlocks));
         }
+        if (sections.isEmpty() && !blocks.isEmpty()) {
+            // 纯标题文档：兜底整篇块，避免标题文字完全不入索引
+            sections.add(new Section(currentMetadata, blocks));
+        }
         return sections;
     }
 
-    // 仅由标题构成、无非标题块的 section 不产出片段（标题文字仍进入后续 section 的 heading_path）
+    // 仅由标题构成、无非标题块的 section 不单独产出片段（标题文字仍进入后续 section 的 heading_path）
     private static boolean hasContent(List<Block> blocks) {
         return blocks.stream().anyMatch(block -> block.type() != BlockType.HEADING);
     }
