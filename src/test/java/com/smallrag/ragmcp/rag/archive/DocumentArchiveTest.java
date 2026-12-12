@@ -120,6 +120,29 @@ class DocumentArchiveTest {
     }
 
     @Test
+    void markMetadataPreservesUpdatedAtAndSignature() {
+        DocumentArchive archive = archive();
+        String documentId = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+        archive.save(documentId, "原文", Map.of("source", "handbook"), "signature-1");
+        String updatedAt = archive.find(documentId).orElseThrow().updatedAt();
+
+        archive.markMetadata(documentId, "_retention_vectors_deleted_at", "2026-12-12T00:00:00Z");
+
+        ArchivedDocument marked = archive.find(documentId).orElseThrow();
+        assertThat(marked.updatedAt()).isEqualTo(updatedAt);
+        assertThat(marked.chunkSignature()).isEqualTo("signature-1");
+        assertThat(marked.text()).isEqualTo("原文");
+        assertThat(marked.metadata())
+                .containsEntry("_retention_vectors_deleted_at", "2026-12-12T00:00:00Z")
+                .containsEntry("source", "handbook");
+        assertThat(archive.listSummaries()).singleElement().satisfies(summary -> {
+            assertThat(summary.updatedAt()).isEqualTo(updatedAt);
+            assertThat(summary.metadata())
+                    .containsEntry("_retention_vectors_deleted_at", "2026-12-12T00:00:00Z");
+        });
+    }
+
+    @Test
     void rejectsNonUuidDocumentId() {
         assertThatThrownBy(() -> archive().save("../escape", "text", Map.of(), "signature"))
                 .isInstanceOf(IllegalArgumentException.class)

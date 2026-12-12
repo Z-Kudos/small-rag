@@ -173,7 +173,19 @@ public final class SemanticTextChunker {
         return units;
     }
 
+    /**
+     * 分批计算句子向量。
+     *
+     * @param embeddingModel 向量模型
+     * @param units          句子列表
+     * @param batchSize      单批句子数，必须为正数
+     * @return 与句子一一对应的向量
+     * @throws IllegalArgumentException batchSize 小于 1（避免死循环 / 空批请求）
+     */
     public static List<float[]> embedAll(EmbeddingModel embeddingModel, List<String> units, int batchSize) {
+        if (batchSize < 1) {
+            throw new IllegalArgumentException("batchSize 必须 >= 1，当前值: " + batchSize);
+        }
         List<float[]> vectors = new ArrayList<>(units.size());
         for (int from = 0; from < units.size(); from += batchSize) {
             int to = Math.min(units.size(), from + batchSize);

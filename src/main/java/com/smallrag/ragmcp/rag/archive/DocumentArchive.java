@@ -198,6 +198,45 @@ public class DocumentArchive {
     }
 
     /**
+     * 更新单篇归档的元数据键（读-改-写），保留原文、切分签名与 {@code updatedAt}。
+     *
+     * <p>用于 TTL 防饿死标记：标记不参与 {@code updatedAt} 判定，重新入库 / 重切刷新
+     * {@code updatedAt} 后标记自然失效。
+     *
+     * @param documentId 文档 id
+     * @param key        元数据键
+     * @param value      元数据值
+     */
+    public synchronized void markMetadata(String documentId, String key, String value) {
+        if (!enabled) {
+            return;
+        }
+        ensureIndex();
+        Path path = fileFor(documentId);
+        if (!Files.isRegularFile(path)) {
+            log.warn("归档文档不存在，无法更新元数据: {}", documentId);
+            return;
+        }
+        try {
+            ArchivedDocument current = objectMapper.readValue(path, ArchivedDocument.class);
+            Map<String, String> metadata = new LinkedHashMap<>(current.metadata());
+            metadata.put(key, value);
+            ArchivedDocument updated = new ArchivedDocument(
+                    current.documentId(),
+                    current.text(),
+                    metadata,
+                    current.chunkSignature(),
+                    current.updatedAt());
+            write(updated);
+            summaries.put(documentId, ArchivedDocumentSummary.of(updated));
+            fingerprints.put(documentId, fingerprintOf(path));
+            persistIndex();
+        } catch (Exception e) {
+            throw new IllegalStateException("更新归档文档元数据失败: " + documentId, e);
+        }
+    }
+
+    /**
      * 删除归档；入库失败时用于回滚。
      *
      * @return true 表示文件已删除或本就不存在；归档禁用时返回 false

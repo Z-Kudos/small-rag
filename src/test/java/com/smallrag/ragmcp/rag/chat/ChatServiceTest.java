@@ -19,6 +19,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -159,6 +160,58 @@ class ChatServiceTest {
         // 第 11 轮（10 条历史消息）仍能看到最早一问；第 12 轮已被裁剪到最近 10 轮
         assertThat(promptText(prompts.get(10))).contains("QUESTION-0");
         assertThat(promptText(prompts.get(11))).doesNotContain("QUESTION-0");
+    }
+
+    @Test
+    void historyIsBoundedByTotalChars() {
+        properties.getChat().setMaxHistoryChars(100);
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        when(chatModel.call(any(Prompt.class))).thenReturn(response("A".repeat(60)));
+
+        service.chat("session-bytes", "Q".repeat(60), 3, null, null);
+        service.chat("session-bytes", "R".repeat(60), 3, null, null);
+        service.chat("session-bytes", "S".repeat(60), 3, null, null);
+
+        List<Prompt> prompts = capturedPrompts(3);
+        // 每轮问答各 60 字符：两轮后超过 100，成对丢弃最早一轮
+        assertThat(promptText(prompts.get(2)))
+                .contains("R".repeat(60))
+                .doesNotContain("Q".repeat(60));
+    }
+
+    @Test
+    void oversizedHistoryMessageIsTruncatedBeforeStoring() {
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        stubChat("A".repeat(5000), "second");
+
+        service.chat("session-truncate", "q1", 3, null, null);
+        service.chat("session-truncate", "q2", 3, null, null);
+
+        String secondPrompt = promptText(capturedPrompts(2).get(1));
+        assertThat(secondPrompt).contains("A".repeat(4000)).doesNotContain("A".repeat(4001));
+    }
+
+    @Test
+    void openBreakerFailsFastWithoutCallingModel() {
+        properties.getChat().getBreaker().setSlidingWindowSize(2);
+        properties.getChat().getBreaker().setMinimumNumberOfCalls(1);
+        properties.getChat().getBreaker().setFailureRateThreshold(50f);
+        ChatService breakerService = new ChatService(chatModel, ragService, properties);
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        when(chatModel.call(any(Prompt.class)))
+                .thenThrow(new IllegalStateException("chat down"))
+                .thenReturn(response("OK"));
+
+        assertThatThrownBy(() -> breakerService.chat("s-breaker", "q1", 3, null, null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("chat down");
+        assertThatThrownBy(() -> breakerService.chat("s-breaker", "q2", 3, null, null))
+                .isInstanceOf(ChatUnavailableException.class)
+                .hasMessageContaining("熔断");
+        verify(chatModel, times(1)).call(any(Prompt.class));
     }
 
     @Test

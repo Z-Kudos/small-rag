@@ -72,6 +72,15 @@ class ChatConfigTest {
     }
 
     @Test
+    void chatBaseUrlMustContainV1() {
+        assertThatThrownBy(() -> config.chatModel(
+                properties("http://localhost:9", "test-key", "test-model"), customizer))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("CHAT_BASE_URL")
+                .hasMessageContaining("/v1");
+    }
+
+    @Test
     void missingNamesAreListedTogether() {
         assertThatThrownBy(() -> config.chatModel(properties("", "", ""), customizer))
                 .isInstanceOf(IllegalStateException.class)

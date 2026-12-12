@@ -268,6 +268,29 @@ class SourceSyncServiceTest {
     }
 
     @Test
+    void manualDeleteLeavesTombstoneWhenStateFileIsMissing() throws Exception {
+        write(notes, "a.md", "AAA");
+        service.sync(false);
+        String documentId = SourceSyncService.documentIdFor("notes", "a.md");
+        verify(ragService, times(1)).upsert(eq(documentId), anyString(), anyMap());
+
+        // 模拟 MCP 手动删除（归档已删）后又丢失了目录导入状态文件
+        Files.deleteIfExists(new SourceStateStore(objectMapper, properties).path());
+        Files.deleteIfExists(tempDir.resolve("archive").resolve(documentId + ".json"));
+        // 重建服务，丢弃内存中的归档摘要缓存
+        service = new SourceSyncService(ragService, new DocumentArchive(objectMapper, properties),
+                properties, new SourceStateStore(objectMapper, properties), guard);
+
+        // 状态缺失时必须扫描源目录反查文件指纹并写墓碑，否则下一轮会复活
+        service.removeFromState(documentId);
+
+        SourceSyncService.Summary afterDelete = service.sync(false);
+        assertThat(afterDelete.indexed()).isZero();
+        assertThat(afterDelete.updated()).isZero();
+        verify(ragService, times(1)).upsert(eq(documentId), anyString(), anyMap());
+    }
+
+    @Test
     void syncAsyncRunsInBackground() throws Exception {
         write(notes, "a.md", "AAA");
 

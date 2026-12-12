@@ -2,7 +2,6 @@ package com.smallrag.ragmcp.rag.chat;
 
 import com.smallrag.ragmcp.config.RagProperties;
 import com.smallrag.ragmcp.rag.RagService;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
@@ -27,12 +26,13 @@ import java.util.UUID;
  * 基于 RAG 的可选对话服务：先检索知识库拼装上下文，再调用独立的 Chat 模型生成回答。
  *
  * <p>会话历史只保存在内存中且仅有原始问答文本（不含检索上下文），每会话保留最近 10 轮
- * （20 条消息），最多 100 个会话并按访问顺序淘汰最久未用者；进程重启即丢失。
+ * （20 条消息）且累计不超过 {@code rag.chat.max-history-chars}（默认 20,000 字符，单条先
+ * 截断到 4,000），最多 100 个会话并按访问顺序淘汰最久未用者；进程重启即丢失。
+ * 对话模型调用经 {@link ChatCallBreaker} 熔断保护。
  * 不取索引活动锁：检索与 {@code rag_search} 同级，只读。
  *
  * @author zjk
  */
-@RequiredArgsConstructor
 @Slf4j
 public class ChatService {
 
@@ -46,6 +46,11 @@ public class ChatService {
      */
     static final int MAX_HISTORY_MESSAGES = 20;
 
+    /**
+     * 单条历史消息的最大字符数：超长问答在追加时先截断，避免一条消息独占整个会话预算。
+     */
+    static final int MAX_MESSAGE_CHARS = 4_000;
+
     private static final String SYSTEM_PROMPT = """
             你是知识库问答助手。只依据用户消息中给出的参考资料回答，不要编造资料之外的事实。
             如果参考资料不足以回答，明确说明“知识库中没有足够信息”，并可以给出基于常识的谨慎补充。
@@ -54,6 +59,7 @@ public class ChatService {
     private final ChatModel chatModel;
     private final RagService ragService;
     private final RagProperties properties;
+    private final ChatCallBreaker callBreaker;
 
     /**
      * 会话历史：access-order 的 LinkedHashMap，读取即刷新访问顺序，超过上限淘汰最久未用。
@@ -65,6 +71,18 @@ public class ChatService {
                     return size() > MAX_SESSIONS;
                 }
             });
+
+    /**
+     * @param chatModel  对话模型
+     * @param ragService 检索服务
+     * @param properties RAG 配置（读取 {@code rag.chat.*}）
+     */
+    public ChatService(ChatModel chatModel, RagService ragService, RagProperties properties) {
+        this.chatModel = chatModel;
+        this.ragService = ragService;
+        this.properties = properties;
+        this.callBreaker = new ChatCallBreaker(properties.getChat().getBreaker());
+    }
 
     /**
      * 一轮对话：检索 → 拼装上下文与历史 → 调用 Chat 模型 → 记录原始问答。
@@ -104,7 +122,7 @@ public class ChatService {
         synchronized (history) {
             messages.addAll(history);
             messages.add(new UserMessage("参考资料：\n" + context + "\n问题：" + question));
-            ChatResponse response = chatModel.call(new Prompt(messages));
+            ChatResponse response = callBreaker.execute(() -> chatModel.call(new Prompt(messages)));
             answer = extractAnswer(response);
             appendToHistory(history, question, answer);
         }
@@ -141,11 +159,33 @@ public class ChatService {
         }
     }
 
-    private static void appendToHistory(Deque<Message> history, String question, String answer) {
-        history.addLast(new UserMessage(question));
-        history.addLast(new AssistantMessage(answer));
+    private void appendToHistory(Deque<Message> history, String question, String answer) {
+        history.addLast(new UserMessage(truncate(question)));
+        history.addLast(new AssistantMessage(truncate(answer)));
         while (history.size() > MAX_HISTORY_MESSAGES) {
             history.removeFirst();
         }
+        int maxChars = properties.getChat().getMaxHistoryChars();
+        // 成对丢弃最早的问答；至少保留当前这一轮，避免把刚生成的回答立刻丢掉
+        while (history.size() > 2 && totalChars(history) > maxChars) {
+            history.removeFirst();
+            history.removeFirst();
+        }
+    }
+
+    private static String truncate(String text) {
+        if (text == null) {
+            return "";
+        }
+        return text.length() <= MAX_MESSAGE_CHARS ? text : text.substring(0, MAX_MESSAGE_CHARS);
+    }
+
+    private static int totalChars(Deque<Message> history) {
+        int total = 0;
+        for (Message message : history) {
+            String text = message.getText();
+            total += text == null ? 0 : text.length();
+        }
+        return total;
     }
 }

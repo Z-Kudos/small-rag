@@ -219,6 +219,8 @@ public class SourceSyncService {
         try {
             SourceStateStore.Snapshot snapshot = stateStore.load();
             if (!snapshot.present()) {
+                // 状态文件丢失时从归档重建会丢掉墓碑：直接扫描源目录反查文件指纹
+                removeFromStateWithoutState(documentId);
                 return;
             }
             Map<String, SourceStateStore.FileState> files =
@@ -246,6 +248,50 @@ public class SourceSyncService {
         } catch (Exception e) {
             log.warn("从目录导入状态移除文档失败: docId={}, 原因={}", documentId, e.toString());
         }
+    }
+
+    /**
+     * 状态文件缺失时的墓碑：扫描已配置源根，按 {@link #documentIdFor} 反查文档对应的源文件，
+     * 命中即以其当前指纹写入新状态；找不到只告警（不阻断手动删除）。
+     */
+    private void removeFromStateWithoutState(String documentId) {
+        RagProperties.Sources sources = properties.getSources();
+        List<Root> roots = resolveRoots(sources);
+        List<Candidate> candidates = new ArrayList<>();
+        Set<Path> seenPaths = new HashSet<>();
+        Set<String> seenKeys = new HashSet<>();
+        Set<String> partialRoots = new HashSet<>();
+        for (Root root : roots) {
+            if (!Files.isDirectory(root.path())) {
+                continue;
+            }
+            walk(root, sources, candidates, seenPaths, seenKeys, partialRoots);
+        }
+        for (Candidate candidate : candidates) {
+            if (!documentId.equals(documentIdFor(candidate.rootKey(), candidate.file()))) {
+                continue;
+            }
+            try {
+                BasicFileAttributes attributes = Files.readAttributes(
+                        candidate.path(), BasicFileAttributes.class);
+                long size = attributes.size();
+                long modified = attributes.lastModifiedTime().toMillis();
+                String sha256 = sha256(Files.readAllBytes(candidate.path()));
+                SourceStateStore.IgnoredFile tombstone = new SourceStateStore.IgnoredFile(
+                        documentId, candidate.rootKey(), candidate.rootPath(), candidate.file(),
+                        size, modified, sha256);
+                stateStore.save(new SourceStateStore.State(Map.of(),
+                        Map.of(candidate.key(), tombstone)));
+                log.info("目录导入状态缺失，已按源文件指纹留下墓碑: docId={}, file={}",
+                        documentId, candidate.file());
+            } catch (Exception e) {
+                log.warn("目录导入状态缺失且读取源文件失败，无法留下墓碑: docId={}, file={}, 原因={}",
+                        documentId, candidate.file(), e.toString());
+            }
+            return;
+        }
+        log.warn("目录导入状态缺失，未在已配置源目录中找到文档对应的源文件，无法留下墓碑: docId={}",
+                documentId);
     }
 
     /**

@@ -7,7 +7,8 @@ services:
       dockerfile: Dockerfile
       args:
         MAVEN_IMAGE: ${MAVEN_IMAGE:-docker.io/library/maven:3.9-eclipse-temurin-25}
-        QDRANT_IMAGE: ${QDRANT_IMAGE:-docker.io/qdrant/qdrant:latest}
+        # Qdrant 基底镜像按 digest 钉版（latest 可变）；升级 Qdrant 时更新 digest
+        QDRANT_IMAGE: ${QDRANT_IMAGE:-docker.io/qdrant/qdrant@sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649}
         JRE_IMAGE: ${JRE_IMAGE:-docker.io/library/eclipse-temurin:25-jre}
         LLAMA_CPP_TAG: ${LLAMA_CPP_TAG:-v0.9.0}
     image: small-rag:${APP_IMAGE_TAG:-0.0.6}
@@ -95,6 +96,12 @@ services:
       SEMANTIC_SIMILARITY_THRESHOLD: ${SEMANTIC_SIMILARITY_THRESHOLD:-0.75}
       PARENT_CHUNK_SIZE: ${PARENT_CHUNK_SIZE:-2000}
       CHILD_CHUNK_SIZE: ${CHILD_CHUNK_SIZE:-400}
+      # 可选 Chat 对话（rag_chat）：默认关闭，独立于 Embedding 端点与密钥，无回退
+      CHAT_ENABLED: ${CHAT_ENABLED:-false}
+      CHAT_BASE_URL: ${CHAT_BASE_URL:-}
+      CHAT_API_KEY: ${CHAT_API_KEY:-}
+      CHAT_MODEL: ${CHAT_MODEL:-}
+      CHAT_TEMPERATURE: ${CHAT_TEMPERATURE:-0.3}
     volumes:
       # Qdrant 数据 + Embedding 模型 + 文档归档
       - small_rag_data:/data

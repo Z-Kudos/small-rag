@@ -98,8 +98,8 @@ public final class TextWeights {
     /**
      * 从 endIndex 向前累计，返回包含的最早字符下标（后缀权重不超过 maxWeight）。
      *
-     * <p>按 code point 回退；在 code point 对齐（合法）的 endIndex 下不会把代理对拆成两半。
-     * 若 endIndex 落在代理对中间，返回边界不做修正，由调用方保证传入合法下标。
+     * <p>按 code point 回退；入口先把落在代理对中间的 endIndex 钳制到代理对起点，
+     * 因此任何预算下都不会返回代理对中间的位置。
      */
     public static int fitCharsBefore(String text, int endIndex, double maxWeight) {
         if (text == null || maxWeight <= 0d) {
@@ -107,6 +107,11 @@ public final class TextWeights {
         }
         double acc = 0d;
         int i = Math.min(endIndex, text.length());
+        if (i > 0 && i < text.length()
+                && Character.isLowSurrogate(text.charAt(i))
+                && Character.isHighSurrogate(text.charAt(i - 1))) {
+            i--;
+        }
         while (i > 0) {
             int start = i - 1;
             if (Character.isLowSurrogate(text.charAt(start))

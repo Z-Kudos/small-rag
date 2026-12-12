@@ -107,6 +107,19 @@ rag:
     api-key: ${CHAT_API_KEY:}
     model: ${CHAT_MODEL:}
     temperature: ${CHAT_TEMPERATURE:0.3}
+    # 每会话历史消息累计字符上限：超出后成对丢弃最早的问答；单条先截断到 4000 字符
+    max-history-chars: ${CHAT_MAX_HISTORY_CHARS:20000}
+    # 对话模型调用熔断：连续失败时快速失败，避免请求线程被慢调用占满
+    breaker:
+      enabled: ${CHAT_BREAKER_ENABLED:true}
+      sliding-window-size: ${CHAT_BREAKER_WINDOW:20}
+      minimum-number-of-calls: ${CHAT_BREAKER_MIN_CALLS:10}
+      failure-rate-threshold: ${CHAT_BREAKER_FAILURE_RATE:50}
+      wait-duration-in-open-state: ${CHAT_BREAKER_OPEN_WAIT:30s}
+      permitted-number-of-calls-in-half-open-state: ${CHAT_BREAKER_HALF_OPEN_CALLS:3}
+      # 对话生成天然比检索慢：慢调用阈值放宽到 60s，避免正常慢模型被熔断
+      slow-call-duration-threshold: ${CHAT_BREAKER_SLOW_CALL:60s}
+      slow-call-rate-threshold: ${CHAT_BREAKER_SLOW_RATE:100}
   # 检索熔断（仅 rag_search / rag_query）：Embedding/Qdrant 连续失败时快速失败
   query-breaker:
     enabled: ${RAG_QUERY_BREAKER_ENABLED:true}

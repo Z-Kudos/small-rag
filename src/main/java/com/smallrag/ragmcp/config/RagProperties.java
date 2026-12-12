@@ -343,9 +343,9 @@ public class RagProperties {
     }
 
     /**
-     * 检索路径熔断配置。
+     * 熔断配置（检索 {@code rag.query-breaker.*} 与对话 {@code rag.chat.breaker.*} 共用同一参数模型）。
      *
-     * <p>只保护 {@code rag_search} / {@code rag_query}：Embedding 或 Qdrant 连续失败时
+     * <p>检索熔断只保护 {@code rag_search} / {@code rag_query}：Embedding 或 Qdrant 连续失败时
      * 快速失败，避免请求线程被慢调用占满；入库与重建不受影响，仍按原重试/续接策略处理。
      */
     @Data
@@ -632,9 +632,21 @@ public class RagProperties {
         private double temperature = 0.3d;
 
         /**
+         * 每会话历史消息的累计字符上限（原始问答文本）：超出后成对丢弃最早的问答，
+         * 避免长会话无限膨胀；单条消息在追加时先截断到 4000 字符。
+         */
+        private int maxHistoryChars = 20_000;
+
+        /**
+         * 对话模型调用熔断（{@code rag.chat.breaker.*}），与检索熔断共用参数模型。
+         */
+        private QueryBreaker breaker = new QueryBreaker();
+
+        /**
          * 校验启用时的必填项：任一项空白即失败，并列出缺失的 env 名。
          *
          * <p>不做任何回退（不复用 Embedding 的端点或密钥），避免把向量模型误当对话模型。
+         * base-url 还必须包含 {@code /v1}（OpenAI 兼容端点），否则运行期以难定位的 404 失败。
          */
         public void validate() {
             if (!enabled) {
@@ -653,6 +665,11 @@ public class RagProperties {
             if (!missing.isEmpty()) {
                 throw new IllegalStateException("rag.chat.enabled=true 但缺少必填配置（无回退）: "
                         + String.join(", ", missing) + "；请显式设置对应环境变量");
+            }
+            if (!baseUrl.contains("/v1")) {
+                throw new IllegalStateException(
+                        "Chat base-url（CHAT_BASE_URL）必须包含 /v1，当前值: " + baseUrl
+                                + "，请补上 /v1 后缀");
             }
         }
     }

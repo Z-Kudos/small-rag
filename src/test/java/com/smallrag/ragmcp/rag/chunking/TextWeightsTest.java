@@ -67,4 +67,19 @@ class TextWeightsTest {
                     .isNotEqualTo(1);
         }
     }
+
+    @Test
+    void fitCharsBeforeClampsMidSurrogateEndIndex() {
+        String text = "😀a";
+
+        // endIndex=1 落在代理对中间：入口钳制到 0，任何预算都不得返回 1
+        for (double maxWeight : new double[] {0.1d, 0.25d, 0.5d, 1.0d}) {
+            assertThat(TextWeights.fitCharsBefore(text, 1, maxWeight))
+                    .as("fitCharsBefore(endIndex=1, %s)", maxWeight)
+                    .isZero();
+        }
+        // 合法 endIndex（含代理对末尾）的语义不变：预算 0.5 恰好容纳 emoji，返回 0
+        assertThat(TextWeights.fitCharsBefore(text, 2, 0.5)).isZero();
+        assertThat(TextWeights.fitCharsBefore(text, text.length(), 0.75)).isZero();
+    }
 }

@@ -2,6 +2,7 @@ package com.smallrag.ragmcp.rag.retention;
 
 import com.smallrag.ragmcp.config.RagProperties;
 import com.smallrag.ragmcp.rag.IndexActivityGuard;
+import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocumentSummary;
 import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import com.smallrag.ragmcp.rag.sources.SourceSyncService;
@@ -41,6 +42,13 @@ import java.util.concurrent.atomic.AtomicReference;
 @RequiredArgsConstructor
 @Slf4j
 public class RetentionCleanupService {
+
+    /**
+     * 向量已删除但归档保留时写入归档的标记：归档 {@code updatedAt} 未刷新前不再重复计数，
+     * 避免过期文档每轮都占用清理额度（防饿死）。只属于归档，不进入向量 payload。
+     */
+    public static final String VECTORS_DELETED_MARKER =
+            RagService.RETENTION_MARKER_PREFIX + "vectors_deleted_at";
 
     private final RagProperties properties;
     private final VectorStore vectorStore;
@@ -158,6 +166,10 @@ public class RetentionCleanupService {
                             throw new IllegalStateException("归档删除失败: " + summary.documentId());
                         }
                         sourceSyncService.removeFromState(summary.documentId());
+                    } else {
+                        // 向量已删、归档保留：打标记，归档 updatedAt 刷新前不再重复计数
+                        documentArchive.markMetadata(summary.documentId(),
+                                VECTORS_DELETED_MARKER, Instant.now().toString());
                     }
                     deleted++;
                 } catch (Exception e) {
@@ -195,12 +207,37 @@ public class RetentionCleanupService {
         if (summary.updatedAt() == null || summary.updatedAt().isBlank()) {
             return false;
         }
+        Instant updatedAt;
         try {
-            return Instant.parse(summary.updatedAt()).isBefore(cutoff);
+            updatedAt = Instant.parse(summary.updatedAt());
         } catch (Exception e) {
             log.debug("归档 updatedAt 无法解析，跳过 TTL 判定: docId={}, updatedAt={}",
                     summary.documentId(), summary.updatedAt());
             return false;
+        }
+        Instant vectorsDeletedAt = parseMarker(summary.metadata());
+        if (vectorsDeletedAt != null && !updatedAt.isAfter(vectorsDeletedAt)) {
+            // 向量已删且归档未再刷新（重新入库 / 重切会更新 updatedAt）：跳过，防止饿死其他过期文档
+            return false;
+        }
+        return updatedAt.isBefore(cutoff);
+    }
+
+    /**
+     * 解析“向量已删除”标记；缺失或无法解析时视为不存在。
+     */
+    private static Instant parseMarker(Map<String, String> metadata) {
+        if (metadata == null) {
+            return null;
+        }
+        String value = metadata.get(VECTORS_DELETED_MARKER);
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return Instant.parse(value);
+        } catch (Exception e) {
+            return null;
         }
     }
 }

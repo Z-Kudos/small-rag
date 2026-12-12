@@ -2,7 +2,8 @@
 # 仅暴露 18080（MCP/HTTP）；Qdrant（6333/6334）与 Embedding 服务（11434）只绑定 127.0.0.1。
 
 ARG MAVEN_IMAGE=docker.io/library/maven:3.9-eclipse-temurin-25
-ARG QDRANT_IMAGE=docker.io/qdrant/qdrant:latest
+# Qdrant 基底镜像按 digest 钉版（latest 可变）；升级 Qdrant 时更新 digest
+ARG QDRANT_IMAGE=docker.io/qdrant/qdrant@sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649
 ARG JRE_IMAGE=docker.io/library/eclipse-temurin:25-jre
 # llama.cpp 源码版本（GitHub tag）；源码包优先直连 GitHub，代理仅作回退
 ARG LLAMA_CPP_TAG=v0.9.0

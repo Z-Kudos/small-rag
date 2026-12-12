@@ -18,6 +18,7 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -48,6 +49,12 @@ class RetentionCleanupServiceTest {
 
     private ArchivedDocumentSummary summary(String id, Instant updatedAt) {
         return new ArchivedDocumentSummary(id, Map.of(), null, updatedAt.toString(), 10);
+    }
+
+    private ArchivedDocumentSummary markedSummary(String id, Instant updatedAt, Instant markedAt) {
+        return new ArchivedDocumentSummary(id,
+                Map.of(RetentionCleanupService.VECTORS_DELETED_MARKER, markedAt.toString()),
+                null, updatedAt.toString(), 10);
     }
 
     @Test
@@ -124,6 +131,42 @@ class RetentionCleanupServiceTest {
 
         assertThat(report.deleted()).isZero();
         assertThat(report.failed()).isEqualTo(1);
+    }
+
+    @Test
+    void cleanupWithoutArchiveDeletionMarksVectorsDeleted() {
+        properties.getRetention().setDeleteArchive(false);
+        when(archive.listSummaries())
+                .thenReturn(List.of(summary("expired", Instant.now().minus(2, ChronoUnit.HOURS))));
+
+        RetentionCleanupService.CleanupReport report = service.cleanup(false, null);
+
+        assertThat(report.deleted()).isEqualTo(1);
+        verify(archive).markMetadata(eq("expired"),
+                eq(RetentionCleanupService.VECTORS_DELETED_MARKER),
+                org.mockito.ArgumentMatchers.startsWith("20"));
+        verify(archive, never()).delete(any());
+    }
+
+    @Test
+    void markerSkipsAlreadyDeletedVectorsUntilArchiveIsRefreshed() {
+        properties.getRetention().setDeleteArchive(false);
+        Instant markedAt = Instant.now().minusSeconds(7200);
+        ArchivedDocumentSummary marked = markedSummary(
+                "marked", markedAt.minusSeconds(3600), markedAt);
+        when(archive.listSummaries()).thenReturn(List.of(marked));
+
+        RetentionCleanupService.CleanupReport skipped = service.cleanup(false, null);
+
+        // 扫描数照计，但不再占用每轮清理额度，也不重复删向量
+        assertThat(skipped.scanned()).isEqualTo(1);
+        assertThat(skipped.expired()).isZero();
+        verify(vectorStore, never()).delete(any(Filter.Expression.class));
+
+        // 重新入库 / reindex 刷新 updatedAt 后标记失效：仍早于 cutoff，重新计数
+        when(archive.listSummaries()).thenReturn(List.of(markedSummary(
+                "marked", markedAt.plusSeconds(1), markedAt)));
+        assertThat(service.cleanup(false, null).expired()).isEqualTo(1);
     }
 
     @Test
