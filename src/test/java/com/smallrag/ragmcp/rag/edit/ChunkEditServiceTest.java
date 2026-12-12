@@ -7,10 +7,12 @@ import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocument;
 import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import com.smallrag.ragmcp.rag.chunking.ChunkingService;
+import com.smallrag.ragmcp.rag.chunking.ChunkingSignature;
 import com.smallrag.ragmcp.rag.chunking.ChunkingStrategy;
 import com.smallrag.ragmcp.rag.sources.SourceSyncService;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkSummary;
+import com.smallrag.ragmcp.rag.vectorstore.IndexNamespaces;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -29,7 +31,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -105,9 +106,22 @@ class ChunkEditServiceTest {
         assertThat(json).contains("\"documentId\":\"doc-1\"")
                 .contains("\"chunkCount\":2");
         ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
-        verify(archive).save(anyString(), text.capture(), anyMap(), isNull());
+        verify(archive).save(anyString(), text.capture(), anyMap(), any());
         assertThat(text.getValue()).isEqualTo("0123456789ABCDEFGHIJXYZ");
         verify(ragService).reindex("doc-1", "0123456789ABCDEFGHIJXYZ", Map.of());
+    }
+
+    @Test
+    void editWritesCurrentChunkSignatureToArchive() {
+        archivedWith("0123456789ABCDEFGHIJKLMNOP");
+
+        service.editChunk("p-2", "XYZ", null);
+
+        ArgumentCaptor<String> signature = ArgumentCaptor.forClass(String.class);
+        verify(archive).save(anyString(), anyString(), anyMap(), signature.capture());
+        String expected = ChunkingSignature.of(properties,
+                IndexNamespaces.of(properties, new QdrantProperties()));
+        assertThat(signature.getValue()).isNotNull().isEqualTo(expected);
     }
 
     @Test
@@ -119,7 +133,7 @@ class ChunkEditServiceTest {
         assertThat(json).contains("\"documentId\":\"doc-1\"")
                 .contains("deleted");
         ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
-        verify(archive).save(anyString(), text.capture(), anyMap(), isNull());
+        verify(archive).save(anyString(), text.capture(), anyMap(), any());
         assertThat(text.getValue()).isEqualTo("0123456789ABCDEFGHIJ");
     }
 

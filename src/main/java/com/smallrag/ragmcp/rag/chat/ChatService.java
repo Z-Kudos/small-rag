@@ -14,8 +14,9 @@ import org.springframework.ai.document.Document;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Deque;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -27,7 +28,7 @@ import java.util.UUID;
  *
  * <p>会话历史只保存在内存中且仅有原始问答文本（不含检索上下文），每会话保留最近 10 轮
  * （20 条消息）且累计不超过 {@code rag.chat.max-history-chars}（默认 20,000 字符，单条先
- * 截断到 4,000），最多 100 个会话并按访问顺序淘汰最久未用者；进程重启即丢失。
+ * 截断到 4,000），最多 100 个会话并按访问顺序淘汰最久未用者（正在模型调用中的会话不淘汰）；进程重启即丢失。
  * 对话模型调用经 {@link ChatCallBreaker} 熔断保护。
  * 不取索引活动锁：检索与 {@code rag_search} 同级，只读。
  *
@@ -62,15 +63,16 @@ public class ChatService {
     private final ChatCallBreaker callBreaker;
 
     /**
-     * 会话历史：access-order 的 LinkedHashMap，读取即刷新访问顺序，超过上限淘汰最久未用。
+     * 会话历史：access-order 的 LinkedHashMap，读取即刷新访问顺序；超过上限时
+     * 从最久未用端淘汰，但跳过正在模型调用中的会话（见 {@link #evictExcess()}）。
      */
-    private final Map<String, Deque<Message>> sessions = Collections.synchronizedMap(
-            new LinkedHashMap<>(16, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, Deque<Message>> eldest) {
-                    return size() > MAX_SESSIONS;
-                }
-            });
+    private final Map<String, Deque<Message>> sessions = new LinkedHashMap<>(16, 0.75f, true);
+
+    /**
+     * 正在模型调用中的会话引用计数：同一会话可能有多线程排队（history 锁串行），
+     * 计数归零前不得被 LRU 淘汰。
+     */
+    private final Map<String, Integer> activeSessions = new HashMap<>();
 
     /**
      * @param chatModel  对话模型
@@ -116,15 +118,19 @@ public class ChatService {
 
         List<Message> messages = new ArrayList<>();
         messages.add(new SystemMessage(SYSTEM_PROMPT));
-        Deque<Message> history = sessionHistory(effectiveSessionId);
+        Deque<Message> history = acquireHistory(effectiveSessionId);
         String answer;
         // 单会话整轮互斥：快照→生成→写入全程持锁，历史顺序一致；代价是同会话串行且模型调用期间持锁。
-        synchronized (history) {
-            messages.addAll(history);
-            messages.add(new UserMessage("参考资料：\n" + context + "\n问题：" + question));
-            ChatResponse response = callBreaker.execute(() -> chatModel.call(new Prompt(messages)));
-            answer = extractAnswer(response);
-            appendToHistory(history, question, answer);
+        try {
+            synchronized (history) {
+                messages.addAll(history);
+                messages.add(new UserMessage("参考资料：\n" + context + "\n问题：" + question));
+                ChatResponse response = callBreaker.execute(() -> chatModel.call(new Prompt(messages)));
+                answer = extractAnswer(response);
+                appendToHistory(history, question, answer);
+            }
+        } finally {
+            releaseHistory(effectiveSessionId);
         }
         return new ChatResult(answer, effectiveSessionId, sources);
     }
@@ -147,7 +153,10 @@ public class ChatService {
         return text == null ? "" : text;
     }
 
-    private Deque<Message> sessionHistory(String sessionId) {
+    /**
+     * 取出（或创建）会话历史并标记为使用中；必须与 {@link #releaseHistory(String)} 成对调用。
+     */
+    private Deque<Message> acquireHistory(String sessionId) {
         synchronized (sessions) {
             // access-order：get 会把该会话移到队尾，淘汰时先丢最久未用者
             Deque<Message> history = sessions.get(sessionId);
@@ -155,7 +164,34 @@ public class ChatService {
                 history = new ArrayDeque<>();
                 sessions.put(sessionId, history);
             }
+            activeSessions.merge(sessionId, 1, Integer::sum);
+            evictExcess();
             return history;
+        }
+    }
+
+    /**
+     * 解除使用中标记并补偿淘汰。
+     */
+    private void releaseHistory(String sessionId) {
+        synchronized (sessions) {
+            activeSessions.computeIfPresent(sessionId, (key, count) -> count <= 1 ? null : count - 1);
+            evictExcess();
+        }
+    }
+
+    /**
+     * 把会话数压回上限：从最久未用端开始，跳过正在模型调用中的会话；
+     * 全部在用则本轮不淘汰，等下一次 put/release 再试。
+     */
+    private void evictExcess() {
+        Iterator<Map.Entry<String, Deque<Message>>> iterator = sessions.entrySet().iterator();
+        while (sessions.size() > MAX_SESSIONS && iterator.hasNext()) {
+            Map.Entry<String, Deque<Message>> eldest = iterator.next();
+            if (activeSessions.containsKey(eldest.getKey())) {
+                continue;
+            }
+            iterator.remove();
         }
     }
 

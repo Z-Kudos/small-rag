@@ -257,12 +257,13 @@ public class RagService {
         IndexActivityGuard.Lease lease = gateWrite("ingest");
         try {
             String documentId = UUID.randomUUID().toString();
+            Map<String, String> businessMetadata = withoutRetentionMarkers(metadata);
 
             // 先归档原文（签名先留空），入库失败则回滚；成功后再标记签名。
             // 若进程在“归档后、入库前”崩溃，下次启动会因为签名为空而自动补齐索引。
-            documentArchive.save(documentId, text, metadata, null);
+            documentArchive.save(documentId, text, businessMetadata, null);
             try {
-                IngestResult result = index(documentId, text, metadata);
+                IngestResult result = index(documentId, text, businessMetadata);
                 markIndexedQuietly(documentId);
                 return result;
             } catch (RuntimeException e) {
@@ -386,9 +387,9 @@ public class RagService {
             requireArchiveEnabled();
 
             ArchivedDocument existing = documentArchive.find(documentId).orElse(null);
-            Map<String, String> effectiveMetadata = metadata != null
+            Map<String, String> effectiveMetadata = withoutRetentionMarkers(metadata != null
                     ? metadata
-                    : (existing == null ? Map.of() : existing.metadata());
+                    : (existing == null ? Map.of() : existing.metadata()));
 
             // 先写归档（签名置空），重切失败时下次启动会按新原文重试
             documentArchive.save(documentId, text, effectiveMetadata, null);
@@ -420,7 +421,8 @@ public class RagService {
 
             ArchivedDocument existing = documentArchive.find(documentId)
                     .orElseThrow(() -> new IllegalArgumentException("归档文档不存在: " + documentId));
-            Map<String, String> effectiveMetadata = metadata != null ? metadata : existing.metadata();
+            Map<String, String> effectiveMetadata = withoutRetentionMarkers(
+                    metadata != null ? metadata : existing.metadata());
 
             // 先写归档（签名置空），重切失败时下次启动会按新原文重试
             documentArchive.save(documentId, text, effectiveMetadata, null);
@@ -556,6 +558,16 @@ public class RagService {
 
         if (clearFirst) {
             requireWritable(progress, "清空向量库");
+            // 清空不可逆：先逐篇确认归档全文仍可读，损坏文档的向量被清掉后无法重建
+            List<String> unreadable = new ArrayList<>();
+            for (ArchivedDocumentSummary summary : documentArchive.listSummaries()) {
+                if (documentArchive.find(summary.documentId()).isEmpty()) {
+                    unreadable.add(summary.documentId());
+                }
+            }
+            if (!unreadable.isEmpty()) {
+                throw new IllegalStateException("归档文档不可读，拒绝清空向量库: " + unreadable);
+            }
             progress.onProgress(new ReindexProgress(
                     ReindexProgress.Stage.CLEARING, 0, 0, 0, 0, null, false));
             vectorStore.delete(new FilterExpressionBuilder()
@@ -593,8 +605,9 @@ public class RagService {
             ArchivedDocumentSummary summary = documents.get(index);
             String documentId = summary.documentId();
             if (skip.contains(documentId)) {
-                // 续接：上次已成功重建，直接计入进度
+                // 续接：上次已成功重建，直接计入进度；跳过代表进度，重置连续失败计数
                 succeeded++;
+                consecutiveFailures = 0;
                 progress.onProgress(new ReindexProgress(ReindexProgress.Stage.REINDEXING,
                         total, index + 1, succeeded, failed, documentId, false));
                 continue;
@@ -787,6 +800,37 @@ public class RagService {
         return result;
     }
 
+    /**
+     * 剥除业务 metadata 中的有效期标记：{@code _retention_*} 只允许由归档内部
+     * （{@link DocumentArchive#markMetadata}）写入，调用方携带的同名键会同时污染
+     * 归档与向量 payload，并可能绕过 TTL 判定。
+     *
+     * @param metadata 业务 metadata，可为 null
+     * @return 不含 {@link #RETENTION_MARKER_PREFIX} 前缀键的 metadata；无需清洗时原样返回
+     */
+    private static Map<String, String> withoutRetentionMarkers(Map<String, String> metadata) {
+        if (metadata == null || metadata.isEmpty()) {
+            return metadata;
+        }
+        boolean containsMarker = false;
+        for (String key : metadata.keySet()) {
+            if (key != null && key.startsWith(RETENTION_MARKER_PREFIX)) {
+                containsMarker = true;
+                break;
+            }
+        }
+        if (!containsMarker) {
+            return metadata;
+        }
+        Map<String, String> sanitized = new LinkedHashMap<>();
+        metadata.forEach((key, value) -> {
+            if (key == null || !key.startsWith(RETENTION_MARKER_PREFIX)) {
+                sanitized.put(key, value);
+            }
+        });
+        return sanitized;
+    }
+
     private static void requireText(String text) {
         if (text == null || text.isBlank()) {
             throw new IllegalArgumentException("text 不能为空");
@@ -851,17 +895,19 @@ public class RagService {
             return text;
         }
         String anchor = anchorObj == null ? null : String.valueOf(anchorObj);
-        int anchorIndex = locateAnchor(text, anchor);
-        if (anchorIndex < 0) {
+        int[] located = locateAnchor(text, anchor);
+        if (located == null) {
             // 头部截断：保留权重预算内的前缀
             return text.substring(0, TextWeights.fitChars(text, Math.max(1, maxChars - 1))) + "…";
         }
+        int anchorIndex = located[0];
 
         // 内容预算扣掉可能出现的省略号，保证结果不超过 maxChars（全宽字符当量）
         double budget = Math.max(1, maxChars - 2);
-        int anchorLen = TextWeights.fitChars(anchor, budget);
+        // fallback 只匹配到锚点头部时，实际可用锚点长度不得超过命中长度
+        int anchorLen = Math.min(located[1], TextWeights.fitChars(anchor, budget));
         double anchorWeight = TextWeights.weight(anchor.substring(0, anchorLen));
-        int anchorEnd = anchorIndex + anchorLen;
+        int anchorEnd = Math.min(text.length(), anchorIndex + anchorLen);
 
         double side = Math.max(0d, (budget - anchorWeight) / 2);
         int from = TextWeights.fitCharsBefore(text, anchorIndex, side);
@@ -889,17 +935,20 @@ public class RagService {
     /**
      * 在父块中定位命中子块；完整匹配失败时用锚点前 64 字符退化定位
      * （锚点自身可能在入库后被轻微改写）。
+     *
+     * @return {起始下标, 实际匹配长度}；找不到时为 null
      */
-    private static int locateAnchor(String text, String anchor) {
+    private static int[] locateAnchor(String text, String anchor) {
         if (anchor == null || anchor.isBlank()) {
-            return -1;
+            return null;
         }
         int index = text.indexOf(anchor);
         if (index >= 0) {
-            return index;
+            return new int[] {index, anchor.length()};
         }
         String head = anchor.substring(0, Math.min(64, anchor.length()));
-        return text.indexOf(head);
+        int headIndex = text.indexOf(head);
+        return headIndex < 0 ? null : new int[] {headIndex, head.length()};
     }
 
     /**

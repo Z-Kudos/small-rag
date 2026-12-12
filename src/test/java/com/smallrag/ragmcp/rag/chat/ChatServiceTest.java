@@ -12,10 +12,17 @@ import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.document.Document;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -247,6 +254,56 @@ class ChatServiceTest {
                 .isInstanceOf(ChatUnavailableException.class)
                 .hasMessageContaining("熔断");
         verify(chatModel, times(1)).call(any(Prompt.class));
+    }
+
+    @Test
+    void inUseSessionIsNotEvictedByLru() throws Exception {
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        List<Prompt> prompts = Collections.synchronizedList(new ArrayList<>());
+        when(chatModel.call(any(Prompt.class))).thenAnswer(invocation -> {
+            Prompt prompt = invocation.getArgument(0);
+            prompts.add(prompt);
+            if (promptText(prompt).contains("BLOCK-QUESTION")) {
+                entered.countDown();
+                release.await(5, TimeUnit.SECONDS);
+            }
+            return response("ANSWER");
+        });
+
+        for (int i = 0; i < ChatService.MAX_SESSIONS; i++) {
+            service.chat("s-" + i, "QUESTION-" + i, 3, null, null);
+        }
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<ChatService.ChatResult> blocked = executor.submit(
+                    () -> service.chat("s-0", "BLOCK-QUESTION", 3, null, null));
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+
+            // s-0 正在模型调用中：访问其余会话，使它成为最久未用（普通 LRU 会先淘汰它）
+            for (int i = 1; i < ChatService.MAX_SESSIONS; i++) {
+                service.chat("s-" + i, "TOUCH-" + i, 3, null, null);
+            }
+            // 第 101 个会话触发淘汰：必须跳过使用中的 s-0
+            service.chat("s-overflow", "OVERFLOW", 3, null, null);
+
+            release.countDown();
+            blocked.get(5, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+
+        // s-0 整轮历史仍完整
+        service.chat("s-0", "AFTER-QUESTION", 3, null, null);
+        assertThat(promptText(prompts.getLast())).contains("BLOCK-QUESTION").contains("ANSWER");
+        // 淘汰确实发生：最久未用的 s-1 已被移出
+        service.chat("s-1", "CHECK-S1", 3, null, null);
+        assertThat(promptText(prompts.getLast())).doesNotContain("TOUCH-1");
     }
 
     @Test

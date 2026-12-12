@@ -228,6 +228,35 @@ class RagServiceTest {
     }
 
     @Test
+    void truncateAroundAnchorClampsFallbackEnd() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.FIXED);
+        properties.setMaxChunkChars(70);
+
+        // 锚点只有头部 64 字符能匹配，且匹配位置在文本尾部：
+        // 旧实现用完整锚点长度计算 anchorEnd，会越过 text.length() 抛越界
+        String anchor = "H".repeat(64) + "Z".repeat(100);
+        String text = "a".repeat(300) + "H".repeat(64);
+        Document document = Document.builder()
+                .id(UUID.randomUUID().toString())
+                .text(text)
+                .metadata(Map.of("source", "unit-test", "matched_text", anchor))
+                .score(0.9)
+                .build();
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(document));
+
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
+                new QdrantProperties(), () -> false, chunkingService(properties),
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class),
+                new IndexActivityGuard());
+
+        String context = service.query("问题", 1);
+
+        assertThat(context).contains("H".repeat(10)).doesNotContain("ZZ");
+    }
+
+    @Test
     void parentChildIngestStoresParentsAsIndependentPoints() {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();
@@ -736,6 +765,41 @@ class RagServiceTest {
     }
 
     @Test
+    void resumeSkipResetsConsecutiveFailures() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        when(archive.isEnabled()).thenReturn(true);
+
+        String failingFirst = UUID.randomUUID().toString();
+        String skipped = UUID.randomUUID().toString();
+        String failingSecond = UUID.randomUUID().toString();
+        String failingThird = UUID.randomUUID().toString();
+        when(archive.listSummaries()).thenReturn(List.of(
+                summary(failingFirst), summary(skipped), summary(failingSecond), summary(failingThird)));
+        // 所有未跳过文档都读不出归档正文 → 失败
+        when(archive.find(anyString())).thenReturn(Optional.empty());
+
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
+                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
+        List<ReindexProgress> events = new ArrayList<>();
+
+        // 失败、跳过、失败、失败：跳过代表进度，必须重置连续失败计数
+        RagService.RebuildResult result = service.reindexArchived(false, events::add, Set.of(skipped));
+
+        assertThat(result.aborted()).isFalse();
+        assertThat(result.succeeded()).isEqualTo(1);
+        assertThat(result.failed()).isEqualTo(3);
+        assertThat(events).noneMatch(event -> event.stage() == ReindexProgress.Stage.ABORTED);
+        assertThat(events.getLast().stage()).isEqualTo(ReindexProgress.Stage.COMPLETED);
+    }
+
+    private static ArchivedDocumentSummary summary(String documentId) {
+        return ArchivedDocumentSummary.of(new ArchivedDocument(
+                documentId, "归档正文", Map.of(), null, "t1"));
+    }
+
+    @Test
     void rebuildRefusesEmptyArchive() {
         RagProperties properties = new RagProperties();
         DocumentArchive archive = mock(DocumentArchive.class);
@@ -748,6 +812,33 @@ class RagServiceTest {
         assertThatThrownBy(service::rebuild)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("拒绝清空");
+    }
+
+    @Test
+    void rebuildRefusesToClearWhenArchiveIsCorrupt() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        when(archive.isEnabled()).thenReturn(true);
+        String readableId = UUID.randomUUID().toString();
+        String corruptId = UUID.randomUUID().toString();
+        ArchivedDocument readable = new ArchivedDocument(
+                readableId, "可读的归档原文", Map.of(), "sig", "t1");
+        when(archive.listSummaries()).thenReturn(List.of(
+                ArchivedDocumentSummary.of(readable),
+                new ArchivedDocumentSummary(corruptId, Map.of(), null, "t2", 10)));
+        when(archive.find(readableId)).thenReturn(Optional.of(readable));
+        when(archive.find(corruptId)).thenReturn(Optional.empty());
+
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
+                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
+
+        assertThatThrownBy(service::rebuild)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("拒绝清空")
+                .hasMessageContaining(corruptId)
+                .hasMessageNotContaining(readableId);
+        verify(vectorStore, never()).delete(any(Filter.Expression.class));
     }
 
     @Test
@@ -1169,6 +1260,33 @@ class RagServiceTest {
         assertThat(captor.getValue().get(0).getMetadata())
                 .doesNotContainKey("_retention_vectors_deleted_at")
                 .containsEntry("source", "unit-test");
+    }
+
+    @Test
+    void retentionMarkerKeysAreStrippedFromBusinessMetadata() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
+                new QdrantProperties(), () -> false, chunkingService(properties),
+                archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class),
+                new IndexActivityGuard());
+
+        service.ingest("hello world", Map.of(
+                "_retention_vectors_deleted_at", "2099-01-01T00:00:00Z",
+                "_retention_other", "x",
+                "source", "unit-test"));
+
+        // 归档与向量 payload 必须一致：业务 metadata 里的有效期标记被统一剥除
+        verify(archive).save(anyString(), eq("hello world"),
+                eq(Map.of("source", "unit-test")), isNull());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Document>> captor = ArgumentCaptor.forClass(List.class);
+        verify(vectorStore).add(captor.capture());
+        assertThat(captor.getValue()).allSatisfy(document ->
+                assertThat(document.getMetadata())
+                        .doesNotContainKeys("_retention_vectors_deleted_at", "_retention_other")
+                        .containsEntry("source", "unit-test"));
     }
 
     private static IndexActivityGuard.Lease acquireOnAnotherThread(

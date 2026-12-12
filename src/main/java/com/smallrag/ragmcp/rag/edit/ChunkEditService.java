@@ -30,8 +30,8 @@ import java.util.Optional;
  * 任何找不到对应位置的报错不会落盘。{@code expectedText} 非空时必须
  * 与当前 chunk 内容一致，防止 Agent 基于过期快照覆盖新内容。
  *
- * <p>归档签名在写入前置空，重切失败时下次启动自动补齐（与
- * {@code RagService.update} 相同的自愈语义）。
+ * <p>归档时回写当前切分签名：重切成功后该文档不会被启动自愈再次整篇重切。
+ * 归档与重切在同一写租约内完成；重切失败时本次编辑报错，可用 {@code rag_update} 修复。
  *
  * @author zjk
  */
@@ -207,11 +207,11 @@ public class ChunkEditService {
             return new EditResult(docId, 0, 0, null);
         }
 
-        // 栅栏：先归档（签名置空），再重嵌；任一步失败，签名置空 + 启动自愈保底
-        archive.save(docId, rebuilt, archived.metadata(), null);
+        // 归档时回写当前切分签名：重切成功后该文档不会被启动自愈再次整篇重切
+        String signature = ChunkingSignature.of(properties, IndexNamespaces.of(properties, qdrantProperties));
+        archive.save(docId, rebuilt, archived.metadata(), signature);
         RagService.IngestResult reindex = ragService.reindex(docId, rebuilt, archived.metadata());
-        return new EditResult(docId, reindex.chunkCount(), reindex.parentCount(),
-                ChunkingSignature.of(properties, IndexNamespaces.of(properties, qdrantProperties)));
+        return new EditResult(docId, reindex.chunkCount(), reindex.parentCount(), signature);
     }
 
     private Optional<ChunkSummary> find(String pointId) {
