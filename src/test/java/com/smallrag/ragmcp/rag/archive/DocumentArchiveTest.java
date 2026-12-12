@@ -122,6 +122,29 @@ class DocumentArchiveTest {
     }
 
     @Test
+    void listSummariesReadsPersistedIndexInsteadOfRebuilding() throws Exception {
+        DocumentArchive archive = archive();
+        String documentId = "88888888-8888-8888-8888-888888888888";
+        archive.save(documentId, "原文", Map.of(), "signature-original");
+        archive.flush();
+
+        // 在索引里写入可识别哨兵（指纹不变）：读索引会看到哨兵，重建则回到 signature-original
+        Path indexFile = tempDir.resolve("documents").resolve(".archive").resolve("index.json");
+        ObjectMapper mapper = new ObjectMapper();
+        Map<String, Object> index = mapper.readValue(Files.readString(indexFile), Map.class);
+        Map<String, Object> documents = (Map<String, Object>) index.get("documents");
+        Map<String, Object> summary = (Map<String, Object>) documents.get(documentId);
+        summary.put("chunkSignature", "sentinel-from-index");
+        Files.writeString(indexFile, mapper.writeValueAsString(index));
+
+        DocumentArchive reopened = archive();
+        assertThat(reopened.listSummaries())
+                .singleElement()
+                .extracting(ArchivedDocumentSummary::chunkSignature)
+                .isEqualTo("sentinel-from-index");
+    }
+
+    @Test
     void markMetadataPreservesUpdatedAtAndSignature() {
         DocumentArchive archive = archive();
         String documentId = "cccccccc-cccc-cccc-cccc-cccccccccccc";

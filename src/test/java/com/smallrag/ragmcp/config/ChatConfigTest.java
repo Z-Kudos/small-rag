@@ -1,7 +1,6 @@
 package com.smallrag.ragmcp.config;
 
 import com.smallrag.ragmcp.mcp.RagChatMcpTools;
-import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.chat.ChatService;
 import com.smallrag.ragmcp.rag.edit.ChunkEditService;
@@ -46,7 +45,6 @@ class ChatConfigTest {
             .withBean(ChunkCatalog.class, () -> mock(ChunkCatalog.class))
             .withBean(TagService.class, () -> mock(TagService.class))
             .withBean(RetentionCleanupService.class, () -> mock(RetentionCleanupService.class))
-            .withBean(IndexActivityGuard.class, IndexActivityGuard::new)
             .withBean(ObjectMapper.class, ObjectMapper::new);
 
     private static RagProperties properties(String baseUrl, String apiKey, String model) {
@@ -77,6 +75,15 @@ class ChatConfigTest {
                 properties("http://localhost:9", "test-key", "test-model"), customizer))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("CHAT_BASE_URL")
+                .hasMessageContaining("/v1");
+        // 路径段判定：/v10 与 /v1beta 不是 /v1
+        assertThatThrownBy(() -> config.chatModel(
+                properties("http://localhost:9/v10", "test-key", "test-model"), customizer))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("/v1");
+        assertThatThrownBy(() -> config.chatModel(
+                properties("http://localhost:9/v1beta", "test-key", "test-model"), customizer))
+                .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("/v1");
     }
 

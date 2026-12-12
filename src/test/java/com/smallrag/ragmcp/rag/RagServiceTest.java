@@ -477,6 +477,40 @@ class RagServiceTest {
     }
 
     @Test
+    void manualRebuildEntriesRespectIndexActivityLock() throws Exception {
+        IndexActivityGuard guard = new IndexActivityGuard();
+        // 在另一线程持有租约：同线程会被当作嵌套写入放行，必须模拟外部索引活动
+        java.util.concurrent.CountDownLatch acquired = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        Thread holder = new Thread(() -> {
+            IndexActivityGuard.Lease lease = guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
+            acquired.countDown();
+            try {
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                guard.release(lease);
+            }
+        });
+        holder.start();
+        assertThat(acquired.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        try {
+            RagService service = newService(mock(VectorStore.class), new RagProperties()).guard(guard).build();
+
+            // 公共写入口必须与单篇写入一致地尊重活动锁，不能绕过门控并发写
+            assertThatThrownBy(service::reindexAll)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining(IndexActivityGuard.SOURCES);
+            assertThatThrownBy(service::rebuild).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(service::cleanupOrphans).isInstanceOf(IllegalStateException.class);
+        } finally {
+            release.countDown();
+            holder.join(5000);
+        }
+    }
+
+    @Test
     void updateUsesArchivedMetadataAndReindexes() {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();

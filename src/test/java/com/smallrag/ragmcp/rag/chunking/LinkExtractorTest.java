@@ -22,6 +22,16 @@ class LinkExtractorTest {
     }
 
     @Test
+    void truncatesToMaxLinks() {
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < 40; i++) {
+            text.append("[x](doc-").append(i).append(".md) ");
+        }
+
+        assertThat(LinkExtractor.extract(text.toString())).hasSize(32);
+    }
+
+    @Test
     void stripsFragmentAndQuery() {
         List<String> links = LinkExtractor.extract("[a](a.md#section?id=1&x=2)");
 

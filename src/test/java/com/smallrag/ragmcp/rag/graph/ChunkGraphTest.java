@@ -304,8 +304,22 @@ class ChunkGraphTest {
     }
 
     @Test
-    void fromSearchHitsDeduplicatesRepeatedNodes() {
-        Map<String, Object> metadata = Map.of("doc_id", "docA");
+    void fromSearchHitsRendersNullTextAsEmptyLabel() {
+        Map<String, Object> hit = new java.util.LinkedHashMap<>();
+        hit.put("id", "point-1");
+        hit.put("text", null);
+        hit.put("metadata", Map.of("doc_id", "docA"));
+
+        Map<String, Object> graph = ChunkGraph.fromSearchHits(List.of(hit));
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> nodes = (List<Map<String, Object>>) graph.get("nodes");
+        // String.valueOf(null) 会得到字面量 "null"
+        assertThat(nodes.get(0)).containsEntry("label", "");
+    }
+
+    @Test
+    void fromSearchHitsDeduplicatesRepeatedNodes() {        Map<String, Object> metadata = Map.of("doc_id", "docA");
         Map<String, Object> hit1 = Map.of("id", "p1", "text", "一", "metadata", metadata);
         Map<String, Object> hit2 = Map.of("id", "p2", "text", "二", "metadata", metadata);
 

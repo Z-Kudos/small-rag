@@ -40,6 +40,14 @@ public class SqliteVectorStoreConfig {
         return new ReentrantLock();
     }
 
+    /**
+     * SQLite 向量库。
+     *
+     * <p>与 Qdrant 侧的 {@code VectorStore} 不同，这里不加
+     * {@code @ConditionalOnMissingBean(VectorStore.class)}：{@link #knowledgeBaseProbe}
+     * 与 {@link #sqliteInitializer} 按具体类型 {@link SqliteVectorStore} 注入，
+     * 条件跳过会让这两个 Bean 缺依赖。SQLite 模式下也不存在第二个 VectorStore 来源。
+     */
     @Bean
     public SqliteVectorStore sqliteVectorStore(RagProperties properties, EmbeddingModel embeddingModel,
             ReentrantLock sqliteWriteLock) {

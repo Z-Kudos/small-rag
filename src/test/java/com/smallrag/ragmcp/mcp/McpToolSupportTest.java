@@ -55,4 +55,16 @@ class McpToolSupportTest {
 
         assertThat(message).isEqualTo("second");
     }
+
+    @Test
+    void snippetNeverSplitsSurrogatePairAndRejectsNonPositiveLength() {
+        String text = "😀".repeat(20);
+        String snippet = McpToolSupport.snippet(text, 5);
+
+        assertThat(snippet).endsWith("…");
+        assertThat(snippet.codePoints().noneMatch(cp -> Character.isSurrogate((char) cp))).isTrue();
+        assertThat(McpToolSupport.snippet(text, 0)).isEmpty();
+        assertThat(McpToolSupport.snippet(text, -1)).isEmpty();
+        assertThat(McpToolSupport.snippet(null, 10)).isEmpty();
+    }
 }

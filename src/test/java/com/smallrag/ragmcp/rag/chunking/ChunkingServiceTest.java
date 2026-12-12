@@ -33,7 +33,7 @@ class ChunkingServiceTest {
         assertThat(result.parentCount()).isZero();
         assertThat(result.chunks()).isNotEmpty();
         assertThat(result.chunks()).allSatisfy(chunk -> {
-            assertThat(chunk.text().length()).isLessThanOrEqualTo(40);
+            assertThat(TextWeights.weight(chunk.text())).isLessThanOrEqualTo(40);
             assertThat(chunk.metadata()).containsEntry("chunk_type", "chunk");
         });
     }
@@ -231,7 +231,7 @@ class ChunkingServiceTest {
         // 子块：只带 parent_id / parent_index，不再复制 parent_text
         assertThat(result.chunks()).isNotEmpty();
         assertThat(result.chunks()).allSatisfy(chunk -> {
-            assertThat(chunk.text().length()).isLessThanOrEqualTo(40);
+            assertThat(TextWeights.weight(chunk.text())).isLessThanOrEqualTo(40);
             assertThat(chunk.metadata())
                     .containsEntry("chunk_type", "child")
                     .containsKey("parent_id")
@@ -286,6 +286,30 @@ class ChunkingServiceTest {
         // 以标题行开头的子块不重复前置
         assertThat(result.chunks()).anySatisfy(chunk ->
                 assertThat(chunk.text()).startsWith("## 安装"));
+    }
+
+    @Test
+    void hashPrefixedNonHeadingTextStillGetsHeadingPath() {
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.PARENT_CHILD);
+        properties.getChunking().getParentChild().setParentSize(2000);
+        properties.getChunking().getParentChild().setChildSize(5);
+        properties.getChunking().getParentChild().setChildOverlap(0);
+
+        ChunkingService service = new ChunkingService(properties, mock(EmbeddingModel.class));
+        ChunkingService.ChunkingResult result = service.chunk("""
+                # 编译
+
+                #include <stdio.h>
+
+                int main() { return 0; }
+                """, "doc-1");
+
+        // #include 不是标题行：仍需前置 heading_path
+        assertThat(result.chunks())
+                .filteredOn(chunk -> chunk.text().contains("#include"))
+                .isNotEmpty()
+                .allSatisfy(chunk -> assertThat(chunk.text()).startsWith("编译\n"));
     }
 
 }

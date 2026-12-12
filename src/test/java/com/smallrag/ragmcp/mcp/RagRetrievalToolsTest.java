@@ -95,6 +95,8 @@ class RagRetrievalToolsTest {
         assertThat(json).contains("\"documentId\":\"doc-1\"")
                 .contains("\"count\":3")
                 .contains(PARENT_POINT);
+        // 顶层字段顺序稳定（LinkedHashMap），便于客户端/快照依赖
+        assertThat(json).startsWith("{\"documentId\":\"doc-1\",\"count\":");
     }
 
     @Test

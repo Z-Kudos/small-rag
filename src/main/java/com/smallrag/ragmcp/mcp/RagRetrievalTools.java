@@ -146,11 +146,12 @@ public class RagRetrievalTools {
                 item.put("links", chunk.metadata().get("links"));
                 items.add(item);
             }
-            return objectMapper.writeValueAsString(Map.of(
-                    "documentId", documentId == null ? "" : documentId,
-                    "count", items.size(),
-                    "truncated", chunks.size() > items.size(),
-                    "chunks", items));
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("documentId", documentId);
+            data.put("count", items.size());
+            data.put("truncated", chunks.size() > items.size());
+            data.put("chunks", items);
+            return objectMapper.writeValueAsString(data);
         });
     }
 

@@ -2,6 +2,7 @@ package com.smallrag.ragmcp.config;
 
 import com.smallrag.ragmcp.rag.chunking.ChunkingStrategy;
 import lombok.Data;
+import lombok.ToString;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.time.Duration;
@@ -57,6 +58,7 @@ public class RagProperties {
      * MMR（最大边际相关）多样性权重 λ（0 < λ < 1 时启用）：候选按
      * {@code λ·score − (1−λ)·与已选结果的最大相似度} 迭代选取，在相关性与
      * 多样性之间折中。1 = 纯相关排序（关闭 MMR）。默认 0.7。
+     * 超出 [0, 1] 的值会被钳制到区间内。
      */
     private double mmrLambda = 0.7d;
 
@@ -66,7 +68,8 @@ public class RagProperties {
     private int chunkSize = 800;
 
     /**
-     * 相邻分块的重叠长度（全宽字符当量），必须小于 chunkSize。
+     * 相邻分块的重叠长度（全宽字符当量）。负值视为 0；不小于 chunkSize 时
+     * 回落到 chunkSize / 10（切分器统一钳制，不报错）。
      */
     private int chunkOverlap = 100;
 
@@ -337,7 +340,10 @@ public class RagProperties {
          * @return 宽限期秒数
          */
         public long effectiveRecoveryGraceSeconds(long qdrantTimeoutMs) {
-            long floor = Math.max(1, (Math.max(0, qdrantTimeoutMs) * 2) / 1000);
+            // 2 倍 deadline 向上取整到秒；先防溢出，避免极大配置退化为 1s
+            long doubled = qdrantTimeoutMs <= 0 ? 0
+                    : qdrantTimeoutMs > Long.MAX_VALUE / 2 ? Long.MAX_VALUE : qdrantTimeoutMs * 2;
+            long floor = Math.max(1, Math.ceilDiv(doubled, 1000));
             return Math.max(recoveryGraceSeconds, floor);
         }
     }
@@ -617,8 +623,9 @@ public class RagProperties {
         private String baseUrl = "";
 
         /**
-         * Chat 端点密钥；仅经环境变量注入，不写明文。
+         * Chat 端点密钥；仅经环境变量注入，不写明文。toString 不输出。
          */
+        @ToString.Exclude
         private String apiKey = "";
 
         /**
@@ -646,7 +653,7 @@ public class RagProperties {
          * 校验启用时的必填项：任一项空白即失败，并列出缺失的 env 名。
          *
          * <p>不做任何回退（不复用 Embedding 的端点或密钥），避免把向量模型误当对话模型。
-         * base-url 还必须包含 {@code /v1}（OpenAI 兼容端点），否则运行期以难定位的 404 失败。
+         * base-url 还必须以 {@code /v1} 路径段结尾（OpenAI 兼容端点），否则运行期以难定位的 404 失败。
          */
         public void validate() {
             if (!enabled) {
@@ -666,9 +673,9 @@ public class RagProperties {
                 throw new IllegalStateException("rag.chat.enabled=true 但缺少必填配置（无回退）: "
                         + String.join(", ", missing) + "；请显式设置对应环境变量");
             }
-            if (!baseUrl.contains("/v1")) {
+            if (!OpenAiEndpoint.hasV1Path(baseUrl)) {
                 throw new IllegalStateException(
-                        "Chat base-url（CHAT_BASE_URL）必须包含 /v1，当前值: " + baseUrl
+                        "Chat base-url（CHAT_BASE_URL）必须以 /v1 路径段结尾，当前值: " + baseUrl
                                 + "，请补上 /v1 后缀");
             }
         }

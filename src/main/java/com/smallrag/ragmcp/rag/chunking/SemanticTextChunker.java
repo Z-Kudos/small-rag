@@ -206,12 +206,14 @@ public final class SemanticTextChunker {
      * @param batchSize      单批句子数，必须为正数
      * @return 与句子一一对应的向量
      * @throws IllegalArgumentException batchSize 小于 1（避免死循环 / 空批请求）
+     * @throws IllegalStateException    返回的向量数量/维度与输入不一致
      */
     public static List<float[]> embedAll(EmbeddingModel embeddingModel, List<String> units, int batchSize) {
         if (batchSize < 1) {
             throw new IllegalArgumentException("batchSize 必须 >= 1，当前值: " + batchSize);
         }
         List<float[]> vectors = new ArrayList<>(units.size());
+        int expectedDimension = -1;
         for (int from = 0; from < units.size(); from += batchSize) {
             int to = Math.min(units.size(), from + batchSize);
             List<float[]> batch = embeddingModel.embed(units.subList(from, to));
@@ -221,6 +223,13 @@ public final class SemanticTextChunker {
             for (float[] vector : batch) {
                 if (vector == null) {
                     throw new IllegalStateException("语义切分失败：Embedding 返回了空向量");
+                }
+                if (expectedDimension < 0) {
+                    expectedDimension = vector.length;
+                } else if (vector.length != expectedDimension) {
+                    // 维度不一致时 cosine 会静默返回 0，整篇退化为逐句切块：必须在入口报错
+                    throw new IllegalStateException("语义切分失败：Embedding 返回的向量维度不一致，期望维度="
+                            + expectedDimension + "，实际维度=" + vector.length);
                 }
             }
             vectors.addAll(batch);
@@ -335,6 +344,16 @@ public final class SemanticTextChunker {
         return sorted.get(lo) + (sorted.get(hi) - sorted.get(lo)) * (pos - lo);
     }
 
+    /**
+     * 余弦相似度。
+     *
+     * <p>这是纯数学函数：输入为 null、空向量或维度不一致时返回 0 作为兜底，
+     * 调用方需先校验维度（批量入口 {@link #embedAll} 已校验同批维度一致）。
+     *
+     * @param left  左向量
+     * @param right 右向量
+     * @return 余弦相似度；无法计算时为 0
+     */
     public static double cosine(float[] left, float[] right) {
         if (left == null || right == null || left.length == 0 || left.length != right.length) {
             return 0d;

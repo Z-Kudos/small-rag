@@ -107,17 +107,27 @@ final class McpToolSupport {
     /**
      * 截取文本摘要：先截断再归一化空白，超长时追加省略号。
      *
+     * <p>截断点回退到 code point 边界，避免切开代理对；{@code maxChars <= 0} 返回空串。
+     *
      * @param text     原文，可为 null
      * @param maxChars 摘要最大长度
      * @return 摘要
      */
     static String snippet(String text, int maxChars) {
-        if (text == null) {
+        if (text == null || maxChars <= 0) {
             return "";
         }
         // 先截断再归一化，避免为长文本创建整段副本；同时修正 \s 被 Java 当作空格转义的问题
-        String head = text.length() <= maxChars * 2 ? text : text.substring(0, maxChars * 2);
+        int headLimit = (int) Math.min(text.length(), (long) maxChars * 2);
+        String head = text.substring(0, headLimit);
         String cleaned = head.replaceAll("\\s+", " ").strip();
-        return cleaned.length() <= maxChars ? cleaned : cleaned.substring(0, maxChars) + "…";
+        if (cleaned.length() <= maxChars) {
+            return cleaned;
+        }
+        int cut = maxChars;
+        if (Character.isHighSurrogate(cleaned.charAt(cut - 1))) {
+            cut--;
+        }
+        return cleaned.substring(0, cut) + "…";
     }
 }

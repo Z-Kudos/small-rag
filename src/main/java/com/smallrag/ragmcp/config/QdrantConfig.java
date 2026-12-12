@@ -43,7 +43,9 @@ import java.util.concurrent.TimeUnit;
 public class QdrantConfig {
 
     @Bean(destroyMethod = "close")
+    @ConditionalOnMissingBean(QdrantClient.class)
     public QdrantClient qdrantClient(QdrantProperties properties) {
+        properties.validate();
         QdrantGrpcClient.Builder builder = QdrantGrpcClient
                 .newBuilder(properties.getHost(), properties.getPort(), properties.isUseTls())
                 .withTimeout(Duration.ofMillis(properties.getRequestTimeoutMs()));

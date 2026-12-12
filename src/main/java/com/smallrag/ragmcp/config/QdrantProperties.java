@@ -1,6 +1,7 @@
 package com.smallrag.ragmcp.config;
 
 import lombok.Data;
+import lombok.ToString;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
@@ -19,6 +20,10 @@ public class QdrantProperties {
      */
     private int port = 6334;
 
+    /**
+     * Qdrant API 密钥；toString 不输出，避免日志/异常泄露。
+     */
+    @ToString.Exclude
     private String apiKey = "";
 
     private String collectionName = "small_rag_text";
@@ -43,4 +48,27 @@ public class QdrantProperties {
      * 可能远超 5 秒，过短的 deadline 会让大文档重建间歇性失败。
      */
     private long requestTimeoutMs = 30000;
+
+    /**
+     * 校验关键数值配置：非法值在启动时 fail-fast，而不是留给 Qdrant 运行期
+     * 报难懂的维度/超时错误。
+     *
+     * @throws IllegalStateException 任一数值非法时
+     */
+    public void validate() {
+        if (dimension <= 0) {
+            throw new IllegalStateException(
+                    "rag.qdrant.dimension 必须大于 0（EMBEDDING_DIMENSION），当前值: " + dimension);
+        }
+        if (port <= 0 || port > 65535) {
+            throw new IllegalStateException("rag.qdrant.port 必须在 1..65535，当前值: " + port);
+        }
+        if (initTimeoutMs <= 0) {
+            throw new IllegalStateException("rag.qdrant.init-timeout-ms 必须大于 0，当前值: " + initTimeoutMs);
+        }
+        if (requestTimeoutMs <= 0) {
+            throw new IllegalStateException(
+                    "rag.qdrant.request-timeout-ms 必须大于 0，当前值: " + requestTimeoutMs);
+        }
+    }
 }

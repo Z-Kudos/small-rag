@@ -160,7 +160,8 @@ public final class ChunkGraph {
             if (metadata.get("parent_id") != null) {
                 chunkNode.put("parent_id", metadata.get("parent_id"));
             }
-            chunkNode.put("label", snippet(String.valueOf(hit.get("text")), 120));
+            Object hitText = hit.get("text");
+            chunkNode.put("label", snippet(hitText == null ? null : hitText.toString(), 120));
             putNode(nodes, seen, chunkNode);
             if (!docId.isBlank()) {
                 String docNodeId = "document:" + docId;

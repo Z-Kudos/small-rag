@@ -132,6 +132,11 @@ public class IndexActivityGuard {
         while (true) {
             Holder current = holder.get();
             if (current == null || current.lease() != lease) {
+                // 看门狗可能已强制释放：本线程的陈旧登记也要清掉，避免长期线程池
+                // 线程一直持有 Lease（及其 guard / Thread 引用）
+                if (this.current.get() == lease) {
+                    this.current.remove();
+                }
                 log.debug("忽略非持有者的释放请求: current={}, requested={}",
                         current == null ? null : current.label(), lease.label());
                 return false;

@@ -37,6 +37,27 @@ class ChunkingSignatureTest {
     }
 
     @Test
+    void strategySpecificParametersChangeSignature() {
+        RagProperties recursive = new RagProperties();
+        recursive.getChunking().setStrategy(ChunkingStrategy.RECURSIVE);
+        String recursiveBefore = ChunkingSignature.of(recursive);
+        recursive.getChunking().getRecursive().setSeparators(List.of("\n\n", "。"));
+        assertThat(ChunkingSignature.of(recursive)).isNotEqualTo(recursiveBefore);
+
+        RagProperties semantic = new RagProperties();
+        semantic.getChunking().setStrategy(ChunkingStrategy.SEMANTIC);
+        String semanticBefore = ChunkingSignature.of(semantic);
+        semantic.getChunking().getSemantic().setMinChunkChars(10);
+        semantic.getChunking().getSemantic().setSimilarityThreshold(0.5);
+        assertThat(ChunkingSignature.of(semantic)).isNotEqualTo(semanticBefore);
+
+        RagProperties parentChild = new RagProperties();
+        String parentChildBefore = ChunkingSignature.of(parentChild);
+        parentChild.getChunking().getParentChild().setParentSize(1234);
+        assertThat(ChunkingSignature.of(parentChild)).isNotEqualTo(parentChildBefore);
+    }
+
+    @Test
     void irrelevantParametersDoNotChangeSignature() {
         RagProperties properties = new RagProperties();
         properties.getChunking().setStrategy(ChunkingStrategy.FIXED);

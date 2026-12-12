@@ -64,11 +64,10 @@ class MarkdownChunkerTest {
 
         assertThat(chunks.stream().anyMatch(chunk -> chunk.text().contains("public class Demo")))
                 .as("守卫：至少应有一块包含完整类定义").isTrue();
-        assertThat(chunks).anySatisfy(chunk -> {
-            if (chunk.text().contains("public class Demo")) {
-                assertThat(chunk.text()).contains("```java").contains("```");
-            }
-        });
+        assertThat(chunks)
+                .filteredOn(chunk -> chunk.text().contains("public class Demo"))
+                .isNotEmpty()
+                .allSatisfy(chunk -> assertThat(chunk.text()).contains("```java").contains("```"));
         assertThat(chunks).allSatisfy(chunk -> assertThat(TextWeights.weight(chunk.text())).isLessThanOrEqualTo(80));
     }
 
@@ -238,6 +237,30 @@ class MarkdownChunkerTest {
     void blankInputReturnsEmptyList() {
         assertThat(MarkdownChunker.chunk("  \n ", 100, 0, " > ", Map.of())).isEmpty();
         assertThat(MarkdownChunker.chunk(null, 100, 0, " > ", Map.of())).isEmpty();
+    }
+
+    @Test
+    void crlfLineEndingsAreNormalized() {
+        List<TextChunk> chunks = MarkdownChunker.chunk("# 标题\r\n\r\n正文内容\r\n", 100, 0, " > ", Map.of());
+
+        assertThat(chunks).isNotEmpty();
+        assertThat(chunks).allSatisfy(chunk -> assertThat(chunk.text()).doesNotContain("\r"));
+        assertThat(chunks).anySatisfy(chunk -> assertThat(chunk.text()).contains("正文内容"));
+    }
+
+    @Test
+    void unclosedFenceRunsToEndOfDocument() {
+        List<TextChunk> chunks = MarkdownChunker.chunk(
+                "# 代码\n\n```java\nint a = 1;\n``` 不是闭合\nint b = 2;\n", 200, 0, " > ", Map.of());
+
+        assertThat(chunks).anySatisfy(chunk -> assertThat(chunk.text()).contains("int b = 2;"));
+    }
+
+    @Test
+    void singleLineMathBlockDoesNotSwallowFollowingText() {
+        List<TextChunk> chunks = MarkdownChunker.chunk("$$x^2$$\n\n后续正文", 200, 0, " > ", Map.of());
+
+        assertThat(chunks).anySatisfy(chunk -> assertThat(chunk.text()).contains("后续正文"));
     }
 
     @Test

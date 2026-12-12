@@ -238,7 +238,8 @@ class RagSearchService {
     /**
      * MMR（最大边际相关）选择：每轮选出
      * {@code λ·score − (1−λ)·与已选集合的最大余弦相似度} 最大的候选，
-     * 在相关性与多样性之间折中。无向量的候选按相似度 0 参与（退化为纯相关）。
+     * 在相关性与多样性之间折中。无向量的候选没有多样性惩罚（见
+     * {@link #maxSimilarity(float[], List)}），属于向量缺失时的已知退化。
      */
     private List<Document> selectByMmr(List<Candidate> candidates, int limit) {
         double lambda = Math.min(1d, Math.max(0d, properties.getMmrLambda()));
@@ -289,18 +290,25 @@ class RagSearchService {
         }
     }
 
+    /**
+     * 与已选集合的最大余弦相似度。
+     *
+     * <p>标准 MMR 取真实最大值（可为负）；已选集合为空或无向量可比的候选时返回 0。
+     * 无向量候选因此不获得多样性惩罚（可能被优先选中），这是向量缺失时的已知退化，
+     * 而不是“纯相关排序”。
+     */
     private static double maxSimilarity(float[] vector, List<Candidate> selected) {
-        if (vector == null || vector.length == 0) {
+        if (selected.isEmpty() || vector == null || vector.length == 0) {
             return 0d;
         }
-        double max = 0d;
+        double max = Double.NEGATIVE_INFINITY;
         for (Candidate candidate : selected) {
             if (candidate.vector() == null || candidate.vector().length != vector.length) {
                 continue;
             }
             max = Math.max(max, SemanticTextChunker.cosine(vector, candidate.vector()));
         }
-        return max;
+        return max == Double.NEGATIVE_INFINITY ? 0d : max;
     }
 
     private static double scoreOrZero(Document document) {

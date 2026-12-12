@@ -227,8 +227,10 @@ public class ChunkingService {
             return chunk;
         }
         String text = chunk.text();
-        if (text.startsWith("#")) {
-            // 片段以标题行开头，标题已在正文中，不重复前置
+        int lineEnd = text.indexOf('\n');
+        String firstLine = lineEnd < 0 ? text : text.substring(0, lineEnd);
+        if (firstLine.matches("^#{1,6}\\s.*")) {
+            // 片段以标题行开头，标题已在正文中，不重复前置；#include / #tag 不是标题
             return chunk;
         }
         return new TextChunk(headingPath + "\n" + text, chunk.metadata());

@@ -241,4 +241,16 @@ class SemanticTextChunkerTest {
         assertThatThrownBy(() -> SemanticTextChunker.embedAll(model, List.of("a", "b"), 64))
                 .isInstanceOf(IllegalStateException.class);
     }
+
+    @Test
+    void embedAllRejectsInconsistentVectorDimensions() {
+        EmbeddingModel model = mock(EmbeddingModel.class);
+        when(model.embed(anyList())).thenReturn(List.of(new float[]{1f, 2f}, new float[]{1f}));
+
+        // 维度不一致必须在入口报错，而不是让 cosine 静默返回 0、整篇退化为逐句切块
+        assertThatThrownBy(() -> SemanticTextChunker.embedAll(model, List.of("a", "b"), 64))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("期望维度=2")
+                .hasMessageContaining("实际维度=1");
+    }
 }

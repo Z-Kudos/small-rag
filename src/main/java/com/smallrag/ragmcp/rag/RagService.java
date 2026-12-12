@@ -296,7 +296,12 @@ public class RagService {
      * @throws IllegalStateException 任一步失败时
      */
     public CleanupResult cleanupOrphans() {
-        return pointsPort.cleanupOrphans();
+        IndexActivityGuard.Lease lease = writeGate.acquire("cleanup-orphans");
+        try {
+            return pointsPort.cleanupOrphans();
+        } finally {
+            writeGate.release(lease);
+        }
     }
 
     private static Set<String> documentPointIds(List<Document> documents) {
@@ -432,7 +437,12 @@ public class RagService {
      * 手动重建全部已归档文档的向量；不会清理归档之外的残留片段。
      */
     public RebuildResult reindexAll() {
-        return rebuildRunner.reindexAll();
+        IndexActivityGuard.Lease lease = writeGate.acquire("reindex-all");
+        try {
+            return rebuildRunner.reindexAll();
+        } finally {
+            writeGate.release(lease);
+        }
     }
 
     /**
@@ -441,7 +451,12 @@ public class RagService {
      * <p>没有归档文档时拒绝执行，避免误清空知识库。
      */
     public RebuildResult rebuild() {
-        return rebuildRunner.rebuild();
+        IndexActivityGuard.Lease lease = writeGate.acquire("rebuild");
+        try {
+            return rebuildRunner.rebuild();
+        } finally {
+            writeGate.release(lease);
+        }
     }
 
     /**

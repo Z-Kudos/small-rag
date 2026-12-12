@@ -107,6 +107,23 @@ class IndexActivityGuardTest {
     }
 
     @Test
+    void staleThreadLocalIsClearedWhenLeaseWasForceReleased() throws Exception {
+        Lease lease = guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
+        // 看门狗从其它线程强制释放
+        Thread watchdog = new Thread(() -> guard.release(lease), "watchdog");
+        watchdog.start();
+        watchdog.join(5000);
+
+        // 原线程再次释放：锁已不在，但本线程的陈旧登记必须被清掉
+        assertThat(guard.release(lease)).isFalse();
+
+        var field = IndexActivityGuard.class.getDeclaredField("current");
+        field.setAccessible(true);
+        ThreadLocal<?> current = (ThreadLocal<?>) field.get(guard);
+        assertThat(current.get()).isNull();
+    }
+
+    @Test
     void transferredLeaseIsOnlyHeldByTheNewThread() throws Exception {
         Lease lease = guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
         AtomicBoolean workerHeld = new AtomicBoolean();

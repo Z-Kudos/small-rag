@@ -58,14 +58,30 @@ class ContextAssemblerTest {
     @Test
     void budgetSkipsOversizedChunkButKeepsLaterShortOne() {
         RagProperties properties = new RagProperties();
-        properties.setMaxContextChars(5);
+        // 预算计入 header（[n]、source/heading/score 与换行）：7 恰好容纳两段
+        properties.setMaxContextChars(7);
 
         String context = new ContextAssembler(properties).buildContext(List.of(
                 document("一二三", null),
                 document("四五六", null),
                 document("七", null)));
 
-        // 第一段计入 3 + 0.25 后装不下第二段，但第三段仍能装入；编号只对入选片段递增
+        // 第一段计入 3 + header/换行后装不下第二段，但第三段仍能装入；编号只对入选片段递增
         assertThat(context).isEqualTo("[1] 一二三\n[2] 七\n");
+    }
+
+    @Test
+    void metadataCountsTowardContextBudget() {
+        RagProperties properties = new RagProperties();
+        properties.setMaxContextChars(6);
+        Document document = Document.builder()
+                .id(UUID.randomUUID().toString())
+                .text("七")
+                .metadata(Map.of("source", "很长的来源名称"))
+                .build();
+
+        // header（来源等）同样占用预算：只按正文计权时这里会错误地装入
+        assertThat(new ContextAssembler(properties).buildContext(List.of(document)))
+                .isEqualTo(properties.getEmptyContextAnswer());
     }
 }

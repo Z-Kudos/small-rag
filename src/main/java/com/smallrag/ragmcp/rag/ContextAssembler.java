@@ -27,7 +27,8 @@ class ContextAssembler {
     /**
      * 把检索命中的分块拼装成带编号、来源与相似度的上下文文本。
      *
-     * <p>供 {@code rag_query} 与对话服务共用：按字符预算截断，全部片段都装不进预算时回退固定提示。
+     * <p>供 {@code rag_query} 与对话服务共用：按全宽字符当量预算截断（正文与
+     * 编号/来源/标题/分数 header 都计权），全部片段都装不进预算时回退固定提示。
      *
      * @param documents 检索命中的分块，按相似度降序
      * @return 上下文文本
@@ -47,25 +48,31 @@ class ContextAssembler {
             text = truncateAroundAnchor(text,
                     document.getMetadata().get("matched_text"), maxChunkChars);
             double textWeight = TextWeights.weight(text);
-            if (contextWeight + textWeight > maxContextChars) {
-                // 预算不足时跳过当前片段，继续尝试装载后续更短的片段
-                continue;
-            }
-            contextWeight += textWeight + TextWeights.NARROW;
 
-            context.append('[').append(index++).append(']');
+            // 先渲染 header 并整体计权：编号/来源/标题/分数/换行同样占用下游上下文预算
+            StringBuilder header = new StringBuilder();
+            header.append('[').append(index).append(']');
             Object source = document.getMetadata().get("source");
             if (source != null && !String.valueOf(source).isBlank()) {
-                context.append(" source=").append(source);
+                header.append(" source=").append(source);
             }
             Object headingPath = document.getMetadata().get(MarkdownChunker.FIELD_HEADING_PATH);
             if (headingPath != null && !String.valueOf(headingPath).isBlank()) {
-                context.append(" heading=").append(headingPath);
+                header.append(" heading=").append(headingPath);
             }
             if (document.getScore() != null) {
-                context.append(String.format(Locale.ROOT, " score=%.3f", document.getScore()));
+                header.append(String.format(Locale.ROOT, " score=%.3f", document.getScore()));
             }
-            context.append(' ').append(text).append('\n');
+            header.append(' ');
+
+            double entryWeight = TextWeights.weight(header.toString()) + textWeight + TextWeights.weight("\n");
+            if (contextWeight + entryWeight > maxContextChars) {
+                // 预算不足时跳过当前片段，继续尝试装载后续更短的片段
+                continue;
+            }
+            contextWeight += entryWeight;
+            context.append(header).append(text).append('\n');
+            index++;
         }
         // 全部命中都装不进预算（如 maxContextChars < maxChunkChars）时回退友好提示，而非空串
         return context.isEmpty() ? properties.getEmptyContextAnswer() : context.toString();

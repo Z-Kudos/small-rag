@@ -67,6 +67,39 @@ class QdrantConfigTest {
     }
 
     @Test
+    void existingCollectionWithMismatchedDimensionFailsFast() {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        when(client.collectionExistsAsync("small_rag_text")).thenReturn(Futures.immediateFuture(true));
+        when(client.getCollectionInfoAsync("small_rag_text"))
+                .thenReturn(Futures.immediateFuture(collectionInfo(properties.getDimension() + 1L)));
+
+        SmartInitializingSingleton initializer =
+                new QdrantConfig().qdrantCollectionInitializer(client, properties);
+
+        // 真正的维度不一致分支：异常类型与两个维度值都必须可区分
+        assertThatThrownBy(initializer::afterSingletonsInstantiated)
+                .isInstanceOf(QdrantCollectionManager.DimensionMismatchException.class)
+                .hasMessageContaining("集合维度=" + (properties.getDimension() + 1))
+                .hasMessageContaining("rag.qdrant.dimension=" + properties.getDimension());
+    }
+
+    @Test
+    void invalidNumericPropertiesFailFastBeforeConnecting() {
+        QdrantProperties properties = new QdrantProperties();
+        properties.setDimension(0);
+        assertThatThrownBy(() -> new QdrantConfig().qdrantClient(properties))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("dimension");
+
+        QdrantProperties badPort = new QdrantProperties();
+        badPort.setPort(70_000);
+        assertThatThrownBy(() -> new QdrantConfig().qdrantClient(badPort))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("port");
+    }
+
+    @Test
     void initializerRetriesAfterConnectionFailure() {
         QdrantClient client = mock(QdrantClient.class);
         ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
