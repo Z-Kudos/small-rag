@@ -84,6 +84,10 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                 offset = next;
             } while (offset != null);
             return Optional.of(ids);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.debug("读取文档旧片段 point id 被中断，回退为先删后写: docId={}", docId);
+            return Optional.empty();
         } catch (Exception e) {
             log.debug("读取文档旧片段 point id 失败，回退为先删后写: docId={}, 原因={}",
                     docId, e.toString());
@@ -104,6 +108,9 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                     .toList();
             qdrantClient.deleteAsync(properties.getCollectionName(), ids)
                     .get(timeout, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("删除旧片段被中断: " + pointIds.size(), e);
         } catch (Exception e) {
             throw new IllegalStateException("删除旧片段失败: " + pointIds.size(), e);
         }
@@ -126,6 +133,9 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                 .build();
         try {
             qdrantClient.deleteAsync(collection, legacy).get(timeout, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("清理旧版本片段被中断: " + collection, e);
         } catch (Exception e) {
             throw new IllegalStateException("清理旧版本片段失败: " + collection, e);
         }
@@ -162,6 +172,9 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
             try {
                 response = qdrantClient.scrollAsync(request.build())
                         .get(timeout, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("扫描孤儿父块被中断: " + collection, e);
             } catch (Exception e) {
                 throw new IllegalStateException("扫描孤儿父块失败: " + collection, e);
             }
@@ -194,6 +207,9 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
         if (!orphans.isEmpty()) {
             try {
                 qdrantClient.deleteAsync(collection, orphans).get(timeout, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("删除孤儿父块被中断: " + orphans.size(), e);
             } catch (Exception e) {
                 throw new IllegalStateException("删除孤儿父块失败: " + orphans.size(), e);
             }
@@ -235,6 +251,10 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                         content.getStringValue(), extractVector(point.getVectors())));
             }
             return result;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("父块独立 point 取回被中断，回退为子块结果");
+            return Map.of();
         } catch (Exception e) {
             log.warn("父块独立 point 取回失败，回退为子块结果: {}", e.toString());
             return Map.of();

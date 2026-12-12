@@ -284,6 +284,29 @@ class SqliteVectorStoreTest {
     }
 
     @Test
+    void nonPositiveThresholdMatchesQdrant() {
+        EmbeddingModel model = TestEmbeddingModels.hashing(32);
+        SqliteVectorStore store = new SqliteVectorStore(properties(32), model);
+        store.ensureReady();
+        Document normal = document("d1", "child", "p1", "向量数据库负责存储向量");
+        // 空白文本 → 零向量 → 余弦为 -Infinity：不得以该分数进入结果
+        Document zeroVector = document("d2", "child", "p2", " ");
+        store.add(List.of(normal, zeroVector));
+
+        // SearchRequest 校验阈值必须落在 [0,1]：0 即“不过滤”语义，与默认值一致
+        List<Document> noThreshold = store.similaritySearch(SearchRequest.builder()
+                .query("向量数据库").topK(10).build());
+        List<Document> zeroThreshold = store.similaritySearch(SearchRequest.builder()
+                .query("向量数据库").topK(10).similarityThreshold(0.0).build());
+
+        assertThat(zeroThreshold).allSatisfy(document ->
+                assertThat(document.getScore()).isFinite());
+        assertThat(zeroThreshold).extracting(Document::getId)
+                .containsExactlyElementsOf(noThreshold.stream().map(Document::getId).toList());
+        assertThat(zeroThreshold).extracting(Document::getId).doesNotContain(zeroVector.getId());
+    }
+
+    @Test
     void cosineWithNaNComponentIsNegativeInfinity() {
         assertThat(SqliteSupport.cosineSimilarity(new float[]{Float.NaN, 1f}, new float[]{1f, 1f}))
                 .isEqualTo(Double.NEGATIVE_INFINITY);

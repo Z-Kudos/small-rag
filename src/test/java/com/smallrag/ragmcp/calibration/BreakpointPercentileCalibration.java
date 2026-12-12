@@ -171,7 +171,10 @@ class BreakpointPercentileCalibration {
                             .map(entry -> new Embedding(entry.getValue(), entry.getKey()))
                             .collect(Collectors.toList());
                     return new EmbeddingResponse(embeddings);
-                } catch (java.io.IOException | InterruptedException e) {
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("调用 Embedding 服务被中断", e);
+                } catch (java.io.IOException e) {
                     throw new IllegalStateException("调用 Embedding 服务失败", e);
                 }
             }

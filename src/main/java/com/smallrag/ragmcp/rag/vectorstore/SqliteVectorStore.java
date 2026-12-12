@@ -259,6 +259,10 @@ public class SqliteVectorStore implements VectorStore {
                         }
                         float[] vector = SqliteSupport.decodeVector(rows.getBytes("embedding"));
                         double cosine = SqliteSupport.cosineSimilarity(queryVector, vector);
+                        // 零向量 / 损坏向量得到 -Infinity：与 Qdrant 一致，永不进入结果
+                        if (!Double.isFinite(cosine)) {
+                            continue;
+                        }
                         if (threshold > 0d && cosine < threshold) {
                             continue;
                         }

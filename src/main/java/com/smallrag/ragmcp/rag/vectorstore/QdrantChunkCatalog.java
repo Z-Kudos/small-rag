@@ -70,6 +70,9 @@ public class QdrantChunkCatalog implements ChunkCatalog {
                 return Optional.empty();
             }
             return Optional.ofNullable(toSummary(points.get(0)));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Qdrant 按 id 读取 chunk 被中断: pointId=" + pointId, e);
         } catch (Exception e) {
             throw new IllegalStateException("Qdrant 按 id 读取 chunk 失败: pointId=" + pointId
                     + "，原因=" + e.getMessage(), e);
@@ -141,6 +144,10 @@ public class QdrantChunkCatalog implements ChunkCatalog {
                 }
                 offset = next;
             } while (offset != null);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Qdrant 枚举 chunk 被中断: 集合="
+                    + properties.getCollectionName(), e);
         } catch (Exception e) {
             throw new IllegalStateException("Qdrant 枚举 chunk 失败: 集合=" + properties.getCollectionName()
                     + "，原因=" + e.getMessage(), e);

@@ -2,6 +2,7 @@ package com.smallrag.ragmcp.rag.vectorstore;
 
 import com.smallrag.ragmcp.config.QdrantProperties;
 import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
 import io.qdrant.client.PointIdFactory;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.grpc.Common.Filter;
@@ -17,10 +18,12 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -170,6 +173,28 @@ class QdrantDocumentPointsPortTest {
 
         // 重复 offset 中止枚举并回退空集（先删后写），不得在截断集上继续
         assertThat(result).isEmpty();
+    }
+
+    @Test
+    void interruptIsRestored() throws Exception {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        @SuppressWarnings("unchecked")
+        ListenableFuture<Points.UpdateResult> future = mock(ListenableFuture.class);
+        when(future.get(anyLong(), any(TimeUnit.class)))
+                .thenThrow(new InterruptedException("cancelled"));
+        when(client.deleteAsync(anyString(), anyList())).thenReturn(future);
+        QdrantDocumentPointsPort port = new QdrantDocumentPointsPort(client, properties);
+
+        try {
+            // 中断必须恢复标志并包装抛出，不能被当作普通删除失败吞掉
+            org.assertj.core.api.Assertions.assertThatThrownBy(
+                            () -> port.deletePoints(Set.of(UUID.randomUUID().toString())))
+                    .isInstanceOf(IllegalStateException.class);
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     @Test
