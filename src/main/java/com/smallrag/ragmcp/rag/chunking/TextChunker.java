@@ -45,9 +45,9 @@ public final class TextChunker {
             if (to >= normalized.length()) {
                 break;
             }
-            int step = Math.max(1, effectiveSize - effectiveOverlap);
-            int advance = Math.max(1, Math.min(to - from, TextWeights.fitChars(normalized, from, step)));
-            from = Math.min(to, from + advance);
+            // 下一块从本块末尾回退 overlap 开始：与词边界回退解耦，配置的重叠不会被吞掉；
+            // from + 1 保证起点严格递增，循环必然终止
+            from = Math.max(from + 1, TextWeights.fitCharsBefore(normalized, to, effectiveOverlap));
         }
         return chunks;
     }

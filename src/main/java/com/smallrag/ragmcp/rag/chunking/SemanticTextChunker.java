@@ -47,8 +47,8 @@ public final class SemanticTextChunker {
     /**
      * @param text           原文
      * @param embeddingModel 用于计算句子向量的模型
-     * @param maxChars       单块最大字符数
-     * @param minChars       单块目标最小字符数，未达到时优先继续合并
+     * @param maxChars       单块最大长度（全宽字符当量，见 {@link TextWeights}）
+     * @param minChars       单块目标最小长度（全宽字符当量），未达到时优先继续合并
      * @param threshold      相似度合并阈值（句子向量与当前块质心的余弦相似度，0~1）
      * @param batchSize      单次 Embedding 请求的句子数
      * @return 按原文顺序排列的语义分块
@@ -161,6 +161,7 @@ public final class SemanticTextChunker {
         if (pending != null) {
             merged.add(pending.toString());
         }
+        merged = reattachLeadingClosers(merged);
 
         List<String> units = new ArrayList<>();
         for (String sentence : merged) {
@@ -171,6 +172,30 @@ public final class SemanticTextChunker {
             }
         }
         return units;
+    }
+
+    /**
+     * 句首的闭引号/闭括号属于上一句：回挂到前一句末尾，
+     * 否则合并空格会插在引号前（{@code Hi! "She} 而不是 {@code Hi!" She}）。
+     */
+    private static List<String> reattachLeadingClosers(List<String> sentences) {
+        List<String> result = new ArrayList<>(sentences.size());
+        for (String sentence : sentences) {
+            int closers = 0;
+            while (closers < sentence.length() && CLOSING.indexOf(sentence.charAt(closers)) >= 0) {
+                closers++;
+            }
+            if (closers > 0 && !result.isEmpty()) {
+                result.set(result.size() - 1, result.get(result.size() - 1) + sentence.substring(0, closers));
+                String rest = sentence.substring(closers).strip();
+                if (!rest.isEmpty()) {
+                    result.add(rest);
+                }
+            } else {
+                result.add(sentence);
+            }
+        }
+        return result;
     }
 
     /**
@@ -213,6 +238,8 @@ public final class SemanticTextChunker {
             int minChars,
             double threshold) {
         List<String> chunks = new ArrayList<>();
+        // 每块被切出时与下一块之间真实的连接符（空格 / 空串 / 空行），供尾块回收复用
+        List<String> separators = new ArrayList<>();
         StringBuilder current = new StringBuilder(units.get(0));
         double currentWeight = TextWeights.weight(units.get(0));
         float[] centroidSum = vectors.get(0).clone();
@@ -223,6 +250,7 @@ public final class SemanticTextChunker {
             int paragraph = paragraphOf.get(i);
             boolean paragraphBreak = paragraph != currentParagraph;
             boolean spaceBeforeNext = !paragraphBreak && needsSpace(current, next);
+            String separator = paragraphBreak ? "\n\n" : (spaceBeforeNext ? " " : "");
             double separatorWeight = paragraphBreak
                     ? TextWeights.weight("\n\n")
                     : (spaceBeforeNext ? TextWeights.NARROW : 0d);
@@ -234,6 +262,7 @@ public final class SemanticTextChunker {
 
             if (exceedsMax || (paragraphBreak && currentWeight >= minChars) || semanticBreak) {
                 chunks.add(current.toString());
+                separators.add(separator);
                 current = new StringBuilder(next);
                 currentWeight = nextWeight;
                 centroidSum = vectors.get(i).clone();
@@ -256,28 +285,33 @@ public final class SemanticTextChunker {
         if (!current.isEmpty()) {
             chunks.add(current.toString());
         }
-        return mergeTail(chunks, maxChars, minChars);
+        return mergeTail(chunks, separators, maxChars, minChars);
     }
 
     /**
      * 尾块回收：最后一块低于 minChars 且与前一块合并不超限时并回去，
-     * 避免一句话大小的碎块单独入库。
+     * 避免一句话大小的碎块单独入库。合并使用两块之间真实的连接符，
+     * 而不是无条件插入空行。
      */
-    private static List<String> mergeTail(List<String> chunks, int maxChars, int minChars) {
+    private static List<String> mergeTail(List<String> chunks,
+            List<String> separators,
+            int maxChars,
+            int minChars) {
         if (minChars <= 0 || chunks.size() < 2) {
             return chunks;
         }
         String last = chunks.get(chunks.size() - 1);
-        if (TextWeights.weight(last) < minChars) {
-            String previous = chunks.get(chunks.size() - 2);
-            if (TextWeights.weight(previous) + TextWeights.weight("\n\n") + TextWeights.weight(last) <= maxChars) {
-                List<String> merged = new ArrayList<>(chunks);
-                merged.set(merged.size() - 2, previous + "\n\n" + last);
-                merged.remove(merged.size() - 1);
-                return merged;
-            }
+        if (TextWeights.weight(last) >= minChars) {
+            return chunks;
         }
-        return chunks;
+        String previous = chunks.get(chunks.size() - 2);
+        String separator = separators.get(separators.size() - 1);
+        if (TextWeights.weight(previous) + TextWeights.weight(separator) + TextWeights.weight(last) > maxChars) {
+            return chunks;
+        }
+        List<String> merged = new ArrayList<>(chunks.subList(0, chunks.size() - 2));
+        merged.add(previous + separator + last);
+        return merged;
     }
 
     /**
@@ -320,19 +354,55 @@ public final class SemanticTextChunker {
     }
 
     /**
-     * 中文句子直接拼接；英文句子之间补一个空格。
+     * 句末闭合引号/括号：判断是否需要补空格时先跳过。
      */
-    private static boolean needsSpace(StringBuilder current, String next) {
+    private static final String CLOSING = "\"')]}”’」』】》〉）］｝";
+
+    /**
+     * 句首开启引号/括号：判断是否需要补空格时先跳过。
+     */
+    private static final String OPENING = "\"'([{“‘「『【《〈（［｛";
+
+    /**
+     * 句末标点：ASCII 与 CJK（含全角形式）共用。
+     */
+    private static final String SENTENCE_END = ".!?;:。！？；：…，、";
+
+    /**
+     * 中文句子直接拼接；英文句子之间补一个空格。
+     *
+     * <p>判断前先跳过左端的闭引号/闭括号与右端的开引号/开括号，因此
+     * {@code He said "Hi."} 与下一句之间仍会补空格；中文标点后接英文
+     * （{@code 你好。Hello}）同样补空格，而两个 CJK 字符之间绝不补空格。
+     */
+    private static boolean needsSpace(CharSequence current, String next) {
         if (current.isEmpty() || next.isEmpty()) {
             return false;
         }
-        char left = current.charAt(current.length() - 1);
-        char right = next.charAt(0);
-        if (TextWeights.isAsciiWordChar(left) && TextWeights.isAsciiWordChar(right)) {
-            return true;
+        int leftIndex = current.length() - 1;
+        while (leftIndex >= 0 && CLOSING.indexOf(current.charAt(leftIndex)) >= 0) {
+            leftIndex--;
         }
-        // 英文句末标点结尾与下句拼接时补空格，避免 "Hello world.Next" 粘连
-        return (left == '.' || left == '!' || left == '?' || left == ';' || left == ':')
-                && TextWeights.isAsciiWordChar(right);
+        int rightIndex = 0;
+        while (rightIndex < next.length() && OPENING.indexOf(next.charAt(rightIndex)) >= 0) {
+            rightIndex++;
+        }
+        if (leftIndex < 0 || rightIndex >= next.length()) {
+            return false;
+        }
+        char left = current.charAt(leftIndex);
+        char right = next.charAt(rightIndex);
+        int leftCodePoint = Character.codePointAt(current, leftIndex);
+        int rightCodePoint = Character.codePointAt(next, rightIndex);
+        if (TextWeights.isWide(leftCodePoint) && TextWeights.isWide(rightCodePoint)) {
+            // 两个 CJK 字符之间不补空格
+            return false;
+        }
+        if (!TextWeights.isAsciiWordChar(right)) {
+            return false;
+        }
+        return TextWeights.isAsciiWordChar(left)
+                || TextWeights.isWide(leftCodePoint)
+                || SENTENCE_END.indexOf(left) >= 0;
     }
 }

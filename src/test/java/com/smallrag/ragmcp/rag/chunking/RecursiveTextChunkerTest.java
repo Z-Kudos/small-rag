@@ -57,6 +57,17 @@ class RecursiveTextChunkerTest {
     }
 
     @Test
+    void blankPiecesStayAttachedToPreviousPart() {
+        String text = "aaaa\n\n\n\nbbbb";
+
+        List<String> chunks = RecursiveTextChunker.chunk(text, 2, 0, List.of("\n\n"));
+
+        assertThat(chunks).hasSizeGreaterThan(1);
+        // 区分度：旧实现丢弃纯空白片段，拼接后只剩一个空行
+        assertThat(String.join("", chunks)).isEqualTo(text);
+    }
+
+    @Test
     void blankTextReturnsEmptyList() {
         assertThat(RecursiveTextChunker.chunk("   ", 100, 10, SEPARATORS)).isEmpty();
         assertThat(RecursiveTextChunker.chunk(null, 100, 10, SEPARATORS)).isEmpty();

@@ -121,6 +121,72 @@ class SemanticTextChunkerTest {
     }
 
     @Test
+    void sentenceEndingInsideQuoteStillGetsSpaceBeforeNextSentence() {
+        List<String> chunks = SemanticTextChunker.chunk(
+                "He said \"Hi!\"She left.", fixedVectorModel(), 800, 0, 0.0d, 64);
+
+        // 区分度：旧实现只看 next 的首字符 '"'（非词字符），两句会粘连
+        assertThat(chunks).containsExactly("He said \"Hi!\" She left.");
+    }
+
+    @Test
+    void cjkSentenceEndGetsSpaceBeforeEnglishSentence() {
+        List<String> chunks = SemanticTextChunker.chunk(
+                "你好。Hello world.", fixedVectorModel(), 800, 0, 0.0d, 64);
+
+        // 区分度：旧实现只认 ASCII 句末标点，中文句号后不补空格
+        assertThat(chunks).containsExactly("你好。 Hello world.");
+    }
+
+    @Test
+    void noSpaceIsAddedBetweenCjkSentences() {
+        List<String> chunks = SemanticTextChunker.chunk(
+                "甲。乙。", fixedVectorModel(), 800, 0, 0.0d, 64);
+
+        assertThat(chunks).containsExactly("甲。乙。");
+    }
+
+    @Test
+    void tailMergeUsesRealJoinSeparatorInsteadOfBlankLine() {
+        EmbeddingModel model = vectorByText(Map.of(
+                "甲甲甲甲。", new float[] { 1f, 0f },
+                "乙。", new float[] { 0f, 1f }));
+
+        List<String> chunks = SemanticTextChunker.chunk(
+                "甲甲甲甲。乙。", model, 100, 5, 0.5d, 64);
+
+        // 区分度：旧实现 mergeTail 无条件插入 "\n\n"，同段两句被拆成两个段落
+        assertThat(chunks).containsExactly("甲甲甲甲。乙。");
+    }
+
+    @Test
+    void tailMergeKeepsSpaceBetweenEnglishSentences() {
+        EmbeddingModel model = vectorByText(Map.of(
+                "Hello world.", new float[] { 1f, 0f },
+                "Next.", new float[] { 0f, 1f }));
+
+        List<String> chunks = SemanticTextChunker.chunk(
+                "Hello world. Next.", model, 100, 3, 0.5d, 64);
+
+        // 区分度：旧实现尾块合并插入 "\n\n" 而不是真实的空格
+        assertThat(chunks).containsExactly("Hello world. Next.");
+    }
+
+    @Test
+    void tailMergeWeighsRealSeparatorForMaxCharsCheck() {
+        EmbeddingModel model = vectorByText(Map.of(
+                "甲甲甲甲。", new float[] { 1f, 0f },
+                "乙。", new float[] { 0f, 1f }));
+
+        // 真实分隔符为空串：5 + 0 + 2 = 7 <= 7 可以合并；
+        // 旧实现按 "\n\n"（0.5）估算得到 7.5 > 7，尾块不会被回收
+        List<String> chunks = SemanticTextChunker.chunk(
+                "甲甲甲甲。乙。", model, 7, 5, 0.5d, 64);
+
+        assertThat(chunks).containsExactly("甲甲甲甲。乙。");
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void batchSizeOneEmbedsEachSentenceSeparatelyAndKeepsOrder() {
         EmbeddingModel model = vectorByText(Map.of(

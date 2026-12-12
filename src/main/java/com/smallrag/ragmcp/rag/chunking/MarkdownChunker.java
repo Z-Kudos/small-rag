@@ -324,20 +324,25 @@ public final class MarkdownChunker {
 
         /**
          * 收尾：最后一块低于 minChars 时回收到上一条普通文本块中，避免碎块。
+         * 合并文本用 {@link #joinBlocks} 生成，分隔符与权重检查都与正常合并一致。
          */
         void finish(int minChars) {
             if (buffer.isEmpty()) {
                 return;
             }
             String text = joinBlocks(buffer);
-            if (TextWeights.weight(text) < minChars && lastText != null
-                    && TextWeights.weight(lastText) + 0.5 + TextWeights.weight(text) <= maxChars) {
+            if (TextWeights.weight(text) < minChars && lastText != null) {
                 List<Block> combined = new ArrayList<>(lastBlocks);
                 combined.addAll(buffer);
-                chunks.set(chunks.size() - 1, toChunk(lastText + "\n\n" + text, section, combined, false));
-            } else {
-                chunks.add(toChunk(text, section, buffer, false));
+                String joined = joinBlocks(combined);
+                if (TextWeights.weight(joined) <= maxChars) {
+                    chunks.set(chunks.size() - 1, toChunk(joined, section, combined, false));
+                    buffer.clear();
+                    weight = 0d;
+                    return;
+                }
             }
+            chunks.add(toChunk(text, section, buffer, false));
             buffer.clear();
             weight = 0d;
         }

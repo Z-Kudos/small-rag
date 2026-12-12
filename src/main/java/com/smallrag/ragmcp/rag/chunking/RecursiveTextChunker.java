@@ -80,6 +80,7 @@ public final class RecursiveTextChunker {
 
     /**
      * 按字面量分隔符拆分，并把分隔符保留在前一个片段末尾，避免丢失换行/标点。
+     * 纯空白片段并入前一片段而不是丢弃，保证拼接后可还原原文（除 strip 归一化外）。
      */
     private static List<String> splitKeepingSeparator(String text, String separator) {
         List<String> parts = new ArrayList<>();
@@ -87,11 +88,11 @@ public final class RecursiveTextChunker {
         int index;
         while ((index = text.indexOf(separator, from)) >= 0) {
             int to = index + separator.length();
-            addIfNotBlank(parts, text.substring(from, to));
+            addPart(parts, text.substring(from, to));
             from = to;
         }
         if (from < text.length()) {
-            addIfNotBlank(parts, text.substring(from));
+            addPart(parts, text.substring(from));
         }
         return parts;
     }
@@ -151,9 +152,19 @@ public final class RecursiveTextChunker {
         return merged;
     }
 
-    private static void addIfNotBlank(List<String> parts, String value) {
-        if (value != null && !value.isBlank()) {
-            parts.add(value);
+    /**
+     * 加入片段；纯空白片段并入前一片段，避免丢弃分隔符。
+     * 没有前一片段时（理论上仅在文本以分隔符开头时出现）保留原样。
+     */
+    private static void addPart(List<String> parts, String value) {
+        if (value == null || value.isEmpty()) {
+            return;
         }
+        if (!value.isBlank() || parts.isEmpty()) {
+            parts.add(value);
+            return;
+        }
+        int last = parts.size() - 1;
+        parts.set(last, parts.get(last) + value);
     }
 }

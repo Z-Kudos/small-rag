@@ -93,6 +93,24 @@ class TextChunkerTest {
     }
 
     @Test
+    void wordBoundaryBackoffStillKeepsConfiguredOverlap() {
+        String text = "alpha ".repeat(80);
+
+        List<String> chunks = TextChunker.chunk(text, 100, 1);
+
+        assertThat(chunks).hasSizeGreaterThan(1);
+        for (int i = 1; i < chunks.size(); i++) {
+            String previous = chunks.get(i - 1);
+            String expectedOverlap = previous.substring(
+                    TextWeights.fitCharsBefore(previous, previous.length(), 1));
+            assertThat(TextWeights.weight(expectedOverlap)).isEqualTo(1.0);
+            // 区分度：旧实现从 from + advance 推进，词边界回退缩短本块后 overlap 被吞掉，
+            // 下一块直接从 to 开始
+            assertThat(chunks.get(i)).startsWith(expectedOverlap);
+        }
+    }
+
+    @Test
     void overlapGreaterThanSizeFallsBackToTenPercent() {
         assertThat(TextChunker.chunk("字".repeat(1000), 100, 200))
                 .hasSizeGreaterThan(1);

@@ -212,6 +212,29 @@ class MarkdownChunkerTest {
     }
 
     @Test
+    void semanticTailMergeUsesRealBlockSeparator() {
+        EmbeddingModel model = mock(EmbeddingModel.class);
+        when(model.embed(anyList())).thenAnswer(invocation -> {
+            List<String> texts = invocation.getArgument(0);
+            List<float[]> vectors = new ArrayList<>(texts.size());
+            for (String text : texts) {
+                vectors.add(text.contains("乙") ? new float[] { 0f, 1f } : new float[] { 1f, 0f });
+            }
+            return vectors;
+        });
+
+        List<TextChunk> chunks = MarkdownChunker.chunkSemantic("""
+                # 标题
+                - 甲甲甲甲甲
+                - 乙
+                """, 100, 3, " > ", Map.of(), model, 0.5, 0d, 64);
+
+        // 区分度：旧实现尾块合并硬编码 "\n\n"，列表项之间被多插一个空行
+        assertThat(chunks).hasSize(1);
+        assertThat(chunks.get(0).text()).isEqualTo("# 标题\n- 甲甲甲甲甲\n- 乙");
+    }
+
+    @Test
     void blankInputReturnsEmptyList() {
         assertThat(MarkdownChunker.chunk("  \n ", 100, 0, " > ", Map.of())).isEmpty();
         assertThat(MarkdownChunker.chunk(null, 100, 0, " > ", Map.of())).isEmpty();

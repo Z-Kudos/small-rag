@@ -43,6 +43,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 
 - 策略 4 种：`fixed` / `recursive` / `semantic` / `parent-child`（默认）。`MarkdownChunker` 是 semantic 与 parent-child 共用的内部引擎。
 - 长度度量 = 全宽字符当量（`TextWeights`：CJK=1、拉丁=0.25）；英文硬切回退单词边界。
+- 拼接与尾块：`SemanticTextChunker` 判断补空格前先跳过左端闭引号/括号与右端开引号/括号（CJK 标点后接英文补空格，两个 CJK 之间不补），句首闭引号回挂上一句；尾块回收复用两块之间真实连接符（空格/空串/空行）并按真实权重判断 maxChars。`MarkdownChunker` 语义尾块同样用 `joinBlocks` 的真实分隔符。`RecursiveTextChunker` 的纯空白片段并入前一片段（可还原原文）。`TextChunker` 的下一窗口从本块末尾回退 overlap 计算，词边界回退不再吞掉配置的重叠。
 - 子块 point id = `chunk:<docId>:<signature>:<index>` 确定性生成；同配置重复 upsert 覆盖同一批 point。
 - Parent-Child：父块独立存储（`chunk_type=parent`），子块只带 `parent_id`；检索按 id 取回父块，缺失时回退子块原文。
 - MMR：`rag.mmr-lambda` 默认 0.7。
