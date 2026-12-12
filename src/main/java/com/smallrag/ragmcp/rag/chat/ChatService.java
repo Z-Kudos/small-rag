@@ -98,12 +98,16 @@ public class ChatService {
 
         List<Message> messages = new ArrayList<>();
         messages.add(new SystemMessage(SYSTEM_PROMPT));
-        messages.addAll(historySnapshot(effectiveSessionId));
-        messages.add(new UserMessage("参考资料：\n" + context + "\n问题：" + question));
-
-        ChatResponse response = chatModel.call(new Prompt(messages));
-        String answer = extractAnswer(response);
-        appendHistory(effectiveSessionId, question, answer);
+        Deque<Message> history = sessionHistory(effectiveSessionId);
+        String answer;
+        // 单会话整轮互斥：快照→生成→写入全程持锁，历史顺序一致；代价是同会话串行且模型调用期间持锁。
+        synchronized (history) {
+            messages.addAll(history);
+            messages.add(new UserMessage("参考资料：\n" + context + "\n问题：" + question));
+            ChatResponse response = chatModel.call(new Prompt(messages));
+            answer = extractAnswer(response);
+            appendToHistory(history, question, answer);
+        }
         return new ChatResult(answer, effectiveSessionId, sources);
     }
 
@@ -136,21 +140,12 @@ public class ChatService {
             return history;
         }
     }
-    private List<Message> historySnapshot(String sessionId) {
-        Deque<Message> history = sessionHistory(sessionId);
-        synchronized (history) {
-            return new ArrayList<>(history);
-        }
-    }
 
-    private void appendHistory(String sessionId, String question, String answer) {
-        Deque<Message> history = sessionHistory(sessionId);
-        synchronized (history) {
-            history.addLast(new UserMessage(question));
-            history.addLast(new AssistantMessage(answer));
-            while (history.size() > MAX_HISTORY_MESSAGES) {
-                history.removeFirst();
-            }
+    private static void appendToHistory(Deque<Message> history, String question, String answer) {
+        history.addLast(new UserMessage(question));
+        history.addLast(new AssistantMessage(answer));
+        while (history.size() > MAX_HISTORY_MESSAGES) {
+            history.removeFirst();
         }
     }
 }

@@ -75,17 +75,39 @@ class ChatServiceTest {
 
     @Test
     void groundedAnswerIncludesContextAndSources() {
-        stubSearch(document("doc-1", "片段A"), document("doc-1", "片段B"));
+        List<Document> hits = List.of(document("doc-1", "片段A"), document("doc-1", "片段B"));
+        when(ragService.search(anyString(), any(), anyBoolean(), any(), any())).thenReturn(hits);
         when(ragService.buildContext(any())).thenReturn("[1] source=a 片段A\n[2] source=b 片段B\n");
         stubChat("回答A");
 
-        ChatService.ChatResult result = service.chat(null, "问题A", 3, null, null);
+        ChatService.ChatResult result = service.chat(null, "问题A", 3, List.of("架构"), "运维");
 
         String prompt = promptText(capturedPrompts(1).getFirst());
         assertThat(prompt).contains("片段A").contains("片段B").contains("问题A");
         assertThat(result.answer()).isEqualTo("回答A");
         assertThat(result.sources()).containsExactly("doc-1");
         assertThat(result.sessionId()).isNotBlank();
+
+        // 参数原样透传：question/topK/expand=true/tags/category 都到达 RagService.search
+        ArgumentCaptor<String> queryCaptor = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<Integer> topKCaptor = ArgumentCaptor.forClass(Integer.class);
+        ArgumentCaptor<Boolean> expandCaptor = ArgumentCaptor.forClass(Boolean.class);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> tagsCaptor = ArgumentCaptor.forClass(List.class);
+        ArgumentCaptor<String> categoryCaptor = ArgumentCaptor.forClass(String.class);
+        verify(ragService).search(queryCaptor.capture(), topKCaptor.capture(), expandCaptor.capture(),
+                tagsCaptor.capture(), categoryCaptor.capture());
+        assertThat(queryCaptor.getValue()).isEqualTo("问题A");
+        assertThat(topKCaptor.getValue()).isEqualTo(3);
+        assertThat(expandCaptor.getValue()).isTrue();
+        assertThat(tagsCaptor.getValue()).containsExactly("架构");
+        assertThat(categoryCaptor.getValue()).isEqualTo("运维");
+
+        // buildContext 收到的正是检索命中列表，而不是别的来源
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Document>> contextCaptor = ArgumentCaptor.forClass(List.class);
+        verify(ragService).buildContext(contextCaptor.capture());
+        assertThat(contextCaptor.getValue()).containsExactlyElementsOf(hits);
     }
 
     @Test
@@ -146,13 +168,22 @@ class ChatServiceTest {
         when(chatModel.call(any(Prompt.class))).thenReturn(response("ANSWER"));
 
         service.chat("s-0", "FIRST-QUESTION", 3, null, null);
-        for (int i = 1; i <= 100; i++) {
+        for (int i = 1; i <= 99; i++) {
             service.chat("s-" + i, "QUESTION-" + i, 3, null, null);
         }
-        // s-0 已被 100 个更新的会话挤出，历史从头开始
-        service.chat("s-0", "AFTER-EVICTION", 3, null, null);
+        // 重新访问 s-0：access-order 下它移到最近使用端；若按插入顺序则仍在最旧端
+        service.chat("s-0", "REACCESS-QUESTION", 3, null, null);
+        // 溢出插入：应淘汰最久未用的 s-1，s-0 必须存活
+        service.chat("s-100", "OVERFLOW-QUESTION", 3, null, null);
 
-        String lastPrompt = promptText(capturedPrompts(102).getLast());
-        assertThat(lastPrompt).doesNotContain("FIRST-QUESTION").contains("AFTER-EVICTION");
+        service.chat("s-0", "AFTER-QUESTION", 3, null, null);
+        service.chat("s-1", "CHECK-S1", 3, null, null);
+
+        // 调用序列：0=s-0 首轮，1..99=s-1..s-99，100=s-0 复访，101=s-100 溢出，102=s-0 校验，103=s-1 校验
+        List<Prompt> prompts = capturedPrompts(104);
+        assertThat(promptText(prompts.get(102)))
+                .contains("FIRST-QUESTION")
+                .contains("REACCESS-QUESTION");
+        assertThat(promptText(prompts.get(103))).doesNotContain("QUESTION-1");
     }
 }

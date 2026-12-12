@@ -53,7 +53,7 @@ public class RagChatMcpTools {
             data.put("sources", result.sources());
             return objectMapper.writeValueAsString(data);
         } catch (Exception e) {
-            log.warn("MCP rag_chat 失败: 原因={}", e.toString());
+            log.warn("MCP rag_chat 失败: 原因={}", McpToolSupport.rootMessage(e));
             return McpToolSupport.error(objectMapper, "对话失败: " + McpToolSupport.rootMessage(e));
         }
     }
