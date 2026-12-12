@@ -102,6 +102,31 @@ class ReindexTaskServiceTest {
     }
 
     @Test
+    void terminalTaskReleasesCompletedIdsAndWorkerRefs() throws Exception {
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
+        when(ragService.reindexArchived(anyBoolean(), any(), any())).thenAnswer(invocation -> {
+            ReindexListener listener = invocation.getArgument(1);
+            for (int i = 0; i < 5; i++) {
+                listener.onDocumentFinished("doc-" + i, true);
+            }
+            listener.onProgress(new ReindexProgress(
+                    ReindexProgress.Stage.COMPLETED, 5, 5, 5, 0, null, false));
+            return new RagService.RebuildResult(5, 5, 0, false);
+        });
+
+        service = newService();
+        String taskId = service.submit("reindex", false).taskId();
+        ReindexTaskService.ReindexTaskView completed = awaitTerminal(taskId, 5);
+
+        // 终态后内部集合与 worker/scope 引用被释放，公开视图保持不变
+        awaitTerminalMemoryReleased(taskId, 5);
+        assertThat(service.status(taskId).orElseThrow()).isEqualTo(completed);
+        assertThat(service.retainedCompletedDocumentIds(taskId)).isEmpty();
+        assertThat(service.retainsWorkerReferences(taskId)).isFalse();
+    }
+
+    @Test
     void reportsProgressAndRejectsConcurrentTask() throws Exception {
         when(archive.isEnabled()).thenReturn(true);
         when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
@@ -359,6 +384,31 @@ class ReindexTaskServiceTest {
     }
 
     @Test
+    void checkpointIntervalGrowsWithCompletedCount() throws Exception {
+        CountingReindexStateBackend countingBackend = new CountingReindexStateBackend();
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
+        when(ragService.reindexArchived(anyBoolean(), any(), any())).thenAnswer(invocation -> {
+            ReindexListener listener = invocation.getArgument(1);
+            for (int i = 0; i < 2000; i++) {
+                listener.onDocumentFinished("doc-" + i, true);
+            }
+            listener.onProgress(new ReindexProgress(
+                    ReindexProgress.Stage.COMPLETED, 2000, 2000, 2000, 0, null, false));
+            return new RagService.RebuildResult(2000, 2000, 0, false);
+        });
+
+        service = new ReindexTaskService(ragService, archive, properties, qdrantProperties,
+                new ReindexStateStore(countingBackend), new IndexActivityGuard());
+        String taskId = service.submit("reindex", false).taskId();
+        assertThat(awaitTerminal(taskId, 5).status()).isEqualTo("completed");
+
+        // 固定 20 篇间隔约 100 次检查点；间隔按 max(20, 已完成/10) 放大后约 32 次，
+        // 外加初始与终态各 1 次。下界确保检查点确实发生（避免“从不落盘”也满足上界）。
+        assertThat(countingBackend.saves.get()).isBetween(3, 60);
+    }
+
+    @Test
     void checkpointSaveDoesNotHoldTaskMonitor() throws Exception {
         BlockingReindexStateBackend blockingBackend = new BlockingReindexStateBackend();
         when(archive.isEnabled()).thenReturn(true);
@@ -405,6 +455,20 @@ class ReindexTaskServiceTest {
         // 终态快照最终落盘：旧检查点快照不得覆盖新快照
         ReindexStateStore.PersistedTask persisted = awaitPersistedStatus(blockingBackend, taskId, "completed", 5);
         assertThat(persisted.view().status()).isEqualTo("completed");
+    }
+
+    @Test
+    void restoredTerminalTaskDoesNotRetainCompletedIds() {
+        String taskId = UUID.randomUUID().toString();
+        stateBackend.save(new ReindexStateStore.PersistedTask(
+                view(taskId, "reindex", "completed", 2, 2, 2, 0, null, Instant.now().toString()),
+                false, Set.of("doc-1", "doc-2")));
+        when(archive.isEnabled()).thenReturn(true);
+
+        service = newService();
+
+        assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("completed");
+        assertThat(service.retainedCompletedDocumentIds(taskId)).isEmpty();
     }
 
     @Test
@@ -736,6 +800,18 @@ class ReindexTaskServiceTest {
 
         assertThat(backend.contains("task-1")).isFalse();
         assertThat(service.status("task-1")).isEmpty();
+    }
+
+    private void awaitTerminalMemoryReleased(String taskId, int seconds) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+        while (System.nanoTime() < deadline) {
+            if (service.retainedCompletedDocumentIds(taskId).isEmpty()
+                    && !service.retainsWorkerReferences(taskId)) {
+                return;
+            }
+            Thread.sleep(10);
+        }
+        throw new AssertionError("终态任务未释放已完成集合/worker 引用: " + taskId);
     }
 
     private void awaitLeaseReleased(int seconds) throws InterruptedException {

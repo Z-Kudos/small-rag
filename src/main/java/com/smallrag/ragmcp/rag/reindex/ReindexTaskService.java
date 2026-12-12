@@ -73,7 +73,11 @@ public class ReindexTaskService {
     static final int MAX_RETAINED_TASKS = 20;
 
     /**
-     * 检查点落盘节流：每处理这么多篇文档至少落盘一次。
+     * 检查点落盘节流的最小间隔：每处理这么多篇文档至少落盘一次。
+     *
+     * <p>间隔随已完成数量放大到约 10%（{@code max(20, 已完成/10)}），
+     * 因此崩溃续接最多重做约 10% 的已完成文档（集合较小时为固定的 20 篇）；
+     * 重做幂等，point id 由文档与切分签名确定性生成。
      */
     static final int CHECKPOINT_EVERY_DOCS = 20;
 
@@ -402,6 +406,28 @@ public class ReindexTaskService {
         return Optional.ofNullable(tasks.get(taskId));
     }
 
+    /**
+     * 测试与诊断用：任务内部仍保留的已完成文档 id（终态释放后应为空）。
+     *
+     * @param taskId 任务 id
+     * @return 已完成文档 id 副本；任务不存在时为空集
+     */
+    Set<String> retainedCompletedDocumentIds(String taskId) {
+        Task task = tasks.get(taskId);
+        return task == null ? Set.of() : task.completedDocumentIds();
+    }
+
+    /**
+     * 测试与诊断用：任务是否仍持有 worker / 取消作用域引用（终态释放后应为 false）。
+     *
+     * @param taskId 任务 id
+     * @return true 表示仍持有引用
+     */
+    boolean retainsWorkerReferences(String taskId) {
+        Task task = tasks.get(taskId);
+        return task != null && task.retainsWorkerReferences();
+    }
+
     private void startWorker(Task task, boolean clearFirst) {
         Thread worker = daemonThread(() -> execute(task, clearFirst), "rag-reindex-" + shortId(task.taskId));
         task.bindWorker(worker);
@@ -520,6 +546,9 @@ public class ReindexTaskService {
      * 无论谁先拿到锁，后到的旧快照都会因序号更小被丢弃。只有保存成功才推进
      * {@code lastSavedSequence}：保存失败时磁盘仍是更早的状态，后续旧快照不会被误判为“已更新”。
      *
+     * <p>落盘之后释放终态任务的常驻内存（{@link Task#releaseTerminalMemory()}，非终态为空操作）：
+     * 终态快照已持久化，内存中的已完成集合与 worker/scope 引用不再需要。
+     *
      * @param task     任务
      * @param snapshot 监视器外取得的快照，可为 null（快照构建失败）
      */
@@ -540,6 +569,7 @@ public class ReindexTaskService {
                 log.warn("重建任务状态持久化失败: taskId={}, 原因={}", task.taskId, e.toString());
             }
         }
+        task.releaseTerminalMemory();
     }
 
     /**
@@ -820,7 +850,8 @@ public class ReindexTaskService {
             this.revoked = view.revoked();
             this.cancelRequested = view.cancelRequested();
             this.cleared = persisted.cleared();
-            if (persisted.completedDocumentIds() != null) {
+            // 终态任务不可续接：不再加载已完成集合，避免恢复出的历史任务常驻大集合
+            if (!terminal && persisted.completedDocumentIds() != null) {
                 this.completedDocumentIds.addAll(persisted.completedDocumentIds());
             }
         }
@@ -879,8 +910,9 @@ public class ReindexTaskService {
                 }
                 pendingCheckpointDocs++;
                 long now = System.currentTimeMillis();
-                // shortcut: 崩溃最多重做 20 篇/5 秒，重做幂等（确定性 point id）
-                if (pendingCheckpointDocs >= CHECKPOINT_EVERY_DOCS
+                // 间隔随已完成数量放大（约 10%）：崩溃最多重做约 10% 或 5 秒进度，
+                // 重做幂等（point id 确定性生成）
+                if (pendingCheckpointDocs >= checkpointInterval()
                         || now - lastCheckpointAtMillis >= CHECKPOINT_EVERY_MILLIS) {
                     snapshot = captureLocked();
                     pendingCheckpointDocs = 0;
@@ -930,6 +962,10 @@ public class ReindexTaskService {
 
         private synchronized Thread workerThread() {
             return workerThread;
+        }
+
+        private synchronized boolean retainsWorkerReferences() {
+            return workerThread != null || scope != null;
         }
 
         private synchronized void bindScope(CancellationScope cancellationScope) {
@@ -1121,6 +1157,19 @@ public class ReindexTaskService {
             return completedDocumentIds.size();
         }
 
+        /**
+         * 检查点间隔：至少 {@value ReindexTaskService#CHECKPOINT_EVERY_DOCS} 篇，
+         * 随已完成数量放大到约 10%（{@code max(20, 已完成/10)}），
+         * 因此崩溃续接最多重做约 10% 的已完成文档。
+         *
+         * <p>调用方必须持有任务监视器。
+         *
+         * @return 当前检查点间隔（篇）
+         */
+        private int checkpointInterval() {
+            return Math.max(CHECKPOINT_EVERY_DOCS, completedDocumentIds.size() / 10);
+        }
+
         private synchronized Set<String> completedDocumentIds() {
             return Set.copyOf(completedDocumentIds);
         }
@@ -1206,6 +1255,21 @@ public class ReindexTaskService {
             }
             notifyAll();
             return captureLocked();
+        }
+
+        /**
+         * 终态快照落盘后释放常驻内存：终态任务不可续接，已完成集合与 worker/scope 引用
+         * 不再需要；对外状态视图（processed/succeeded 等）不受影响。
+         *
+         * <p>由 {@link #savePersisted(Task, SequencedSnapshot)} 在落盘之后调用，非终态为空操作。
+         */
+        private synchronized void releaseTerminalMemory() {
+            if (!terminal) {
+                return;
+            }
+            completedDocumentIds.clear();
+            workerThread = null;
+            scope = null;
         }
 
         private synchronized boolean isTerminal() {
