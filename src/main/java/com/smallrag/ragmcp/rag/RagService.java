@@ -14,14 +14,12 @@ import com.smallrag.ragmcp.rag.chunking.ChunkingStrategy;
 import com.smallrag.ragmcp.rag.chunking.MarkdownChunker;
 import com.smallrag.ragmcp.rag.chunking.SemanticTextChunker;
 import com.smallrag.ragmcp.rag.chunking.TextChunk;
-import com.smallrag.ragmcp.rag.chunking.TextWeights;
 import com.smallrag.ragmcp.rag.metadata.DocumentTags;
 import com.smallrag.ragmcp.rag.vectorstore.IndexNamespaces;
 import com.smallrag.ragmcp.rag.vectorstore.CleanupResult;
 import com.smallrag.ragmcp.rag.vectorstore.DocumentPointsPort;
 import com.smallrag.ragmcp.rag.vectorstore.ParentPoint;
 import com.smallrag.ragmcp.rag.vectorstore.PointIds;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.EmbeddingModel;
@@ -37,7 +35,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -58,7 +55,6 @@ import java.util.stream.Collectors;
  * @author zjk
  */
 @Service
-@RequiredArgsConstructor
 @Slf4j
 public class RagService {
 
@@ -92,7 +88,31 @@ public class RagService {
     private final DocumentArchive documentArchive;
     private final DocumentPointsPort pointsPort;
     private final EmbeddingModel embeddingModel;
-    private final IndexActivityGuard activity;
+    private final WriteGate writeGate;
+    private final ContextAssembler contextAssembler;
+
+    public RagService(VectorStore vectorStore,
+            RagProperties properties,
+            QueryCircuitBreaker queryBreaker,
+            QdrantProperties qdrantProperties,
+            KnowledgeBaseProbe knowledgeBaseProbe,
+            ChunkingService chunkingService,
+            DocumentArchive documentArchive,
+            DocumentPointsPort pointsPort,
+            EmbeddingModel embeddingModel,
+            IndexActivityGuard activity) {
+        this.vectorStore = vectorStore;
+        this.properties = properties;
+        this.queryBreaker = queryBreaker;
+        this.qdrantProperties = qdrantProperties;
+        this.knowledgeBaseProbe = knowledgeBaseProbe;
+        this.chunkingService = chunkingService;
+        this.documentArchive = documentArchive;
+        this.pointsPort = pointsPort;
+        this.embeddingModel = embeddingModel;
+        this.writeGate = new WriteGate(activity);
+        this.contextAssembler = new ContextAssembler(properties);
+    }
 
     /**
      * 检索知识库并返回增强上下文（不调用生成模型）。
@@ -254,7 +274,7 @@ public class RagService {
     public IngestResult ingest(String text, Map<String, String> metadata) {
         // 廉价参数校验先于门控：非法参数不应因他线程持锁而被报成“索引活动进行中”
         requireText(text);
-        IndexActivityGuard.Lease lease = gateWrite("ingest");
+        IndexActivityGuard.Lease lease = writeGate.acquire("ingest");
         try {
             String documentId = UUID.randomUUID().toString();
             Map<String, String> businessMetadata = withoutRetentionMarkers(metadata);
@@ -278,7 +298,7 @@ public class RagService {
                 throw e;
             }
         } finally {
-            releaseWrite(lease);
+            writeGate.release(lease);
         }
     }
 
@@ -298,11 +318,11 @@ public class RagService {
         // 廉价参数校验先于门控（私有重载内仍会再校验一次，保持内部调用一致）
         requireDocumentId(documentId);
         requireText(text);
-        IndexActivityGuard.Lease lease = gateWrite("reindex");
+        IndexActivityGuard.Lease lease = writeGate.acquire("reindex");
         try {
             return reindex(documentId, text, metadata, ReindexListener.NOOP);
         } finally {
-            releaseWrite(lease);
+            writeGate.release(lease);
         }
     }
 
@@ -382,7 +402,7 @@ public class RagService {
         // 廉价参数校验先于门控
         requireDocumentId(documentId);
         requireText(text);
-        IndexActivityGuard.Lease lease = gateWrite("upsert");
+        IndexActivityGuard.Lease lease = writeGate.acquire("upsert");
         try {
             requireArchiveEnabled();
 
@@ -399,7 +419,7 @@ public class RagService {
                     documentId, result.chunkCount(), existing == null);
             return result;
         } finally {
-            releaseWrite(lease);
+            writeGate.release(lease);
         }
     }
 
@@ -415,7 +435,7 @@ public class RagService {
         // 廉价参数校验先于门控
         requireDocumentId(documentId);
         requireText(text);
-        IndexActivityGuard.Lease lease = gateWrite("update");
+        IndexActivityGuard.Lease lease = writeGate.acquire("update");
         try {
             requireArchiveEnabled();
 
@@ -431,7 +451,7 @@ public class RagService {
             log.info("文档已更新: docId={}, chunks={}", documentId, result.chunkCount());
             return result;
         } finally {
-            releaseWrite(lease);
+            writeGate.release(lease);
         }
     }
 
@@ -444,7 +464,7 @@ public class RagService {
     public DeleteResult delete(String documentId) {
         // 廉价参数校验先于门控
         requireDocumentId(documentId);
-        IndexActivityGuard.Lease lease = gateWrite("delete");
+        IndexActivityGuard.Lease lease = writeGate.acquire("delete");
         try {
             vectorStore.delete(new FilterExpressionBuilder().eq("doc_id", documentId).build());
             boolean archiveEnabled = documentArchive.isEnabled();
@@ -461,7 +481,7 @@ public class RagService {
             log.info("文档已删除: docId={}, archiveStatus={}", documentId, archiveStatus);
             return new DeleteResult(documentExisted, archiveStatus);
         } finally {
-            releaseWrite(lease);
+            writeGate.release(lease);
         }
     }
 
@@ -471,7 +491,7 @@ public class RagService {
     public IngestResult reindexDocument(String documentId) {
         // 廉价参数校验先于门控
         requireDocumentId(documentId);
-        IndexActivityGuard.Lease lease = gateWrite("reindex-document");
+        IndexActivityGuard.Lease lease = writeGate.acquire("reindex-document");
         try {
             requireArchiveEnabled();
             ArchivedDocument document = documentArchive.find(documentId)
@@ -481,7 +501,7 @@ public class RagService {
             markIndexedQuietly(documentId);
             return result;
         } finally {
-            releaseWrite(lease);
+            writeGate.release(lease);
         }
     }
 
@@ -679,37 +699,6 @@ public class RagService {
     }
 
     /**
-     * 单篇写入门控：当前线程已持有现役租约时直接放行（嵌套写入，如目录导入
-     * 或重建任务内部回调），否则尝试获取服务层写租约。
-     *
-     * <p>返回非空租约时由调用方在 finally {@link #releaseWrite(Lease)}；
-     * 返回 null 表示复用了外层租约，不得释放。
-     *
-     * @param kind 写入类型，用于活动标识 {@code service-write:<kind>}
-     * @return 本次获取的租约；嵌套写入时为 null
-     * @throws IllegalStateException 其他索引活动持有锁时
-     */
-    private IndexActivityGuard.Lease gateWrite(String kind) {
-        if (activity.isHeldByCurrentThread()) {
-            return null;
-        }
-        return activity.tryAcquire("service-write:" + kind)
-                .orElseThrow(() -> new IllegalStateException(
-                        "索引活动进行中（" + activity.owner().orElse("unknown") + "），请稍后重试"));
-    }
-
-    /**
-     * 释放 {@link #gateWrite(String)} 获取的租约；嵌套写入（null）为空操作。
-     *
-     * @param lease 本次获取的租约，可为 null
-     */
-    private void releaseWrite(IndexActivityGuard.Lease lease) {
-        if (lease != null) {
-            activity.release(lease);
-        }
-    }
-
-    /**
      * 批量写入失败时用确定性 point id 幂等重试一次：覆盖同一批 point，
      * 避免瞬时故障留下新旧混合态（或先删后写路径下整篇消失）。
      * 重试前必须复查写栅栏：首次失败后看门狗可能已撤销写权限。
@@ -858,109 +847,7 @@ public class RagService {
      * @return 上下文文本
      */
     public String buildContext(List<Document> documents) {
-        int maxContextChars = Math.max(1, properties.getMaxContextChars());
-        int maxChunkChars = Math.max(1, properties.getMaxChunkChars());
-
-        StringBuilder context = new StringBuilder();
-        double contextWeight = 0d;
-        int index = 1;
-        for (Document document : documents) {
-            String text = document.getText();
-            if (text == null || text.isBlank()) {
-                continue;
-            }
-            text = truncateAroundAnchor(text,
-                    document.getMetadata().get("matched_text"), maxChunkChars);
-            double textWeight = TextWeights.weight(text);
-            if (contextWeight + textWeight > maxContextChars) {
-                // 预算不足时跳过当前片段，继续尝试装载后续更短的片段
-                continue;
-            }
-            contextWeight += textWeight + TextWeights.NARROW;
-
-            context.append('[').append(index++).append(']');
-            Object source = document.getMetadata().get("source");
-            if (source != null && !String.valueOf(source).isBlank()) {
-                context.append(" source=").append(source);
-            }
-            Object headingPath = document.getMetadata().get(MarkdownChunker.FIELD_HEADING_PATH);
-            if (headingPath != null && !String.valueOf(headingPath).isBlank()) {
-                context.append(" heading=").append(headingPath);
-            }
-            if (document.getScore() != null) {
-                context.append(String.format(Locale.ROOT, " score=%.3f", document.getScore()));
-            }
-            context.append(' ').append(text).append('\n');
-        }
-        // 全部命中都装不进预算（如 maxContextChars < maxChunkChars）时回退友好提示，而非空串
-        return context.isEmpty() ? properties.getEmptyContextAnswer() : context.toString();
-    }
-
-    /**
-     * 单片段硬截断：优先以命中子块（matched_text）为中心保留前后文窗口。
-     *
-     * <p>Parent-Child 展开后的父块可能超过 maxChunkChars；从头部截断会把
-     * 位于父块尾部的命中内容切掉。找不到锚点时回退为从头部截断。
-     */
-    private static String truncateAroundAnchor(String text, Object anchorObj, int maxChars) {
-        if (TextWeights.weight(text) <= maxChars) {
-            return text;
-        }
-        String anchor = anchorObj == null ? null : String.valueOf(anchorObj);
-        int[] located = locateAnchor(text, anchor);
-        if (located == null) {
-            // 头部截断：保留权重预算内的前缀
-            return text.substring(0, TextWeights.fitChars(text, Math.max(1, maxChars - 1))) + "…";
-        }
-        int anchorIndex = located[0];
-
-        // 内容预算扣掉可能出现的省略号，保证结果不超过 maxChars（全宽字符当量）
-        double budget = Math.max(1, maxChars - 2);
-        // fallback 只匹配到锚点头部时，实际可用锚点长度不得超过命中长度
-        int anchorLen = Math.min(located[1], TextWeights.fitChars(anchor, budget));
-        double anchorWeight = TextWeights.weight(anchor.substring(0, anchorLen));
-        int anchorEnd = Math.min(text.length(), anchorIndex + anchorLen);
-
-        double side = Math.max(0d, (budget - anchorWeight) / 2);
-        int from = TextWeights.fitCharsBefore(text, anchorIndex, side);
-        double usedBefore = TextWeights.weight(text.substring(from, anchorEnd));
-        int to = Math.min(text.length(),
-                anchorEnd + TextWeights.fitChars(text.substring(anchorEnd), Math.max(0d, budget - usedBefore)));
-
-        // 前向空间被尾部截断时，把剩余预算还给前文
-        double used = TextWeights.weight(text.substring(from, to));
-        if (from > 0 && used < budget) {
-            from = TextWeights.fitCharsBefore(text, from, budget - used);
-        }
-
-        StringBuilder result = new StringBuilder();
-        if (from > 0) {
-            result.append('…');
-        }
-        result.append(text, from, to);
-        if (to < text.length()) {
-            result.append('…');
-        }
-        return result.toString();
-    }
-
-    /**
-     * 在父块中定位命中子块；完整匹配失败时用锚点前 64 字符退化定位
-     * （锚点自身可能在入库后被轻微改写）。
-     *
-     * @return {起始下标, 实际匹配长度}；找不到时为 null
-     */
-    private static int[] locateAnchor(String text, String anchor) {
-        if (anchor == null || anchor.isBlank()) {
-            return null;
-        }
-        int index = text.indexOf(anchor);
-        if (index >= 0) {
-            return new int[] {index, anchor.length()};
-        }
-        String head = anchor.substring(0, Math.min(64, anchor.length()));
-        int headIndex = text.indexOf(head);
-        return headIndex < 0 ? null : new int[] {headIndex, head.length()};
+        return contextAssembler.buildContext(documents);
     }
 
     /**
