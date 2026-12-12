@@ -1,0 +1,106 @@
+package com.smallrag.ragmcp.mcp;
+
+import com.smallrag.ragmcp.rag.RagService;
+import com.smallrag.ragmcp.rag.graph.ChunkGraph;
+import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.mcp.annotation.McpTool;
+import org.springframework.ai.mcp.annotation.McpToolParam;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+/**
+ * 切片图查询 MCP 工具：{@code rag_graph}（子图展开）与
+ * {@code rag_graph_export}（全库导出）。
+ *
+ * <p>图构建与扩展委托给 {@link ChunkGraph}，本类只做参数钳制、空库提示与
+ * JSON 输出；运行期故障收敛为 {@code {"error": "..."}} JSON。
+ *
+ * @author zjk
+ */
+@RequiredArgsConstructor
+@Slf4j
+public class RagGraphTools {
+
+    private final RagService ragService;
+    private final ChunkCatalog chunkCatalog;
+    private final ObjectMapper objectMapper;
+
+    /**
+     * 子图查询：以 seed 为中心展开至多 depth 跳（depth 默认 1，最大 2）。
+     *
+     * @param seed  种子：{@code doc:<docId>}、{@code chunk:<pointId>}、{@code section|<docId>|<headingPath>}，
+     *              或裸的文档 UUID / heading_path（包含">"时按章节匹配）
+     * @param depth 扩展步数，默认 1，最大 2
+     * @param limit 节点数上限，默认 500，最大 5000
+     * @return 包含 nodes、edges、warnings 的 JSON；nodes 不含正文，用 rag_get_chunk 看正文
+     */
+    @McpTool(name = "rag_graph", description = "以 seed（doc:<id> / chunk:<pointId> / section|<...> / heading_path）为中心展开子图，返回 nodes/edges JSON")
+    public String ragGraph(
+            @McpToolParam(description = "种子节点：doc:<uuid>、chunk:<pointId>、section|<docId>|<headingPath>，或裸文档 UUID/heading_path", required = true) String seed,
+            @McpToolParam(description = "扩展步数，默认 1，最大 2", required = false) Integer depth,
+            @McpToolParam(description = "节点数上限，默认 500，最大 5000", required = false) Integer limit) {
+        return McpToolSupport.call(objectMapper, "图查询", () -> {
+            int effectiveLimit = limit == null ? 500 : Math.max(1, Math.min(5000, limit));
+            Optional<ChunkGraph.BuildResult> graph = ChunkGraph.expandFromCatalog(
+                    chunkCatalog, seed, depth == null ? 1 : depth, effectiveLimit);
+            if (graph.isPresent()) {
+                return graphJson(graph.get());
+            }
+            if (ragService.isKnowledgeBaseEmpty()) {
+                // 空库时种子自然匹配不到任何节点：给出“知识库为空”而不是误导性的 seed 错误
+                return objectMapper.writeValueAsString(Map.of("note", "知识库为空"));
+            }
+            return McpToolSupport.error(objectMapper, "seed 不匹配任何节点: " + seed);
+        });
+    }
+
+    /**
+     * 导出全库图 JSON（nodes/edges）：documents 层、sections 层、chunks 层。
+     *
+     * @param limit 节点数上限，默认 1000，最大 5000；超限截断并标 truncated=true
+     * @return 包含 nodes、edges、warnings、truncated 的 JSON
+     */
+    @McpTool(name = "rag_graph_export", description = "导出全库切片图 JSON（documents/sections/chunks 三层 + contains/section/parent_of/links_to 边），供外部可视化")
+    public String ragGraphExport(
+            @McpToolParam(description = "节点数上限，默认 1000，最大 5000", required = false) Integer limit) {
+        return McpToolSupport.call(objectMapper, "图导出", () -> {
+            ChunkGraph.BuildResult full = ChunkGraph.build(chunkCatalog.listChunks(null));
+            int effectiveLimit = limit == null ? 1000 : Math.max(1, Math.min(5000, limit));
+            boolean truncated = full.nodes().size() > effectiveLimit;
+            List<ChunkGraph.GraphNode> nodes = truncated
+                    ? full.nodes().subList(0, effectiveLimit) : full.nodes();
+            Set<String> nodeIds = new java.util.HashSet<>(nodes.size());
+            for (ChunkGraph.GraphNode node : nodes) {
+                nodeIds.add(node.id());
+            }
+            List<ChunkGraph.GraphEdge> edges = full.edges().stream()
+                    .filter(edge -> nodeIds.contains(edge.from()) && nodeIds.contains(edge.to()))
+                    .toList();
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("nodes", nodes);
+            out.put("edges", edges);
+            out.put("warnings", full.warnings());
+            out.put("truncated", truncated);
+            return objectMapper.writeValueAsString(out);
+        });
+    }
+
+    private String graphJson(ChunkGraph.BuildResult result) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("nodes", result.nodes());
+        data.put("edges", result.edges());
+        data.put("warnings", result.warnings());
+        try {
+            return objectMapper.writeValueAsString(data);
+        } catch (Exception e) {
+            throw new IllegalStateException("序列化图结果失败: " + e.getMessage(), e);
+        }
+    }
+}

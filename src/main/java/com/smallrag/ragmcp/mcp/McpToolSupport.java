@@ -1,5 +1,6 @@
 package com.smallrag.ragmcp.mcp;
 
+import com.smallrag.ragmcp.rag.RagService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.ObjectMapper;
@@ -14,7 +15,8 @@ import java.util.function.Supplier;
 /**
  * MCP 工具类共享的异常收敛与文本截断助手。
  *
- * <p>各工具类（{@code RagMcpTools}、{@code TagMcpTools}、{@code RetentionMcpTools}、
+ * <p>各工具类（{@code RagRetrievalTools}、{@code RagTaskTools}、{@code RagSourceTools}、
+ * {@code RagGraphTools}、{@code TagMcpTools}、{@code RetentionMcpTools}、
  * {@code RagChatMcpTools}）都以 {@code {"error": "..."}} JSON 收敛运行期故障，
  * 此处的实现保持原有输出格式不变；{@link #call} 统一了各工具的日志与收敛策略。
  *
@@ -66,6 +68,21 @@ final class McpToolSupport {
         } catch (Exception e) {
             return "{\"error\":\"未知错误\"}";
         }
+    }
+
+    /**
+     * 把入库/更新/单篇重建的结果序列化为统一的 JSON 回执。
+     *
+     * @param objectMapper JSON 序列化器
+     * @param result       服务层返回的文档与片段统计
+     * @return 包含 documentId、chunkCount、parentCount 的 JSON
+     */
+    static String ingestResult(ObjectMapper objectMapper, RagService.IngestResult result) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("documentId", result.documentId());
+        data.put("chunkCount", result.chunkCount());
+        data.put("parentCount", result.parentCount());
+        return objectMapper.writeValueAsString(data);
     }
 
     /**

@@ -1,7 +1,10 @@
 package com.smallrag.ragmcp.config;
 
 import com.smallrag.ragmcp.mcp.RagChatMcpTools;
-import com.smallrag.ragmcp.mcp.RagMcpTools;
+import com.smallrag.ragmcp.mcp.RagGraphTools;
+import com.smallrag.ragmcp.mcp.RagRetrievalTools;
+import com.smallrag.ragmcp.mcp.RagSourceTools;
+import com.smallrag.ragmcp.mcp.RagTaskTools;
 import com.smallrag.ragmcp.mcp.RetentionMcpTools;
 import com.smallrag.ragmcp.mcp.TagMcpTools;
 import com.smallrag.ragmcp.rag.RagService;
@@ -20,7 +23,8 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * MCP Server 显式配置：集中注册暴露给 Agent 的工具。
  *
- * <p>服务端 name / version / protocol / instructions 通过
+ * <p>工具按域拆分为检索、任务、文档/目录、图四个类，另加标签与保留期；
+ * 服务端 name / version / protocol / instructions 通过
  * {@code spring.ai.mcp.server.*} 配置项设置（见 application.yml）。
  * 不使用 {@code McpSyncServerCustomizer}，因为该扩展点为单例，
  * 已由 WebMVC 传输的自动配置占用。
@@ -31,14 +35,32 @@ import tools.jackson.databind.ObjectMapper;
 public class McpServerConfig {
 
     @Bean
-    public RagMcpTools ragMcpTools(RagService ragService,
-            ReindexTaskService reindexTaskService,
-            SourceSyncService sourceSyncService,
+    public RagRetrievalTools ragRetrievalTools(RagService ragService,
             ChunkEditService chunkEditService,
             ChunkCatalog chunkCatalog,
             ObjectMapper objectMapper) {
-        return new RagMcpTools(ragService, reindexTaskService, sourceSyncService,
-                chunkEditService, chunkCatalog, objectMapper);
+        return new RagRetrievalTools(ragService, chunkEditService, chunkCatalog, objectMapper);
+    }
+
+    @Bean
+    public RagTaskTools ragTaskTools(RagService ragService,
+            ReindexTaskService reindexTaskService,
+            ObjectMapper objectMapper) {
+        return new RagTaskTools(ragService, reindexTaskService, objectMapper);
+    }
+
+    @Bean
+    public RagSourceTools ragSourceTools(RagService ragService,
+            SourceSyncService sourceSyncService,
+            ObjectMapper objectMapper) {
+        return new RagSourceTools(ragService, sourceSyncService, objectMapper);
+    }
+
+    @Bean
+    public RagGraphTools ragGraphTools(RagService ragService,
+            ChunkCatalog chunkCatalog,
+            ObjectMapper objectMapper) {
+        return new RagGraphTools(ragService, chunkCatalog, objectMapper);
     }
 
     @Bean

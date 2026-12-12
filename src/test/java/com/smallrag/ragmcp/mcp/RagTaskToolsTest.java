@@ -1,0 +1,124 @@
+package com.smallrag.ragmcp.mcp;
+
+import com.smallrag.ragmcp.rag.RagService;
+import com.smallrag.ragmcp.rag.reindex.ReindexTaskService;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/**
+ * 重建任务 MCP 工具的单元测试。
+ *
+ * @author zjk
+ */
+class RagTaskToolsTest {
+
+    private final RagService ragService = mock(RagService.class);
+    private final ReindexTaskService reindexTaskService = mock(ReindexTaskService.class);
+    private final RagTaskTools tools =
+            new RagTaskTools(ragService, reindexTaskService, new ObjectMapper());
+
+    @Test
+    void rebuildRequiresExplicitConfirmation() {
+        assertThat(tools.ragRebuild(false)).contains("confirm=true");
+        verifyNoInteractions(ragService, reindexTaskService);
+    }
+
+    @Test
+    void rebuildSubmitsAsyncTask() {
+        when(reindexTaskService.submit("rebuild", true)).thenReturn(taskView("task-1", "queued", 0));
+
+        assertThat(tools.ragRebuild(true))
+                .contains("\"taskId\":\"task-1\"")
+                .contains("\"mode\":\"rebuild\"")
+                .contains("\"status\":\"queued\"");
+    }
+
+    @Test
+    void reindexWithoutDocumentIdSubmitsAsyncTask() {
+        when(reindexTaskService.submit("reindex", false)).thenReturn(taskView("task-2", "queued", 0));
+
+        assertThat(tools.ragReindex(null)).contains("\"taskId\":\"task-2\"");
+        verify(reindexTaskService).submit("reindex", false);
+        verifyNoInteractions(ragService);
+    }
+
+    @Test
+    void reindexWithDocumentIdRebuildsSingleDocument() {
+        when(ragService.reindexDocument("doc-1")).thenReturn(new RagService.IngestResult("doc-1", 4, 1));
+
+        assertThat(tools.ragReindex("doc-1"))
+                .contains("\"documentId\":\"doc-1\"")
+                .contains("\"chunkCount\":4");
+    }
+
+    @Test
+    void taskStatusReturnsLatestTask() {
+        when(reindexTaskService.status(null)).thenReturn(Optional.of(taskView("task-3", "reindexing", 50)));
+
+        assertThat(tools.ragTaskStatus(null))
+                .contains("\"taskId\":\"task-3\"")
+                .contains("\"status\":\"reindexing\"")
+                .contains("\"percent\":50");
+    }
+
+    @Test
+    void taskStatusReturnsIdleWhenNoTask() {
+        when(reindexTaskService.status(null)).thenReturn(Optional.empty());
+
+        assertThat(tools.ragTaskStatus(null)).contains("\"status\":\"IDLE\"");
+    }
+
+    @Test
+    void taskCancelDelegates() {
+        when(reindexTaskService.cancel("task-4")).thenReturn(new ReindexTaskService.ReindexTaskView(
+                "task-4", "reindex", "reindexing", 4, 2, 2, 0, 50,
+                "doc-1", "2026-11-06T12:00:00Z", false, true,
+                "2026-11-06T11:59:00Z", null, false, null, false, null));
+
+        assertThat(tools.ragTaskCancel("task-4"))
+                .contains("\"taskId\":\"task-4\"")
+                .contains("\"cancelRequested\":true");
+    }
+
+    @Test
+    void taskResumeDelegates() {
+        when(reindexTaskService.resume("task-5")).thenReturn(
+                taskView("task-5", "reindexing", 50));
+
+        assertThat(tools.ragTaskResume("task-5"))
+                .contains("\"taskId\":\"task-5\"")
+                .contains("\"status\":\"reindexing\"");
+    }
+
+    @Test
+    void reindexBlankDocumentIdIsRejectedNotFullRebuild() {
+        assertThat(tools.ragReindex(" ")).contains("documentId");
+        verifyNoInteractions(ragService, reindexTaskService);
+    }
+
+    @Test
+    void singleReindexRejectionConvergesFromServiceButAsyncReindexIsNotGated() {
+        when(ragService.reindexDocument("doc-1")).thenThrow(
+                new IllegalStateException("索引活动进行中（reindex:task-9），请稍后重试"));
+
+        assertThat(tools.ragReindex("doc-1")).contains("索引活动进行中");
+
+        when(reindexTaskService.submit("reindex", false)).thenReturn(taskView("task-2", "queued", 0));
+        assertThat(tools.ragReindex(null)).contains("\"taskId\":\"task-2\"");
+        verify(reindexTaskService).submit("reindex", false);
+    }
+
+    private static ReindexTaskService.ReindexTaskView taskView(String taskId, String status, int percent) {
+        return new ReindexTaskService.ReindexTaskView(taskId, "rebuild", status, 4, 2, 2, 0,
+                percent, "doc-1", "2026-11-06T12:00:00Z", false, false,
+                "2026-11-06T11:59:00Z", null, false, null, false, null);
+    }
+}

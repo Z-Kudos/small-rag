@@ -13,7 +13,7 @@ import java.util.Map;
 /**
  * 文档分类 / 标签管理 MCP 工具。
  *
- * <p>与 {@link RagMcpTools} 一样由 {@code McpServerConfig} 显式注册；
+ * <p>由 {@code McpServerConfig} 显式注册（与其他 MCP 工具类相同）；
  * 所有异常收敛为 {@code {"error": "..."}}，避免客户端收到协议层异常。
  *
  * @author zjk

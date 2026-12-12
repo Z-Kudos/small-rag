@@ -2,8 +2,6 @@ package com.smallrag.ragmcp.mcp;
 
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.edit.ChunkEditService;
-import com.smallrag.ragmcp.rag.reindex.ReindexTaskService;
-import com.smallrag.ragmcp.rag.sources.SourceSyncService;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkSummary;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,11 +17,11 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * 图查询与 Agent 编辑 MCP 工具的单元测试（mock 目录与子服务）。
+ * 检索与 chunk 读写 MCP 工具的单元测试（mock 目录与编辑服务）。
  *
  * @author zjk
  */
-class RagMcpToolsGraphTest {
+class RagRetrievalToolsTest {
 
     private static final String PARENT_ID = "doc-1#p0";
     private static final String PARENT_POINT =
@@ -32,7 +30,7 @@ class RagMcpToolsGraphTest {
     private RagService ragService;
     private ChunkEditService chunkEditService;
     private ChunkCatalog chunkCatalog;
-    private RagMcpTools tools;
+    private RagRetrievalTools tools;
 
     @BeforeEach
     void setUp() {
@@ -49,12 +47,7 @@ class RagMcpToolsGraphTest {
         when(chunkCatalog.findByHeadingPath("doc-1", "指南 > 安装")).thenReturn(sampleChunks().stream()
                 .filter(chunk -> "doc-1".equals(chunk.metadata().get("doc_id"))
                         && "指南 > 安装".equals(chunk.metadata().get("heading_path"))).toList());
-        tools = new RagMcpTools(ragService,
-                mock(ReindexTaskService.class),
-                mock(SourceSyncService.class),
-                chunkEditService,
-                chunkCatalog,
-                new ObjectMapper());
+        tools = new RagRetrievalTools(ragService, chunkEditService, chunkCatalog, new ObjectMapper());
     }
 
     private static List<ChunkSummary> sampleChunks() {
@@ -105,24 +98,6 @@ class RagMcpToolsGraphTest {
     }
 
     @Test
-    void ragGraphExpandsFromDocumentSeed() {
-        // links_to 距离 seed 为 2（chunk → document），depth=1 只看本层
-        String json = tools.ragGraph("doc:doc-1", 2, null);
-
-        assertThat(json).contains("\"edges\"")
-                .contains("contains")
-                .contains("parent_of")
-                .contains("links_to");
-    }
-
-    @Test
-    void ragGraphExportRespectsNodeLimit() {
-        String json = tools.ragGraphExport(3);
-
-        assertThat(json).contains("\"truncated\":true");
-    }
-
-    @Test
     void ragGetChunkDelegatesToEditService() {
         when(chunkEditService.getChunk(PARENT_POINT)).thenReturn("{\"pointId\":\"" + PARENT_POINT + "\"}");
 
@@ -153,15 +128,6 @@ class RagMcpToolsGraphTest {
     }
 
     @Test
-    void ragGraphSeedMissReturnsParseableErrorJson() throws Exception {
-        String json = tools.ragGraph("doc:不存在的文档-id", 1, null);
-
-        // seed 未命中必须返回合法 JSON 且带回 seed（此前返回未拼接的字面量文本）
-        var node = new tools.jackson.databind.ObjectMapper().readTree(json);
-        assertThat(node.path("error").stringValue()).contains("不存在的文档-id");
-    }
-
-    @Test
     void ragSearchExpandGraphToleratesMissingHeadingMetadata() {
         var hit = org.springframework.ai.document.Document.builder()
                 .id("point-1").text("正文片段")
@@ -179,5 +145,39 @@ class RagMcpToolsGraphTest {
         String json = tools.ragChunks(" ", null);
 
         assertThat(json).contains("documentId 不能为空");
+    }
+
+    @Test
+    void queryConvergesContextFailureToPlainText() {
+        when(ragService.query("q", null, null, null)).thenThrow(
+                new RuntimeException("上下文拼装失败", new IllegalStateException("metadata 为空")));
+
+        String result = tools.ragQuery("q", null, null, null);
+
+        assertThat(result)
+                .contains("查询失败")
+                .contains("metadata 为空")
+                .doesNotContain("\"error\"");
+    }
+
+    @Test
+    void editChunkDescriptionRejectsNull() throws Exception {
+        java.lang.reflect.Method method = RagRetrievalTools.class.getMethod(
+                "ragEditChunk", String.class, String.class, String.class);
+
+        assertThat(method.getAnnotation(org.springframework.ai.mcp.annotation.McpTool.class).description())
+                .contains("空串清空、null 拒绝");
+    }
+
+    @Test
+    void searchBreakerOpenReturnsFriendlyMessageWithoutRootCause() {
+        when(ragService.search("q", 4, true, null, null)).thenThrow(
+                new com.smallrag.ragmcp.rag.QueryUnavailableException(
+                        "知识库检索暂时不可用（熔断已打开，请稍后重试）",
+                        new RuntimeException("call not permitted in breaker")));
+
+        assertThat(tools.ragSearch("q", 4, true, null, null, null))
+                .contains("熔断已打开")
+                .doesNotContain("call not permitted");
     }
 }

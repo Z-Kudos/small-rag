@@ -136,6 +136,59 @@ public final class ChunkGraph {
     }
 
     /**
+     * 由检索命中（id/text/metadata）构造轻量结构图：命中 chunk 节点 + 所属文档节点
+     * + 章节节点，边为 contains / section。
+     *
+     * <p>与 {@link #build} 的全库图不同，这里只反映一次检索结果，不产生
+     * parent_of / links_to 边。节点字段：id/type/doc_id/heading_path/parent_id/label；
+     * 边字段：from/to/type。重复节点按首次出现去重。
+     *
+     * @param hits 检索命中，每项包含 id、text、metadata
+     * @return {"nodes": [...], "edges": [...]}
+     */
+    public static Map<String, Object> fromSearchHits(List<Map<String, Object>> hits) {
+        Map<String, Object> graph = new LinkedHashMap<>();
+        List<Map<String, Object>> nodes = new ArrayList<>();
+        List<Map<String, Object>> edges = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (Map<String, Object> hit : hits) {
+            Map<String, Object> metadata = hitMetadata(hit);
+            if (metadata == null) {
+                continue;
+            }
+            String docId = String.valueOf(metadata.getOrDefault("doc_id", ""));
+            String id = String.valueOf(hit.get("id"));
+            Map<String, Object> chunkNode = new LinkedHashMap<>();
+            chunkNode.put("id", id);
+            chunkNode.put("type", "chunk");
+            chunkNode.put("doc_id", docId);
+            if (metadata.get("heading_path") != null) {
+                chunkNode.put("heading_path", metadata.get("heading_path"));
+            }
+            if (metadata.get("parent_id") != null) {
+                chunkNode.put("parent_id", metadata.get("parent_id"));
+            }
+            chunkNode.put("label", snippet(String.valueOf(hit.get("text")), 120));
+            putNode(nodes, seen, chunkNode);
+            if (!docId.isBlank()) {
+                String docNodeId = "document:" + docId;
+                putNode(nodes, seen, Map.of("id", docNodeId, "type", "document", "doc_id", docId));
+                edges.add(Map.of("from", docNodeId, "to", id, "type", "contains"));
+                String heading = stringField(metadata, "heading_path");
+                if (heading != null) {
+                    String sectionId = sectionId(docId, heading);
+                    putNode(nodes, seen, Map.of("id", sectionId, "type", "section",
+                            "doc_id", docId, "heading_path", heading));
+                    edges.add(Map.of("from", sectionId, "to", id, "type", "section"));
+                }
+            }
+        }
+        graph.put("nodes", nodes);
+        graph.put("edges", edges);
+        return graph;
+    }
+
+    /**
      * 从 seed 出发扩展至多 depth 跳（无向邻接扩展），最多 maxNodes 个节点。
      *
      * @return 子图；seed 找不到时返回 empty
@@ -635,14 +688,31 @@ public final class ChunkGraph {
         nodes.putIfAbsent(node.id(), node);
     }
 
+    private static void putNode(List<Map<String, Object>> nodes, Set<String> seen, Map<String, Object> node) {
+        String id = String.valueOf(node.get("id"));
+        if (seen.add(id)) {
+            nodes.add(node);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> hitMetadata(Map<String, Object> hit) {
+        Object metadata = hit.get("metadata");
+        return metadata instanceof Map ? (Map<String, Object>) metadata : null;
+    }
+
     private static String snippet(String text) {
+        return snippet(text, MAX_LABEL);
+    }
+
+    private static String snippet(String text, int maxChars) {
         if (text == null) {
             return "";
         }
         // 图构建会遍历全库 chunk：先截取前缀再归一化，避免为每个 chunk 复制整段正文
-        String head = text.length() <= MAX_LABEL * 2 ? text : text.substring(0, MAX_LABEL * 2);
+        String head = text.length() <= maxChars * 2 ? text : text.substring(0, maxChars * 2);
         String cleaned = head.replaceAll("\\s+", " ").strip();
-        return cleaned.length() <= MAX_LABEL ? cleaned : cleaned.substring(0, MAX_LABEL) + "…";
+        return cleaned.length() <= maxChars ? cleaned : cleaned.substring(0, maxChars) + "…";
     }
 
     static String stringField(Map<String, Object> metadata, String key) {

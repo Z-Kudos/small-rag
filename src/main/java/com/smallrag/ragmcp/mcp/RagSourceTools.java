@@ -1,0 +1,138 @@
+package com.smallrag.ragmcp.mcp;
+
+import com.smallrag.ragmcp.rag.RagService;
+import com.smallrag.ragmcp.rag.sources.SourceSyncService;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.mcp.annotation.McpTool;
+import org.springframework.ai.mcp.annotation.McpToolParam;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * 文档生命周期与目录导入 MCP 工具：{@code rag_ingest}、{@code rag_update}、
+ * {@code rag_delete}、{@code rag_list}、{@code rag_sync_sources}、{@code rag_sync_status}。
+ *
+ * <p>{@code rag_delete} 在删除向量与归档后同步清理目录导入状态（墓碑），
+ * 因此同时依赖 {@link RagService} 与 {@link SourceSyncService}；运行期故障收敛为
+ * {@code {"error": "..."}} JSON。
+ *
+ * @author zjk
+ */
+@RequiredArgsConstructor
+@Slf4j
+public class RagSourceTools {
+
+    private final RagService ragService;
+    private final SourceSyncService sourceSyncService;
+    private final ObjectMapper objectMapper;
+
+    /**
+     * 将一段纯文本按配置的切分策略切块后写入知识库。
+     *
+     * @param text     要入库的文本
+     * @param metadata 文档元数据，例如 source、title
+     * @return 包含 documentId、chunkCount 与 parentCount 的 JSON
+     */
+    @McpTool(name = "rag_ingest", description = "新增文档：按配置的切分策略写入知识库并归档原文，可附带 source/title 等元数据")
+    public String ragIngest(
+            @McpToolParam(description = "要入库的文本", required = true) String text,
+            @McpToolParam(description = "文档元数据键值对，可为空", required = false) Map<String, String> metadata) {
+        log.debug("MCP rag_ingest 调用，textLength={}", text == null ? 0 : text.length());
+        return McpToolSupport.call(objectMapper, "入库",
+                () -> McpToolSupport.ingestResult(objectMapper, ragService.ingest(text, metadata)));
+    }
+
+    /**
+     * 更新已归档文档的文本与元数据，并立即按当前切分策略重建向量。
+     *
+     * @param documentId 文档 id（UUID）
+     * @param text       新的完整文本
+     * @param metadata   新元数据；不传时保留原元数据
+     * @return 更新后的 documentId、chunkCount、parentCount
+     */
+    @McpTool(name = "rag_update", description = "更新已归档文档文本（text 必传完整新文本），可同时更新元数据，并立即按当前策略重建该文档的向量")
+    public String ragUpdate(
+            @McpToolParam(description = "文档 id（UUID）", required = true) String documentId,
+            @McpToolParam(description = "新的完整文本", required = true) String text,
+            @McpToolParam(description = "新元数据；不传则保留原元数据", required = false) Map<String, String> metadata) {
+        log.debug("MCP rag_update 调用，documentId={}, textLength={}", documentId, text == null ? 0 : text.length());
+        return McpToolSupport.call(objectMapper, "更新",
+                () -> McpToolSupport.ingestResult(objectMapper, ragService.update(documentId, text, metadata)));
+    }
+
+    /**
+     * 删除文档的全部向量和原文归档。
+     *
+     * @param documentId 文档 id（UUID）
+     * @return 删除结果
+     */
+    @McpTool(name = "rag_delete", description = "按 documentId 删除文档的全部向量和原文归档")
+    public String ragDelete(
+            @McpToolParam(description = "文档 id（UUID）", required = true) String documentId) {
+        log.debug("MCP rag_delete 调用，documentId={}", documentId);
+        return McpToolSupport.call(objectMapper, "删除", () -> {
+            RagService.DeleteResult result = ragService.delete(documentId);
+            sourceSyncService.removeFromState(documentId);
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("documentId", documentId);
+            data.put("deleted", true);
+            data.put("archiveStatus", archiveStatus(result.archiveStatus()));
+            return objectMapper.writeValueAsString(data);
+        });
+    }
+
+    /**
+     * 分页列出已归档文档。
+     *
+     * @param limit  每页数量，默认 20，最大 100
+     * @param offset 偏移量，默认 0
+     * @return 文档摘要分页 JSON
+     */
+    @McpTool(name = "rag_list", description = "分页列出已归档文档的 id、元数据、切分签名和文本长度")
+    public String ragList(
+            @McpToolParam(description = "每页数量，默认 20，最大 100", required = false) Integer limit,
+            @McpToolParam(description = "偏移量，默认 0", required = false) Integer offset) {
+        log.debug("MCP rag_list 调用，limit={}, offset={}", limit, offset);
+        return McpToolSupport.call(objectMapper, "查询",
+                () -> objectMapper.writeValueAsString(ragService.listDocuments(limit, offset)));
+    }
+
+    /**
+     * 异步触发一次目录导入：扫描配置的多个 Markdown 源目录，按文件指纹增量解析、切分并建立索引。
+     * 立即返回受理结果，用 {@code rag_sync_status} 查询进度与统计。
+     *
+     * @param force true 时忽略文件指纹，重新切分所有源文件；默认 false
+     * @return 受理结果（accepted/runId/message）
+     */
+    @McpTool(name = "rag_sync_sources", description = "异步扫描配置的多个 Markdown 源目录：按文件指纹增量解析、切分并建立索引；force=true 忽略指纹重新切分全部文件；立即返回，用 rag_sync_status 查询进度")
+    public String ragSyncSources(
+            @McpToolParam(description = "true 时忽略文件指纹强制重新切分；默认 false（仅处理新增/变更文件）", required = false) Boolean force) {
+        log.debug("MCP rag_sync_sources 调用，force={}", force);
+        return McpToolSupport.call(objectMapper, "目录导入",
+                () -> objectMapper.writeValueAsString(sourceSyncService.syncAsync(Boolean.TRUE.equals(force))));
+    }
+
+    /**
+     * 查询目录导入状态：是否启用/运行/排队、最近一次触发与扫描统计、错误。
+     *
+     * @return 状态 JSON；未启用时 {@code enabled=false}
+     */
+    @McpTool(name = "rag_sync_status", description = "查询目录导入状态：是否启用/运行/排队、最近一次触发、扫描统计与错误")
+    public String ragSyncStatus() {
+        log.debug("MCP rag_sync_status 调用");
+        return McpToolSupport.call(objectMapper, "查询目录导入状态",
+                () -> objectMapper.writeValueAsString(sourceSyncService.status()));
+    }
+
+    private static String archiveStatus(RagService.ArchiveStatus status) {
+        return switch (status) {
+            case DELETED -> "deleted";
+            case NOT_FOUND -> "not-found";
+            case DISABLED -> "disabled";
+            case FAILED -> "failed";
+        };
+    }
+}

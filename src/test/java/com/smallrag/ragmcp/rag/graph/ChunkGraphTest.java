@@ -261,6 +261,45 @@ class ChunkGraphTest {
                 .containsExactlyInAnyOrderElementsOf(edgesOf(fromFull, "parent_of"));
     }
 
+    @Test
+    void fromSearchHitsBuildsChunkDocumentAndSectionNodes() {
+        Map<String, Object> hit = new java.util.LinkedHashMap<>();
+        hit.put("id", "point-1");
+        hit.put("text", "正文片段");
+        hit.put("metadata", Map.of("doc_id", "docA", "heading_path", "指南 > 安装", "parent_id", "docA#p0"));
+
+        Map<String, Object> graph = ChunkGraph.fromSearchHits(List.of(hit));
+
+        assertThat(graph).containsOnlyKeys("nodes", "edges");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> nodes = (List<Map<String, Object>>) graph.get("nodes");
+        assertThat(nodes).extracting(node -> node.get("type"))
+                .containsExactly("chunk", "document", "section");
+        assertThat(nodes.get(0)).containsEntry("id", "point-1")
+                .containsEntry("doc_id", "docA")
+                .containsEntry("heading_path", "指南 > 安装")
+                .containsEntry("parent_id", "docA#p0")
+                .containsEntry("label", "正文片段");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> edges = (List<Map<String, Object>>) graph.get("edges");
+        assertThat(edges).extracting(edge -> edge.get("type"))
+                .containsExactly("contains", "section");
+    }
+
+    @Test
+    void fromSearchHitsDeduplicatesRepeatedNodes() {
+        Map<String, Object> metadata = Map.of("doc_id", "docA");
+        Map<String, Object> hit1 = Map.of("id", "p1", "text", "一", "metadata", metadata);
+        Map<String, Object> hit2 = Map.of("id", "p2", "text", "二", "metadata", metadata);
+
+        Map<String, Object> graph = ChunkGraph.fromSearchHits(List.of(hit1, hit1, hit2));
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> nodes = (List<Map<String, Object>>) graph.get("nodes");
+        assertThat(nodes).extracting(node -> node.get("id"))
+                .containsExactly("p1", "document:docA", "p2");
+    }
+
     private static List<ChunkGraph.GraphEdge> edgesOf(ChunkGraph.BuildResult result, String type) {
         return result.edges().stream().filter(edge -> type.equals(edge.type())).toList();
     }

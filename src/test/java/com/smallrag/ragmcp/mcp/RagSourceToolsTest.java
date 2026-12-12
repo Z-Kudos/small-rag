@@ -1,0 +1,156 @@
+package com.smallrag.ragmcp.mcp;
+
+import com.smallrag.ragmcp.rag.IndexActivityGuard;
+import com.smallrag.ragmcp.rag.RagService;
+import com.smallrag.ragmcp.rag.sources.SourceSyncService;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 文档生命周期与目录导入 MCP 工具的单元测试。
+ *
+ * @author zjk
+ */
+class RagSourceToolsTest {
+
+    private final RagService ragService = mock(RagService.class);
+    private final SourceSyncService sourceSyncService = mock(SourceSyncService.class);
+    private final IndexActivityGuard activity = new IndexActivityGuard();
+    private final RagSourceTools tools =
+            new RagSourceTools(ragService, sourceSyncService, new ObjectMapper());
+
+    @Test
+    void syncSourcesDelegates() {
+        when(sourceSyncService.syncAsync(true)).thenReturn(
+                new SourceSyncService.Accepted(true, "run-1", "已提交"));
+
+        assertThat(tools.ragSyncSources(true))
+                .contains("\"accepted\":true")
+                .contains("\"runId\":\"run-1\"");
+    }
+
+    @Test
+    void syncStatusDelegates() {
+        SourceSyncService.Summary summary = new SourceSyncService.Summary(
+                "2026-11-07T10:00:00Z", "2026-11-07T10:00:01Z", 1000, 2, 5, 1, 2, 2, 0, 0, false);
+        SourceSyncService.Status status = new SourceSyncService.Status(
+                true, false, false, List.of("/docs"), 300, "定时", null, summary);
+        when(sourceSyncService.status()).thenReturn(status);
+
+        assertThat(tools.ragSyncStatus())
+                .contains("\"enabled\":true")
+                .contains("\"queued\":false")
+                .contains("\"directories\":[\"/docs\"]")
+                .contains("\"scanIntervalSeconds\":300")
+                .contains("\"lastTrigger\":\"定时\"");
+    }
+
+    @Test
+    void updateReturnsIngestResult() {
+        when(ragService.update("doc-1", "new text", Map.of("source", "faq")))
+                .thenReturn(new RagService.IngestResult("doc-1", 2, 1));
+
+        assertThat(tools.ragUpdate("doc-1", "new text", Map.of("source", "faq")))
+                .contains("\"chunkCount\":2")
+                .contains("\"parentCount\":1");
+    }
+
+    @Test
+    void deleteReturnsDeletedFlag() {
+        when(ragService.delete("doc-1"))
+                .thenReturn(new RagService.DeleteResult(true, RagService.ArchiveStatus.DELETED));
+
+        assertThat(tools.ragDelete("doc-1"))
+                .contains("\"documentId\":\"doc-1\"")
+                .contains("\"deleted\":true");
+        verify(ragService).delete("doc-1");
+        verify(sourceSyncService).removeFromState("doc-1");
+    }
+
+    @Test
+    void deleteReceiptReportsArchiveStatus() {
+        when(ragService.delete("doc-1"))
+                .thenReturn(new RagService.DeleteResult(true, RagService.ArchiveStatus.DELETED))
+                .thenReturn(new RagService.DeleteResult(false, RagService.ArchiveStatus.NOT_FOUND))
+                .thenReturn(new RagService.DeleteResult(false, RagService.ArchiveStatus.DISABLED))
+                .thenReturn(new RagService.DeleteResult(true, RagService.ArchiveStatus.FAILED));
+
+        assertThat(tools.ragDelete("doc-1")).contains("\"archiveStatus\":\"deleted\"");
+        assertThat(tools.ragDelete("doc-1")).contains("\"archiveStatus\":\"not-found\"");
+        assertThat(tools.ragDelete("doc-1")).contains("\"archiveStatus\":\"disabled\"");
+        assertThat(tools.ragDelete("doc-1")).contains("\"archiveStatus\":\"failed\"");
+    }
+
+    @Test
+    void updateValidationErrorHasNoPrefix() {
+        when(ragService.update("doc-1", "text", null)).thenThrow(
+                new IllegalArgumentException("归档文档不存在: doc-1"));
+
+        assertThat(tools.ragUpdate("doc-1", "text", null))
+                .isEqualTo("{\"error\":\"归档文档不存在: doc-1\"}");
+    }
+
+    @Test
+    void listReturnsDocumentPage() {
+        RagService.DocumentPage page = new RagService.DocumentPage(
+                1, 0, 20,
+                List.of(new RagService.DocumentSummary("doc-1", Map.of("source", "faq"), "sig", "t", 12)));
+        when(ragService.listDocuments(20, 0)).thenReturn(page);
+
+        assertThat(tools.ragList(20, 0))
+                .contains("\"total\":1")
+                .contains("\"documentId\":\"doc-1\"")
+                .contains("\"textLength\":12");
+    }
+
+    @Test
+    void ingestConvergesServiceGateRejection() {
+        when(ragService.ingest("text", null)).thenThrow(
+                new IllegalStateException("索引活动进行中（reindex:task-9），请稍后重试"));
+
+        assertThat(tools.ragIngest("text", null)).contains("索引活动进行中");
+    }
+
+    @Test
+    void ingestProceedsWhileSameThreadHoldsActivityLease() {
+        IndexActivityGuard.Lease lease = activity.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
+        try {
+            when(ragService.ingest("text", null)).thenReturn(new RagService.IngestResult("doc-1", 2, 1));
+
+            assertThat(tools.ragIngest("text", null)).contains("\"documentId\":\"doc-1\"");
+            // MCP 边界不再获取/释放索引活动锁：同线程持有者由服务层判定放行
+            assertThat(activity.isHeldBy(IndexActivityGuard.SOURCES)).isTrue();
+        } finally {
+            activity.release(lease);
+        }
+    }
+
+    @Test
+    void ingestDoesNotTouchActivityGuard() {
+        when(ragService.ingest("text", null)).thenReturn(new RagService.IngestResult("doc-1", 2, 1));
+
+        assertThat(tools.ragIngest("text", null)).contains("\"documentId\":\"doc-1\"");
+        assertThat(activity.owner()).isEmpty();
+    }
+
+    @Test
+    void ingestErrorConvergesWithoutReleasingForeignLease() {
+        IndexActivityGuard.Lease lease = activity.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
+        try {
+            when(ragService.ingest("text", null)).thenThrow(new RuntimeException("boom"));
+
+            assertThat(tools.ragIngest("text", null)).contains("入库失败");
+            assertThat(activity.owner()).contains(IndexActivityGuard.SOURCES);
+        } finally {
+            activity.release(lease);
+        }
+    }
+}
