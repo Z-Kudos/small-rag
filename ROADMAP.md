@@ -30,7 +30,7 @@ related: [docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-retention.md,
   3. `rag.retention.*` TTL（默认关闭）+ 定时清理，MCP `rag_cleanup_expired` / `rag_retention_status`；清理与重建 / 目录导入互斥。
   4. 内存治理：容器 `MEM_LIMIT`、JVM 显式内存池、llama.cpp KV Cache/线程、Qdrant 配额、SQLite 页缓存、chunk 定向查询。
   5. `mvn clean package` 通过、`mvn test` 全绿（2026-12-11 全量审计后实测 268）；README 双语、DEV-MEMORY、AGENTS、ROADMAP 同步。
-- 签名升 `v0.0.6-r2`（overlap 统一为全宽当量、SEMANTIC 签名纳入 Embedding 模型身份）：升级触发一次全量重切，归档自动兜底。
+- 签名升 `v0.0.6-r3`（overlap 统一为全宽当量、SEMANTIC 签名纳入 Embedding 模型身份、TextWeights 按 code point 计量）：升级触发一次全量重切，归档自动兜底。
 - 红线保持：不调用 Chat/生成模型；不引入 Spring Cloud；单机单容器单端口。
 
 ## 1.1 v0.0.5 版本目标与验收（已发布）

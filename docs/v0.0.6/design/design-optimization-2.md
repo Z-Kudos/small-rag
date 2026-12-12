@@ -1,6 +1,6 @@
 ---
 title: v0.0.6 设计优化第二轮：租约令牌、性能去二次方、健壮性与权重计量
-status: review
+status: done
 version: 0.0.6
 updated: 2026-12-12
 owners: [zjk]
