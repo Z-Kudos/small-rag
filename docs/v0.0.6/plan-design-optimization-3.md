@@ -1,6 +1,6 @@
 ---
 title: v0.0.6 设计优化第三轮执行计划（服务层门控 / 图按需遍历 / 安全收口 / 签名 r4）
-status: implementing
+status: done
 version: 0.0.6
 updated: 2026-12-12
 owners: [zjk]
@@ -51,11 +51,11 @@ related: [docs/v0.0.6/design/design-optimization-3.md, docs/v0.0.6/plan.md, DEV-
 - Produces: `Lease#transferToCurrentThread()`、`IndexActivityGuard#clearCurrentThreadLease()`、`isHeldByCurrentThread(): boolean`。
 - Consumes: Task 1 自身（`tryAcquire` 自动登记 ThreadLocal 并设置 ownerThread=当前线程）。
 
-- [ ] **Step 1: 写失败测试**（transferred lease 不误判原线程；RagService 门控拒绝/放行两例；MCP 层拒绝文案）。
-- [ ] **Step 2: 运行确认失败**：`mvn test -Dtest=IndexActivityGuardTest,RagServiceTest,RagMcpToolsTest`。
-- [ ] **Step 3: 最小实现**（按 Files 清单；`gateWrite` 为 RagService 私有助手：已持现役租约放行，否则 `tryAcquire("service-write:" + kind)` 失败抛异常，成功由调用方 finally 释放；`ChunkEditService` 同法但 kind=`edit-chunk`/`delete-chunk`；worker transfer 在 `execute()` try-with-resources 之前、finally 解绑）。
-- [ ] **Step 4: 运行确认通过**（目标 + 全量）。
-- [ ] **Step 5: 提交**：`feat(rag): gate single-document writes at service layer with lease thread binding`。
+- [x] **Step 1: 写失败测试**（transferred lease 不误判原线程；RagService 门控拒绝/放行两例；MCP 层拒绝文案）。
+- [x] **Step 2: 运行确认失败**：`mvn test -Dtest=IndexActivityGuardTest,RagServiceTest,RagMcpToolsTest`。
+- [x] **Step 3: 最小实现**（按 Files 清单；`gateWrite` 为 RagService 私有助手：已持现役租约放行，否则 `tryAcquire("service-write:" + kind)` 失败抛异常，成功由调用方 finally 释放；`ChunkEditService` 同法但 kind=`edit-chunk`/`delete-chunk`；worker transfer 在 `execute()` try-with-resources 之前、finally 解绑）。
+- [x] **Step 4: 运行确认通过**（目标 + 全量）。
+- [x] **Step 5: 提交**：`feat(rag): gate single-document writes at service layer with lease thread binding`。
 
 ### Task 2: 图按需 BFS（`ChunkGraph.expandFromCatalog`）
 
@@ -70,14 +70,14 @@ related: [docs/v0.0.6/design/design-optimization-3.md, docs/v0.0.6/plan.md, DEV-
 - Produces: `ChunkGraph.expandFromCatalog(ChunkCatalog, String seed, int depth, int limit): Optional<BuildResult>`；`ChunkCatalog#findByParentId(String): List<ChunkSummary>`、`#findByHeadingPath(String docId, String headingPath): List<ChunkSummary>`、抽象 `#findByPointId(String): Optional<ChunkSummary>`。
 - Consumes: 既有 `listChunks(docId)`、`PointIds.parentPointUuid`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
   - `ChunkGraphTest#expandFromCatalogMatchesFullBuildForDocumentSeed`：sample 数据上 doc 种子 depth=2 结果节点集等于旧 `expand(build(...))` 的节点集（links 边允许缺失时断言 contains/section/parent_of 等价，links_to 单独断言存在）。
   - `ChunkGraphTest#expandFromCatalogRejectsUnknownSeed`：不存在的 pointId → Optional.empty。
   - `ChunkCatalogTest`：双后端 `findByParentId`/`findByHeadingPath`/`findByPointId` 基本行为。
-- [ ] **Step 2: 运行确认失败**。
-- [ ] **Step 3: 最小实现**：按设计 §3.4；BFS 队列（节点 id，depth），visited 保序；links 索引懒建（`Supplier<Map<String,String>>` 首次需要时建）；`rag_graph_export` 不动；`rag_graph` 改调新方法（错误形态不变）。
-- [ ] **Step 4: 运行确认通过**。
-- [ ] **Step 5: 提交**：`perf(graph): expand seeds on demand instead of building the whole graph`。
+- [x] **Step 2: 运行确认失败**。
+- [x] **Step 3: 最小实现**：按设计 §3.4；BFS 队列（节点 id，depth），visited 保序；links 索引懒建（`Supplier<Map<String,String>>` 首次需要时建）；`rag_graph_export` 不动；`rag_graph` 改调新方法（错误形态不变）。
+- [x] **Step 4: 运行确认通过**。
+- [x] **Step 5: 提交**：`perf(graph): expand seeds on demand instead of building the whole graph`。
 
 ### Task 3: endpoint 入签名（r4）+ 锁内 IO 移出
 
@@ -87,11 +87,11 @@ related: [docs/v0.0.6/design/design-optimization-3.md, docs/v0.0.6/plan.md, DEV-
 - Modify: `rag/reindex/ReindexTaskService.java`（`snapshotForPersist()` 快照内取、锁外 save；`trim()` 收集待删 id 后锁外逐个删、成功才摘内存）
 - Test: `ChunkingSignatureTest`（endpoint 变化改签名、r4 字面值）、`ReindexTaskServiceTest`（既有续接用例保持绿；新增“锁外落盘不改变终态快照”由既有断言锁定即可，不另加用例）
 
-- [ ] **Step 1: 写失败测试**：`semanticSignatureIncludesEndpoint`（同模型异 endpoint 签名不等）；`versionIsR4`。
-- [ ] **Step 2: 运行确认失败**。
-- [ ] **Step 3: 最小实现**（按 Files；`trim` 重试语义：删后端失败则保留内存条目并停止本轮）。
-- [ ] **Step 4: 运行确认通过**。
-- [ ] **Step 5: 提交**：`feat(chunking): include embedding endpoint in semantic signature (v0.0.6-r4)` + `refactor(reindex): persist state outside the task monitor`（可一笔或两笔，报告说明）。
+- [x] **Step 1: 写失败测试**：`semanticSignatureIncludesEndpoint`（同模型异 endpoint 签名不等）；`versionIsR4`。
+- [x] **Step 2: 运行确认失败**。
+- [x] **Step 3: 最小实现**（按 Files；`trim` 重试语义：删后端失败则保留内存条目并停止本轮）。
+- [x] **Step 4: 运行确认通过**。
+- [x] **Step 5: 提交**：`feat(chunking): include embedding endpoint in semantic signature (v0.0.6-r4)` + `refactor(reindex): persist state outside the task monitor`（可一笔或两笔，报告说明）。
 
 ### Task 4: 安全收口九项
 
@@ -104,18 +104,18 @@ related: [docs/v0.0.6/design/design-optimization-3.md, docs/v0.0.6/plan.md, DEV-
 - Modify: `Dockerfile`、`compose.yaml`、`.github/workflows/publish-image.yml`、`.workflow/CIPipeline.yml`（QDRANT_IMAGE digest 钉版）、`compose.yaml`（CHAT_* 透传五项）
 - Test: `ChatServiceTest`（字节淘汰、熔断打开快速失败、base-url 无 /v1 校验在 `ChatConfigTest`）、`RetentionCleanupServiceTest`（标记后重复扫描不计数、reindex 刷新后重新计数）、`SourceSyncServiceTest`（状态文件删除后手动删除再同步不复活）、`TextWeightsTest`（钳制）、`SemanticTextChunkerTest`（ batchSize=0 守卫）
 
-- [ ] **Step 1: 写失败测试**（上述逐项）。
-- [ ] **Step 2: 运行确认失败**。
-- [ ] **Step 3: 最小实现**（按 Files 与设计 §3.5、§7 TTL 规则；`validate()` 增查 `/v1`）。
-- [ ] **Step 4: 运行确认通过**。
-- [ ] **Step 5: 提交**：`feat: harden chat, retention and source sync; pin qdrant image by digest`（可拆两笔，报告说明）。
+- [x] **Step 1: 写失败测试**（上述逐项）。
+- [x] **Step 2: 运行确认失败**。
+- [x] **Step 3: 最小实现**（按 Files 与设计 §3.5、§7 TTL 规则；`validate()` 增查 `/v1`）。
+- [x] **Step 4: 运行确认通过**。
+- [x] **Step 5: 提交**：`feat: harden chat, retention and source sync; pin qdrant image by digest`（可拆两笔，报告说明）。
 
 ### Task 5: 真实环境验证与文档回写
 
 **Files:** 文档：`AGENTS.md`、`README.md`、`README.en.md`、`DEV-MEMORY.md`、`ROADMAP.md`、`docs/v0.0.6/design/design-optimization-3.md`（status done）、`docs/v0.0.6/design/limitations.md`（W1/W2 状态更新、CH 增补）、`docs/v0.0.6/plan.md`（计数与签名 r4）。
 
-- [ ] **Step 1: 全量精读复核**（变更文件 + 调用链清单）。
-- [ ] **Step 2: 单测与打包**：`mvn test`、`mvn clean package`。
-- [ ] **Step 3: 容器 E2E**：`mvn verify -Pcontainer-it`（socket 可用时）。
-- [ ] **Step 4: 双轮冒烟**：禁用轮（23 工具 + 16/17 断言）与启用轮（24 工具 + rag_chat grounded + 图种子冒烟），复用 workspace 的 `smoke.py` 并扩展图断言（脚本只留 workspace 不入仓）。
-- [ ] **Step 5: 文档回写与提交**：`docs: record third design optimization results`。
+- [x] **Step 1: 全量精读复核**（变更文件 + 调用链清单）。
+- [x] **Step 2: 单测与打包**：`mvn test`、`mvn clean package`。
+- [x] **Step 3: 容器 E2E**：`mvn verify -Pcontainer-it`（socket 可用时）。
+- [x] **Step 4: 双轮冒烟**：禁用轮（23 工具 + 16/17 断言）与启用轮（24 工具 + rag_chat grounded + 图种子冒烟），复用 workspace 的 `smoke.py` 并扩展图断言（脚本只留 workspace 不入仓）。
+- [x] **Step 5: 文档回写与提交**：`docs: record third design optimization results`。

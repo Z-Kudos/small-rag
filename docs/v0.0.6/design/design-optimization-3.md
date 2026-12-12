@@ -1,6 +1,6 @@
 ---
 title: v0.0.6 设计优化第三轮：服务层门控、图按需遍历、安全收口与签名 r4
-status: review
+status: done
 version: 0.0.6
 updated: 2026-12-12
 owners: [zjk]

@@ -40,7 +40,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 | T1 | Qdrant `tags` / `category` 无 payload 索引 | 数据量增大 | 过滤扫描成本上升 | 后续按需建 keyword payload index |
 | T2 | `tags` 过滤是“命中任一”，无 AND 语义 | 需同时命中多标签 | 结果偏宽 | 用 `category` 做单值精确约束 |
 | T3 | `rag_set_tags` 会整篇重切 | 修改标签 | 大文档有 EMBEDDING 耗时 | 低峰期操作；该路径为同步重切，不受重建任务看门狗保护 |
-| T4 | 旧归档元数据未含 `tags` 数组 | 从 v0.0.5 升级 | 需重切后才可过滤 | 签名升 v0.0.6-r3 触发一次全量重切 |
+| T4 | 旧归档元数据未含 `tags` 数组 | 从 v0.0.5 升级 | 需重切后才可过滤 | 签名升 v0.0.6-r4 触发一次全量重切 |
 
 ### 向量数据有效期
 
@@ -65,17 +65,17 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 
 | # | 限制 | 触发条件 | 影响 | 缓解 |
 | --- | --- | --- | --- | --- |
-| W1 | 单篇写门控在 MCP 边界：直接调用服务层内部 API（或门控前已进入的复合操作）仍可能与重建并发 | 重建/清理进行中经非 MCP 途径写入 | 归档与向量分叉 | 生产入口已门控（`mcp-write:*` 快速失败）；内部调用须自觉遵循活动锁纪律 |
-| W2 | 语义切分签名含 Embedding 模型名但不含 endpoint | 同模型名不同服务端点 | 向量分布变化但签名不变 | 换端点后手工全量重切；模型名须经 `EMBEDDING_MODEL` 单一来源配置 |
+| W1 | 单篇写门控已下沉服务层（租约 + `ownerThread` 线程绑定）；残余：直接调用服务层内部 API（或门控前已进入的复合操作）仍可能与重建并发 | 重建/清理进行中经非 MCP 途径写入 | 归档与向量分叉 | 生产入口已门控（`service-write:*` 快速失败）；内部调用须自觉遵循活动锁纪律 |
+| W2 | ~~语义切分签名含 Embedding 模型名但不含 endpoint~~ **已解决**（v0.0.6-r4：endpoint 入签名） | — | 换端点同样触发全量重切 | 模型名 / 端点分别经 `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` 单一来源配置 |
 
 ### 可选 Chat 对话
 
 | # | 限制 | 触发条件 | 影响 | 缓解 |
 | --- | --- | --- | --- | --- |
-| CH1 | 会话历史仅保存在内存（每会话 10 轮、最多 100 会话） | 进程重启 / 多实例 | 历史丢失，无法续接旧会话 | 重要上下文由调用方在问题中重述；不支持多副本 |
+| CH1 | 会话历史仅保存在内存（每会话 10 轮、累计 ≤ `rag.chat.max-history-chars` 字符、最多 100 会话；单条先截断 4000 字符） | 进程重启 / 多实例 | 历史丢失，无法续接旧会话 | 重要上下文由调用方在问题中重述；不支持多副本 |
 | CH2 | Chat 端点与模型名不参与切分签名 | 切换 Chat 服务 | 只影响回答风格，不影响向量与检索 | 改 `CHAT_MODEL` / `CHAT_BASE_URL` 后重启即可，无需重切 |
-| CH3 | `rag_chat` 依赖外部生成模型 | Chat 服务不可用 / 超时 | 工具返回错误 JSON | 修复 Chat 端点；`rag_search` / `rag_query` 不受影响 |
-| CH4 | Chat 配置无回退 | 开启但缺少 `CHAT_*` 三项 | 启动失败 | 显式提供 `CHAT_BASE_URL` / `CHAT_API_KEY` / `CHAT_MODEL`，或保持关闭 |
+| CH3 | `rag_chat` 依赖外部生成模型；模型调用经 `ChatCallBreaker` 熔断（`rag.chat.breaker.*`） | Chat 服务不可用 / 超时 | 熔断打开时工具快速失败（`对话模型暂时不可用`），否则返回错误 JSON | 修复 Chat 端点；`rag_search` / `rag_query` 不受影响 |
+| CH4 | Chat 配置无回退；`CHAT_BASE_URL` 必须含 `/v1`（启动校验） | 开启但缺少 `CHAT_*` 三项或 base-url 不含 `/v1` | 启动失败 | 显式提供 `CHAT_BASE_URL` / `CHAT_API_KEY` / `CHAT_MODEL`，或保持关闭 |
 
 ## 4. 影响与缓解
 
@@ -86,5 +86,4 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 ## 5. 演进
 
 - Qdrant 标签字段建 payload 索引，降低过滤扫描成本。
-- 图查询改为按需遍历，避免全库构建节点的峰值内存。
 - TTL 改用后端条件删除 + 分页枚举，降低逐文档调用开销。

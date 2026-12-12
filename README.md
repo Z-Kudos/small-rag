@@ -6,7 +6,7 @@
 
 **v0.0.6 是单机轻量 + 可编辑知识库 + 分类标签/有效期版**：在 v0.0.5（AGENT 可浏览、编辑、删除 chunk）基础上，补齐双平台 CI/CD、文档分类标签与过滤检索、向量数据有效期（TTL）与内存优化。
 
-> **从 v0.0.5 升级**：`ChunkingSignature` 升 `v0.0.6-r3`（overlap 统一为全宽当量、语义切分签名纳入 Embedding 模型名、长度度量改为按 code point 并补齐增补平面 CJK / 谚文 Jamo 宽度），升级后归档按当前签名触发一次全量重切（归档原文兜底，语料量越大重切越久）。切 Embedding 模型请走 `EMBEDDING_MODEL` 单一来源。
+> **从 v0.0.5 升级**：`ChunkingSignature` 升 `v0.0.6-r4`（overlap 统一为全宽当量、语义切分签名纳入 Embedding 模型名与 endpoint、长度度量改为按 code point 并补齐增补平面 CJK / 谚文 Jamo 宽度），升级后归档按当前签名触发一次全量重切（归档原文兜底，语料量越大重切越久）。切 Embedding 模型 / 端点请分别走 `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` 单一来源（两者均入签名）。
 
 
 ![Java](https://img.shields.io/badge/Java-25-orange)
@@ -344,7 +344,7 @@ npx @modelcontextprotocol/inspector
 mvn test
 ```
 
-单测不依赖 Qdrant / 模型密钥；当前 309 个测试。
+单测不依赖 Qdrant / 模型密钥；当前 353 个测试。
 
 - 容器 E2E（需要 Docker / Podman）：`mvn verify -Pcontainer-it`。Testcontainers 启动真实 Qdrant，覆盖入库、检索、幂等 upsert 与孤儿清理。
 - 默认镜像 `qdrant/qdrant:latest`，可用 `-Dsmallrag.qdrant.image=...` 覆盖。

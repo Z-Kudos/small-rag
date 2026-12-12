@@ -92,7 +92,7 @@ related: [ROADMAP.md, DEV-MEMORY.md, docs/v0.0.6/adr/0001-ci-tagging-and-retenti
 | 场景 | 单容器（qdrant + llama） | 远程 Qdrant / Embedding | SQLite |
 | --- | --- | --- | --- |
 | 构建 | `mvn clean package` 通过 | 同左 | 同左 |
-| 单测 | 309 全绿，无外部依赖（2026-12-12 实测） | 同左 | 同左 |
+| 单测 | 353 全绿，无外部依赖（2026-12-12 实测） | 同左 | 同左 |
 | 标签过滤 | 已验证：container-it 3/3 + JVM 双形态冒烟（tags 排除、category 混合大小写 OPS 命中、set_tags 重切后新旧标签切换） | 待验证 | 已验证（JVM 冒烟 + 单测覆盖 SQLite 数组过滤） |
 | TTL 清理 | 已验证：JVM 双形态冒烟（ttl=1 dryRun 不删、无 confirm 拒绝、confirm=true 真删） | 待验证 | 已验证（同上；定时默认关闭未开启实测） |
 | 内存 | `MEM_LIMIT` / JVM / llama / Qdrant 参数生效 | 可下调至 1536m | 同默认 |
@@ -109,7 +109,7 @@ related: [ROADMAP.md, DEV-MEMORY.md, docs/v0.0.6/adr/0001-ci-tagging-and-retenti
 
 ## 7. 完成定义（DoD）
 
-- [x] 构建与测试通过（`mvn clean package`、`mvn test` 309 全绿，2026-12-12 实测）
+- [x] 构建与测试通过（`mvn clean package`、`mvn test` 353 全绿，2026-12-12 实测）
 - [x] 可选 Chat（`rag_chat`）落地：默认关闭仍为 23 工具；开启后 24 工具，真实环境冒烟通过（Ollama qwen2.5:0.5b，含同 sessionId 追问历史连续）
 - [x] CI/CD 双平台工作流与分类打标签落地，语法校验通过
 - [x] 标签 / TTL / 内存优化代码与单测落地
