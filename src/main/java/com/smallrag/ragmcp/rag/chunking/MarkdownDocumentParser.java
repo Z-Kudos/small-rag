@@ -1,0 +1,466 @@
+package com.smallrag.ragmcp.rag.chunking;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+import static com.smallrag.ragmcp.rag.chunking.MarkdownChunker.FIELD_HEADING;
+import static com.smallrag.ragmcp.rag.chunking.MarkdownChunker.FIELD_HEADING_LEVEL;
+import static com.smallrag.ragmcp.rag.chunking.MarkdownChunker.FIELD_HEADING_PATH;
+
+/**
+ * Markdown 结构解析：YAML frontmatter、块级解析与按标题分节。
+ *
+ * <p>从 {@link MarkdownChunker} 拆出的纯结构层，不切分、不调用 Embedding：
+ * 只把原文解析为 {@link Block} 列表，并组装带标题路径元数据的 {@link Section}。
+ *
+ * @author zjk
+ */
+final class MarkdownDocumentParser {
+
+    private static final Pattern HEADING = Pattern.compile("^(#{1,6})\\s+(.+?)\\s*#*\\s*$");
+    private static final Pattern SETEXT_UNDERLINE = Pattern.compile("^\\s*(=+|-+)\\s*$");
+    static final Pattern FENCE_START = Pattern.compile("^\\s*(`{3,}|~{3,})(.*)$");
+    private static final Pattern LIST_ITEM = Pattern.compile("^(\\s*)([-*+]|\\d+[.)])\\s+(.*)$");
+    private static final Pattern HORIZONTAL_RULE = Pattern.compile(
+            "^\\s*(?:(?:\\*\\s*){3,}|(?:-\\s*){3,}|(?:_\\s*){3,})$");
+    private static final Pattern TABLE_SEPARATOR = Pattern.compile(
+            "^\\s*\\|?\\s*:?-{3,}:?\\s*(?:\\|\\s*:?-{3,}:?\\s*)+\\|?\\s*$");
+    private static final Pattern CALLOUT = Pattern.compile("^\\s*>\\s*\\[!.*");
+
+    private MarkdownDocumentParser() {
+    }
+
+    /**
+     * @param markdown          Markdown 原文
+     * @param headingSeparator  标题路径分隔符，例如 " &gt; "
+     * @param inheritedMetadata 从父块继承的元数据，可为空
+     * @return 解析结果：块列表、按标题划分的 section（含合并后的元数据）与 frontmatter 元数据
+     */
+    static ParsedDocument parse(String markdown,
+            String headingSeparator,
+            Map<String, Object> inheritedMetadata) {
+        String normalized = markdown.replace("\r\n", "\n").replace('\r', '\n').strip();
+        Parsed parsed = parseFrontMatter(normalized);
+        List<Block> blocks = parseBlocks(parsed.body());
+        List<Section> sections = buildSections(blocks, headingSeparator, inheritedMetadata, parsed.metadata());
+        return new ParsedDocument(blocks, sections, parsed.metadata());
+    }
+
+    /**
+     * 解析 YAML frontmatter，返回正文和可用的元数据。
+     */
+    private static Parsed parseFrontMatter(String markdown) {
+        String[] lines = markdown.split("\n", -1);
+        if (lines.length < 3 || !"---".equals(lines[0].strip())) {
+            return new Parsed(markdown, Map.of());
+        }
+
+        int end = -1;
+        for (int i = 1; i < lines.length; i++) {
+            String line = lines[i].strip();
+            if ("---".equals(line) || "...".equals(line)) {
+                end = i;
+                break;
+            }
+        }
+        if (end < 0) {
+            return new Parsed(markdown, Map.of());
+        }
+
+        // 只有中间确实存在 YAML key 时才按 frontmatter 处理，避免把 "---\n正文\n---" 误判
+        boolean hasYamlKey = false;
+        for (int i = 1; i < end; i++) {
+            if (lines[i].matches("^[A-Za-z0-9_-]+\\s*:.*")) {
+                hasYamlKey = true;
+                break;
+            }
+        }
+        if (!hasYamlKey) {
+            return new Parsed(markdown, Map.of());
+        }
+
+        Map<String, Object> metadata = parseFrontMatterMetadata(
+                Arrays.asList(lines).subList(1, end));
+        String body = String.join("\n", Arrays.copyOfRange(lines, end + 1, lines.length)).strip();
+        return new Parsed(body, metadata);
+    }
+
+    /**
+     * 只提取对检索有用的常见 frontmatter 字段，避免把任意 YAML 塞进向量 payload。
+     */
+    private static Map<String, Object> parseFrontMatterMetadata(List<String> lines) {
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        String currentKey = null;
+        List<String> currentValues = new ArrayList<>();
+
+        for (String rawLine : lines) {
+            String line = rawLine.strip();
+            if (line.isEmpty() || line.startsWith("#")) {
+                continue;
+            }
+            if (line.startsWith("- ") && currentKey != null) {
+                currentValues.add(unquote(line.substring(2).strip()));
+                continue;
+            }
+
+            int colon = line.indexOf(':');
+            if (colon <= 0) {
+                continue;
+            }
+            putFrontMatter(metadata, currentKey, currentValues);
+            currentKey = line.substring(0, colon).strip().toLowerCase(Locale.ROOT);
+            String value = line.substring(colon + 1).strip();
+            currentValues = new ArrayList<>();
+            if (!value.isEmpty()) {
+                currentValues.add(unquote(value));
+            }
+        }
+        putFrontMatter(metadata, currentKey, currentValues);
+        return metadata;
+    }
+
+    private static void putFrontMatter(Map<String, Object> metadata, String key, List<String> values) {
+        if (key == null || values.isEmpty()) {
+            return;
+        }
+        String value = String.join(", ", values);
+        if (value.startsWith("[") && value.endsWith("]")) {
+            value = value.substring(1, value.length() - 1).strip();
+        }
+        switch (key) {
+            case "title" -> metadata.put("frontmatter_title", value);
+            case "tags" -> metadata.put("frontmatter_tags", value);
+            case "aliases" -> metadata.put("frontmatter_aliases", value);
+            case "description" -> metadata.put("frontmatter_description", value);
+            default -> {
+                // 其它 frontmatter 字段暂不进入 payload
+            }
+        }
+    }
+
+    private static String unquote(String value) {
+        if (value.length() >= 2) {
+            char first = value.charAt(0);
+            char last = value.charAt(value.length() - 1);
+            if ((first == '"' && last == '"') || (first == '\'' && last == '\'')) {
+                return value.substring(1, value.length() - 1);
+            }
+        }
+        return value;
+    }
+
+    private static List<Block> parseBlocks(String body) {
+        List<Block> blocks = new ArrayList<>();
+        String[] lines = body.split("\n", -1);
+        int i = 0;
+
+        while (i < lines.length) {
+            String line = lines[i];
+            if (line.isBlank()) {
+                i++;
+                continue;
+            }
+
+            Matcher fence = FENCE_START.matcher(line);
+            if (fence.matches()) {
+                String marker = fence.group(1);
+                char fenceChar = marker.charAt(0);
+                int fenceLength = marker.length();
+                List<String> content = new ArrayList<>();
+                content.add(line.stripTrailing());
+                i++;
+                while (i < lines.length) {
+                    String current = lines[i];
+                    content.add(current.stripTrailing());
+                    i++;
+                    if (isFenceClose(current, fenceChar, fenceLength)) {
+                        break;
+                    }
+                }
+                blocks.add(new Block(BlockType.CODE, String.join("\n", content).strip(), 0, null));
+                continue;
+            }
+
+            String stripped = line.strip();
+            if (stripped.startsWith("$$")) {
+                List<String> content = new ArrayList<>();
+                content.add(line.stripTrailing());
+                i++;
+                if (!stripped.equals("$$")) {
+                    // 单行 $$...$$，不继续吞后续内容
+                    blocks.add(new Block(BlockType.MATH, content.get(0).strip(), 0, null));
+                    continue;
+                }
+                while (i < lines.length) {
+                    String current = lines[i];
+                    content.add(current.stripTrailing());
+                    i++;
+                    if ("$$".equals(current.strip())) {
+                        break;
+                    }
+                }
+                blocks.add(new Block(BlockType.MATH, String.join("\n", content).strip(), 0, null));
+                continue;
+            }
+
+            Matcher heading = HEADING.matcher(line);
+            if (heading.matches()) {
+                int level = heading.group(1).length();
+                String text = heading.group(2).strip();
+                blocks.add(new Block(BlockType.HEADING, line.strip(), level, text));
+                i++;
+                continue;
+            }
+
+            if (i + 1 < lines.length
+                    && !line.isBlank()
+                    && !LIST_ITEM.matcher(line).matches()
+                    && SETEXT_UNDERLINE.matcher(lines[i + 1]).matches()
+                    && !SETEXT_UNDERLINE.matcher(line).matches()) {
+                String underline = lines[i + 1].strip();
+                int level = underline.startsWith("=") ? 1 : 2;
+                blocks.add(new Block(BlockType.HEADING,
+                        line.strip() + "\n" + underline, level, line.strip()));
+                i += 2;
+                continue;
+            }
+
+            if (HORIZONTAL_RULE.matcher(line).matches()) {
+                blocks.add(new Block(BlockType.HR, line.strip(), 0, null));
+                i++;
+                continue;
+            }
+
+            if (isTableStart(lines, i)) {
+                List<String> content = new ArrayList<>();
+                while (i < lines.length && !lines[i].isBlank() && lines[i].contains("|")) {
+                    content.add(lines[i].stripTrailing());
+                    i++;
+                }
+                blocks.add(new Block(BlockType.TABLE, String.join("\n", content).strip(), 0, null));
+                continue;
+            }
+
+            if (line.stripLeading().startsWith(">")) {
+                List<String> content = new ArrayList<>();
+                boolean callout = false;
+                while (i < lines.length) {
+                    String current = lines[i];
+                    if (current.isBlank()) {
+                        if (i + 1 < lines.length && lines[i + 1].stripLeading().startsWith(">")) {
+                            content.add("");
+                            i++;
+                            continue;
+                        }
+                        break;
+                    }
+                    if (!current.stripLeading().startsWith(">")) {
+                        break;
+                    }
+                    if (CALLOUT.matcher(current).matches()) {
+                        callout = true;
+                    }
+                    content.add(current.stripTrailing());
+                    i++;
+                }
+                blocks.add(new Block(callout ? BlockType.CALLOUT : BlockType.QUOTE,
+                        String.join("\n", content).strip(), 0, null));
+                continue;
+            }
+
+            Matcher list = LIST_ITEM.matcher(line);
+            if (list.matches()) {
+                int indent = leadingSpaces(line);
+                List<String> content = new ArrayList<>();
+                content.add(line.stripTrailing());
+                i++;
+                while (i < lines.length) {
+                    String current = lines[i];
+                    if (current.isBlank()) {
+                        int next = i + 1;
+                        while (next < lines.length && lines[next].isBlank()) {
+                            next++;
+                        }
+                        if (next < lines.length
+                                && (leadingSpaces(lines[next]) > indent
+                                || LIST_ITEM.matcher(lines[next]).matches())) {
+                            content.add("");
+                            i++;
+                            continue;
+                        }
+                        break;
+                    }
+                    Matcher nextItem = LIST_ITEM.matcher(current);
+                    if (nextItem.matches() && leadingSpaces(current) <= indent) {
+                        break;
+                    }
+                    if (leadingSpaces(current) > indent) {
+                        content.add(current.stripTrailing());
+                        i++;
+                        continue;
+                    }
+                    break;
+                }
+                blocks.add(new Block(BlockType.LIST_ITEM, String.join("\n", content).strip(), 0, null));
+                continue;
+            }
+
+            if (line.startsWith("    ") || line.startsWith("\t")) {
+                List<String> content = new ArrayList<>();
+                while (i < lines.length
+                        && (lines[i].startsWith("    ") || lines[i].startsWith("\t") || lines[i].isBlank())) {
+                    content.add(lines[i]);
+                    i++;
+                }
+                blocks.add(new Block(BlockType.CODE, String.join("\n", content).strip(), 0, null));
+                continue;
+            }
+
+            List<String> content = new ArrayList<>();
+            while (i < lines.length && !lines[i].isBlank() && !isBlockStart(lines, i)) {
+                content.add(lines[i].stripTrailing());
+                i++;
+            }
+            if (content.isEmpty()) {
+                content.add(line.stripTrailing());
+                i++;
+            }
+            blocks.add(new Block(BlockType.PARAGRAPH, String.join("\n", content).strip(), 0, null));
+        }
+        return blocks;
+    }
+
+    static boolean isFenceClose(String line, char fenceChar, int fenceLength) {
+        String stripped = line.strip();
+        if (stripped.isEmpty() || stripped.charAt(0) != fenceChar) {
+            return false;
+        }
+        int count = 0;
+        while (count < stripped.length() && stripped.charAt(count) == fenceChar) {
+            count++;
+        }
+        return count >= fenceLength && stripped.substring(count).isBlank();
+    }
+
+    private static boolean isTableStart(String[] lines, int index) {
+        return lines[index].contains("|")
+                && index + 1 < lines.length
+                && TABLE_SEPARATOR.matcher(lines[index + 1]).matches();
+    }
+
+    private static boolean isBlockStart(String[] lines, int index) {
+        String line = lines[index];
+        if (line.isBlank()) {
+            return true;
+        }
+        if (FENCE_START.matcher(line).matches() || HEADING.matcher(line).matches()) {
+            return true;
+        }
+        if (line.strip().startsWith("$$") || HORIZONTAL_RULE.matcher(line).matches()) {
+            return true;
+        }
+        if (isTableStart(lines, index)
+                || line.stripLeading().startsWith(">")
+                || LIST_ITEM.matcher(line).matches()) {
+            return true;
+        }
+        return index + 1 < lines.length
+                && !SETEXT_UNDERLINE.matcher(line).matches()
+                && SETEXT_UNDERLINE.matcher(lines[index + 1]).matches();
+    }
+
+    private static int leadingSpaces(String line) {
+        int count = 0;
+        while (count < line.length()) {
+            char value = line.charAt(count);
+            if (value == ' ') {
+                count++;
+            } else if (value == '\t') {
+                count += 4;
+            } else {
+                break;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * 按标题构建 section；每个 section 继承 frontmatter 和标题路径元数据。
+     */
+    private static List<Section> buildSections(List<Block> blocks,
+            String headingSeparator,
+            Map<String, Object> inheritedMetadata,
+            Map<String, Object> frontMatterMetadata) {
+        Map<String, Object> base = new LinkedHashMap<>(inheritedMetadata);
+        base.putAll(frontMatterMetadata);
+
+        List<Section> sections = new ArrayList<>();
+        List<Heading> headingPath = new ArrayList<>();
+        List<Block> currentBlocks = new ArrayList<>();
+        Map<String, Object> currentMetadata = new LinkedHashMap<>(base);
+
+        for (Block block : blocks) {
+            if (block.type() == BlockType.HEADING) {
+                if (hasContent(currentBlocks)) {
+                    sections.add(new Section(new LinkedHashMap<>(currentMetadata), currentBlocks));
+                }
+                headingPath.removeIf(heading -> heading.level() >= block.headingLevel());
+                headingPath.add(new Heading(block.headingLevel(), block.headingText()));
+
+                currentMetadata = new LinkedHashMap<>(base);
+                currentMetadata.put(FIELD_HEADING, block.headingText());
+                currentMetadata.put(FIELD_HEADING_LEVEL, block.headingLevel());
+                currentMetadata.put(FIELD_HEADING_PATH, headingPath.stream()
+                        .map(Heading::text)
+                        .collect(Collectors.joining(headingSeparator)));
+                currentBlocks = new ArrayList<>();
+                currentBlocks.add(block);
+            } else {
+                currentBlocks.add(block);
+            }
+        }
+        if (hasContent(currentBlocks)) {
+            sections.add(new Section(currentMetadata, currentBlocks));
+        }
+        return sections;
+    }
+
+    // 仅由标题构成、无非标题块的 section 不产出片段（标题文字仍进入后续 section 的 heading_path）
+    private static boolean hasContent(List<Block> blocks) {
+        return blocks.stream().anyMatch(block -> block.type() != BlockType.HEADING);
+    }
+
+    enum BlockType {
+        HEADING,
+        PARAGRAPH,
+        LIST_ITEM,
+        CODE,
+        TABLE,
+        QUOTE,
+        CALLOUT,
+        MATH,
+        HR
+    }
+
+    record Block(BlockType type, String text, int headingLevel, String headingText) {
+    }
+
+    record Heading(int level, String text) {
+    }
+
+    record Section(Map<String, Object> metadata, List<Block> blocks) {
+    }
+
+    record ParsedDocument(List<Block> blocks, List<Section> sections, Map<String, Object> metadata) {
+    }
+
+    private record Parsed(String body, Map<String, Object> metadata) {
+    }
+}
