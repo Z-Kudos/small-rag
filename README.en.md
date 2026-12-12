@@ -6,7 +6,7 @@ A **pure-text RAG retrieval** MCP service built on Spring AI: it only performs v
 
 **v0.0.6 is the single-node lightweight, agent-editable, tag-aware edition**: on top of v0.0.5 (agents can browse, edit, and delete chunks), it adds dual-platform CI/CD, document tags with filtered retrieval, vector-data retention (TTL), and memory optimization.
 
-> **Upgrading from v0.0.5**: the chunking signature bumps to `v0.0.6-r2` (overlap unified to full-width equivalents; semantic signature includes the embedding model name); on first start archives under the current signature trigger a one-time full reindex (originals archived safely; longer for bigger corpora). Change embedding models via the single `EMBEDDING_MODEL` source.
+> **Upgrading from v0.0.5**: the chunking signature bumps to `v0.0.6-r3` (overlap unified to full-width equivalents; semantic signature includes the embedding model name; length measurement now iterates code points and covers supplementary-plane CJK / Hangul Jamo widths); on first start archives under the current signature trigger a one-time full reindex (originals archived safely; longer for bigger corpora). Change embedding models via the single `EMBEDDING_MODEL` source.
 
 
 ![Java](https://img.shields.io/badge/Java-25-orange)

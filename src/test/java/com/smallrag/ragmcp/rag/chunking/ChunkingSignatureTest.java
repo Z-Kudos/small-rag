@@ -3,6 +3,8 @@ package com.smallrag.ragmcp.rag.chunking;
 import com.smallrag.ragmcp.config.RagProperties;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -50,6 +52,15 @@ class ChunkingSignatureTest {
     void defaultStrategyIsParentChild() {
         assertThat(new RagProperties().getChunking().getStrategy())
                 .isEqualTo(ChunkingStrategy.PARENT_CHILD);
+    }
+
+    @Test
+    void versionIsR3() throws Exception {
+        // VERSION 是私有常量，签名哈希无法反推版本字面值，这里直接读取常量
+        Field version = ChunkingSignature.class.getDeclaredField("VERSION");
+        version.setAccessible(true);
+
+        assertThat(version.get(null)).isEqualTo("v0.0.6-r3");
     }
 
     @Test

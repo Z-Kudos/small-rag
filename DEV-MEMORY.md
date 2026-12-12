@@ -14,7 +14,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 
 ## 1. 当前阶段
 
-- 版本：`0.0.6`（**开发中**；`ChunkingSignature = v0.0.6-r2`：overlap 统一全宽当量与 SEMANTIC 模型身份入签名，切分口径有变，升级触发一次全量重切）。
+- 版本：`0.0.6`（**开发中**；`ChunkingSignature = v0.0.6-r3`：长度度量按 code point 并补齐增补平面 CJK / 谚文 Jamo 宽度，切分口径有变，升级触发一次全量重切）。
 - 上一版：`v0.0.5`（已发布 2026-11-12，`main` tag `v0.0.5`，切片图谱与编辑管理，MCP 19 工具）；`v0.0.4`（多形态部署）；`v0.0.3`（已封存，`cloud-rag`）。
 - 主题：**CI/CD 与分类打标签、向量数据有效期、内存优化**——补齐双平台流水线与镜像分类标签、文档标签过滤检索、TTL 定时/手动清理、容器与运行时内存治理；MCP 19 → 23。
 - 规划：[`docs/v0.0.6/plan.md`](docs/v0.0.6/plan.md)；ADR：[`docs/v0.0.6/adr/0001-ci-tagging-and-retention.md`](docs/v0.0.6/adr/0001-ci-tagging-and-retention.md)。
@@ -106,7 +106,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - **状态集合隔离**：`<collection>_reindex_state` 不并入主集合，否则污染空库探活、检索与 `rag_rebuild` 清理。
 - **MCP**：`McpSyncServerCustomizer` 已被 WebMVC 自动配置占用，不要自定义；instructions 走 `spring.ai.mcp.server.*`。
 - **Dockerfile** 无 `# syntax=`；`docker/*.sh` 必须 LF；`.env` 只放模板值。
-- **切分签名**：`ChunkingSignature` 版本 = 项目版本 + 同版本算法修订后缀（当前 `v0.0.6-r2`）；overlap 统一为全宽当量，SEMANTIC 分支含 Embedding 模型名（经 `EMBEDDING_MODEL` 单一来源）；只改算法不升版本，旧索引不会自动重切。
+- **切分签名**：`ChunkingSignature` 版本 = 项目版本 + 同版本算法修订后缀（当前 `v0.0.6-r3`）；overlap 统一为全宽当量，SEMANTIC 分支含 Embedding 模型名（经 `EMBEDDING_MODEL` 单一来源），`TextWeights` 按 code point 计量（非宽增补码点保留 0.5）；只改算法不升版本，旧索引不会自动重切。
 - **Embedding 超时**：`EMBEDDING_CONNECT_TIMEOUT_MS=10000`、`EMBEDDING_READ_TIMEOUT_MS=120000`；`spring.http.client.*` 不生效。
 - **归档摘要索引**：启动时按文件指纹（size+mtime）比对重建，同 id 外部替换可检出；运行期外部改文件在重启前不可见。
 - **目录导入**：watcher 受 inotify 限制；label 变化生成新 id；`lastRun` 不持久化。

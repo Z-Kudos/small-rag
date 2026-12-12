@@ -28,10 +28,11 @@ public final class ChunkingSignature {
      * {@code chunk:<docId>:<signature>:<index>} 确定性生成）→0.0.4（多形态部署，切分口径不变）
      * →0.0.5（版本同步，切分口径不变，升级触发一次全量重切）
      * →0.0.6（新增分类 / 标签元数据、TTL 与内存优化，切分口径仍不变，版本同步触发一次全量重切）
-     * →v0.0.6-r2（overlap 改为全宽字符当量；semantic 签名纳入 embedding 模型身份）。
+     * →v0.0.6-r2（overlap 改为全宽字符当量；semantic 签名纳入 embedding 模型身份）
+     * →v0.0.6-r3（TextWeights 按 code point 计量并补增补平面 CJK / 谚文 Jamo 宽度）。
      * 版本号变化时旧归档会自动重切。
      */
-    private static final String VERSION = "v0.0.6-r2";
+    private static final String VERSION = "v0.0.6-r3";
 
     private ChunkingSignature() {
     }
