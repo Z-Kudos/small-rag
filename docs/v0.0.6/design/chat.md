@@ -44,7 +44,7 @@ related: [AGENTS.md, docs/v0.0.6/design/design-optimization-2.md, DEV-MEMORY.md]
   3. 消息拼装：`SystemMessage`（仅依据上下文回答的指令）→ 历史轮次（user/assistant 交替）→ `UserMessage`（上下文 + 问题）。
   4. 生成：`chatModel.call(new Prompt(messages))`；取文本回复，写入历史（带会话时）。
 - 返回结构：`ChatResult{answer, sessionId, sources:[docId…]}`（sources 为命中文档去重列表，便于溯源）。
-- 会话历史（内存有界）：`ConcurrentHashMap<String, Deque<Message>>`，`sessionId` 为空时服务端生成新 ID 并返回（见 §7）；每会话保留最近 10 轮（20 条消息），只保留原始问答文本（用户问题原文 + 助手回复），不保留带上下文的拼装消息；会话数上限 100（超限淘汰最久未用，access-order）；进程重启即失（文档写明）。单会话同步 append（`synchronized(deque)`），不取索引活动锁（只读路径，与 search 同级）。
+- 会话历史（内存有界）：`Map<String, Deque<Message>>`（`Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true))`），`sessionId` 为空时服务端生成新 ID 并返回（见 §7）；每会话保留最近 10 轮（20 条消息），只保留原始问答文本（用户问题原文 + 助手回复），不保留带上下文的拼装消息；会话数上限 100（超限淘汰最久未用，access-order）；进程重启即失（文档写明）。单会话同步 append（`synchronized(deque)`），不取索引活动锁（只读路径，与 search 同级）。
 
 ### 3.3 MCP 工具（`mcp/RagChatMcpTools`）
 
