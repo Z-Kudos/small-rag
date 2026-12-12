@@ -15,24 +15,13 @@ import org.springframework.context.event.EventListener;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
-import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Deque;
-import java.util.Iterator;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 异步重建任务：提交后立即返回 taskId，由后台线程执行，进度快照持久化到 Qdrant。
@@ -49,7 +38,7 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>持久化（{@link ReindexStateStore}）：任务快照写入 Qdrant 的独立集合
  * {@code <rag.qdrant.collection-name>_reindex_state}，跟随 Qdrant 的持久化，
- * 不依赖应用容器的文件系统；快照保留最近 {@value #MAX_RETAINED_TASKS} 个。
+ * 不依赖应用容器的文件系统；快照保留最近 {@value ReindexTaskRegistry#MAX_RETAINED_TASKS} 个。
  *
  * <p>看门狗（{@code rag.reindex.*}）：
  * <ul>
@@ -70,27 +59,6 @@ import java.util.concurrent.atomic.AtomicReference;
 @Slf4j
 public class ReindexTaskService {
 
-    static final int MAX_RETAINED_TASKS = 20;
-
-    /**
-     * 检查点落盘节流的最小间隔：每处理这么多篇文档至少落盘一次。
-     *
-     * <p>间隔随已完成数量放大到约 10%（{@code max(20, 已完成/10)}），
-     * 因此崩溃续接最多重做约 10% 的已完成文档（集合较小时为固定的 20 篇）；
-     * 重做幂等，point id 由文档与切分签名确定性生成。
-     */
-    static final int CHECKPOINT_EVERY_DOCS = 20;
-
-    /**
-     * 检查点落盘节流：距上次落盘超过这么多毫秒至少落盘一次。
-     */
-    static final long CHECKPOINT_EVERY_MILLIS = 5_000L;
-
-    private static final Set<String> TERMINAL_STATUSES =
-            Set.of("completed", "aborted", "cancelled", "failed");
-
-    static final String STATUS_INTERRUPTED = "interrupted";
-
     private final RagService ragService;
     private final DocumentArchive documentArchive;
     private final RagProperties properties;
@@ -98,14 +66,12 @@ public class ReindexTaskService {
     private final ReindexStateStore stateStore;
     private final IndexActivityGuard activity;
     private final ScheduledExecutorService watchdog;
-    private final Map<String, Task> tasks = new ConcurrentHashMap<>();
-    private final Deque<String> taskOrder = new ConcurrentLinkedDeque<>();
-    private final AtomicReference<String> runningTaskId = new AtomicReference<>();
+    private final ReindexTaskRegistry registry;
 
     /**
      * 重启后恢复出来的未完成任务；由 {@link #onApplicationReady()} 处分。
      */
-    private volatile Task recoveredTask;
+    private volatile ReindexTask recoveredTask;
 
     public ReindexTaskService(RagService ragService, DocumentArchive documentArchive,
             RagProperties properties, QdrantProperties qdrantProperties, ReindexStateStore stateStore,
@@ -116,6 +82,7 @@ public class ReindexTaskService {
         this.qdrantProperties = qdrantProperties;
         this.stateStore = stateStore;
         this.activity = activity;
+        this.registry = new ReindexTaskRegistry(stateStore);
         this.watchdog = Executors.newSingleThreadScheduledExecutor(
                 runnable -> daemonThread(runnable, "rag-reindex-watchdog"));
         RagProperties.Reindex config = properties.getReindex();
@@ -132,18 +99,16 @@ public class ReindexTaskService {
      */
     private void restore() {
         for (ReindexStateStore.PersistedTask persisted : stateStore.loadAll()) {
-            Task task = new Task(persisted);
-            tasks.put(task.taskId, task);
-            taskOrder.addLast(task.taskId);
+            registry.add(new ReindexTask(persisted, activity, stateStore, this::onTaskTerminal));
         }
-        trim();
+        registry.trim();
 
-        Task candidate = latestUnfinished();
+        ReindexTask candidate = registry.latestUnfinished();
         if (candidate == null) {
             return;
         }
         // 其余未终态任务（正常单互斥下不可达）逐个放弃，避免陈旧状态残留且无人可续接
-        for (Task other : tasks.values()) {
+        for (ReindexTask other : registry.all()) {
             if (other != candidate && !other.isTerminal()) {
                 other.abandon();
                 log.warn("恢复时发现多个未终态重建任务，放弃非最新任务: taskId={}", other.taskId);
@@ -169,24 +134,22 @@ public class ReindexTaskService {
             return;
         }
         candidate.bindLease(lease.get());
-        runningTaskId.set(candidate.taskId);
+        registry.restoreRunning(candidate.taskId);
         recoveredTask = candidate;
+        ReindexTaskView view = candidate.snapshot();
         log.warn("恢复未完成的重建任务，等待续接: taskId={}, mode={}, processed={}/{}",
-                candidate.taskId, candidate.mode, candidate.processed, candidate.total);
+                view.taskId(), view.mode(), view.processed(), view.total());
     }
 
     /**
-     * @return 最近一个未进入终态的任务；没有时为空
+     * 任务进入终态时清除“重启待续接”标记（原在任务状态机内完成）。
+     *
+     * @param task 进入终态的任务
      */
-    private Task latestUnfinished() {
-        Iterator<String> iterator = taskOrder.descendingIterator();
-        while (iterator.hasNext()) {
-            Task candidate = tasks.get(iterator.next());
-            if (candidate != null && !candidate.isTerminal()) {
-                return candidate;
-            }
+    private void onTaskTerminal(ReindexTask task) {
+        if (recoveredTask == task) {
+            recoveredTask = null;
         }
-        return null;
     }
 
     /**
@@ -202,7 +165,7 @@ public class ReindexTaskService {
     @EventListener(ApplicationReadyEvent.class)
     @Order(0)
     public void onApplicationReady() {
-        Task task = recoveredTask;
+        ReindexTask task = recoveredTask;
         if (task == null) {
             return;
         }
@@ -242,17 +205,17 @@ public class ReindexTaskService {
         if (lease.isEmpty()) {
             throw new IllegalStateException(busyMessage(activity.owner().orElse(null)));
         }
-        if (!runningTaskId.compareAndSet(null, taskId)) {
+        if (!registry.claimRunning(taskId)) {
             activity.release(lease.get());
-            throw new IllegalStateException(busyMessage(runningTaskId.get()));
+            throw new IllegalStateException(busyMessage(registry.runningTaskId()));
         }
 
-        Task task = new Task(taskId, mode, total);
+        ReindexTask task = new ReindexTask(taskId, mode, total, activity, stateStore,
+                this::onTaskTerminal);
         task.bindLease(lease.get());
-        tasks.put(taskId, task);
-        taskOrder.addLast(taskId);
-        trim();
-        persist(task);
+        registry.add(task);
+        registry.trim();
+        task.persist();
 
         startWorker(task, clearFirst);
         return task.snapshot();
@@ -267,7 +230,7 @@ public class ReindexTaskService {
      * @throws IllegalStateException    任务不在 interrupted 状态或索引活动锁被占用
      */
     public ReindexTaskView resume(String taskId) {
-        Task task = resolve(taskId)
+        ReindexTask task = registry.resolve(taskId)
                 .orElseThrow(() -> new IllegalArgumentException("没有可续接的重建任务"));
         if (task.isTerminal()) {
             throw new IllegalStateException("任务已结束，无法续接: " + task.taskId);
@@ -277,17 +240,17 @@ public class ReindexTaskService {
                     + task.snapshot().status());
         }
         // 并发重复 resume 以 interrupted→queued 的原子认领为准：失败者不得释放胜者锁/标记
-        SequencedSnapshot resumed;
+        ReindexTask.SequencedSnapshot resumed;
         synchronized (task) {
             boolean acquiredHere = ensureActivity(task);
             boolean claimedRunningHere = false;
-            if (!Objects.equals(runningTaskId.get(), task.taskId)) {
-                claimedRunningHere = runningTaskId.compareAndSet(null, task.taskId);
+            if (!registry.isRunning(task.taskId)) {
+                claimedRunningHere = registry.claimRunning(task.taskId);
                 if (!claimedRunningHere) {
                     if (acquiredHere) {
                         releaseLease(task);
                     }
-                    throw new IllegalStateException(busyMessage(runningTaskId.get()));
+                    throw new IllegalStateException(busyMessage(registry.runningTaskId()));
                 }
             }
             resumed = task.beginResume();
@@ -296,7 +259,7 @@ public class ReindexTaskService {
                     releaseLease(task);
                 }
                 if (claimedRunningHere) {
-                    runningTaskId.compareAndSet(task.taskId, null);
+                    registry.clearClaimedRunning(task.taskId);
                 }
                 throw new IllegalStateException("只有 interrupted 状态的任务可以续接，当前: "
                         + task.snapshot().status());
@@ -305,7 +268,7 @@ public class ReindexTaskService {
                 recoveredTask = null;
             }
         }
-        savePersisted(task, resumed);
+        task.savePersisted(resumed);
         boolean clearFirst = "rebuild".equals(task.mode) && !task.isCleared();
         log.info("续接重建任务: taskId={}, mode={}, 跳过已完成 {} 篇, clearFirst={}",
                 task.taskId, task.mode, task.completedCount(), clearFirst);
@@ -318,7 +281,7 @@ public class ReindexTaskService {
      *
      * @return true 表示本次调用获取了锁（失败回滚时只应释放自己获取的锁）；false 表示锁已由本任务持有
      */
-    private boolean ensureActivity(Task task) {
+    private boolean ensureActivity(ReindexTask task) {
         String label = activityLabel(task.taskId);
         if (task.hasLease() && activity.isHeldBy(label)) {
             return false;
@@ -345,7 +308,7 @@ public class ReindexTaskService {
         String taskId = ownerLabel.startsWith("reindex:")
                 ? ownerLabel.substring("reindex:".length())
                 : ownerLabel;
-        Task owner = tasks.get(taskId);
+        ReindexTask owner = registry.get(taskId);
         if (owner == null) {
             return "已有索引写入活动正在执行，请先用 rag_task_status 查询: " + ownerLabel;
         }
@@ -371,7 +334,7 @@ public class ReindexTaskService {
      * @throws IllegalStateException    任务已经结束
      */
     public ReindexTaskView cancel(String taskId) {
-        Task task = resolve(taskId)
+        ReindexTask task = registry.resolve(taskId)
                 .orElseThrow(() -> new IllegalArgumentException("没有可取消的重建任务"));
         if (task.isTerminal()) {
             throw new IllegalStateException("任务已结束，无法取消: " + task.taskId);
@@ -379,7 +342,7 @@ public class ReindexTaskService {
         if (task.isInterrupted()) {
             task.abandon();
             releaseLock(task);
-            trim();
+            registry.trim();
             log.info("已放弃重启时中断的重建任务并释放写锁: taskId={}", task.taskId);
             return task.snapshot();
         }
@@ -395,15 +358,7 @@ public class ReindexTaskService {
      * @return 任务快照；从未提交过任务或任务已被清理时为空
      */
     public Optional<ReindexTaskView> status(String taskId) {
-        return resolve(taskId).map(Task::snapshot);
-    }
-
-    private Optional<Task> resolve(String taskId) {
-        if (taskId == null || taskId.isBlank()) {
-            String latest = taskOrder.peekLast();
-            return latest == null ? Optional.empty() : Optional.ofNullable(tasks.get(latest));
-        }
-        return Optional.ofNullable(tasks.get(taskId));
+        return registry.resolve(taskId).map(ReindexTask::snapshot);
     }
 
     /**
@@ -413,7 +368,7 @@ public class ReindexTaskService {
      * @return 已完成文档 id 副本；任务不存在时为空集
      */
     Set<String> retainedCompletedDocumentIds(String taskId) {
-        Task task = tasks.get(taskId);
+        ReindexTask task = registry.get(taskId);
         return task == null ? Set.of() : task.completedDocumentIds();
     }
 
@@ -424,11 +379,11 @@ public class ReindexTaskService {
      * @return true 表示仍持有引用
      */
     boolean retainsWorkerReferences(String taskId) {
-        Task task = tasks.get(taskId);
+        ReindexTask task = registry.get(taskId);
         return task != null && task.retainsWorkerReferences();
     }
 
-    private void startWorker(Task task, boolean clearFirst) {
+    private void startWorker(ReindexTask task, boolean clearFirst) {
         Thread worker = daemonThread(() -> execute(task, clearFirst), "rag-reindex-" + shortId(task.taskId));
         task.bindWorker(worker);
         try {
@@ -437,11 +392,11 @@ public class ReindexTaskService {
             log.error("重建任务启动失败: taskId={}, 原因={}", task.taskId, e.toString());
             task.fail(e);
             releaseLock(task);
-            trim();
+            registry.trim();
         }
     }
 
-    private void execute(Task task, boolean clearFirst) {
+    private void execute(ReindexTask task, boolean clearFirst) {
         try (CancellationScope scope = CancellationScope.open()) {
             task.bindScope(scope);
             // 租约由提交/恢复线程获取，执行线程是新建的 worker：先转交所有权，
@@ -469,14 +424,14 @@ public class ReindexTaskService {
         } finally {
             releaseLock(task);
             Thread.interrupted();
-            trim();
+            registry.trim();
         }
     }
 
     /**
      * 全量重建完成后的孤儿清理；失败只告警，不影响已成功的重建。
      */
-    private void cleanupOrphans(Task task) {
+    private void cleanupOrphans(ReindexTask task) {
         try {
             CleanupResult cleanup = ragService.cleanupOrphans();
             if (cleanup == null) {
@@ -493,13 +448,12 @@ public class ReindexTaskService {
     /**
      * 释放任务写锁；按租约令牌比较，避免误放后续任务的锁。
      */
-    private synchronized void releaseLock(Task task) {
+    private synchronized void releaseLock(ReindexTask task) {
         if (task.isSuspendedForRestart()) {
             // 服务关闭挂起：由 shutdown() 统一处理写锁
             return;
         }
-        if (Objects.equals(runningTaskId.get(), task.taskId)) {
-            runningTaskId.set(null);
+        if (registry.releaseRunning(task.taskId)) {
             task.markLockReleased();
         }
         releaseLease(task);
@@ -508,7 +462,7 @@ public class ReindexTaskService {
     /**
      * 从任务字段取出并释放租约；任务未持有租约时为空操作。
      */
-    private void releaseLease(Task task) {
+    private void releaseLease(ReindexTask task) {
         if (task == null) {
             return;
         }
@@ -519,69 +473,15 @@ public class ReindexTaskService {
     }
 
     /**
-     * 带单调序号的任务快照：序号在任务监视器内分配，落盘时据此拒绝旧快照覆盖新快照。
-     *
-     * @param sequence  快照序号
-     * @param persisted 待落盘内容
-     */
-    private record SequencedSnapshot(long sequence, ReindexStateStore.PersistedTask persisted) {
-    }
-
-    /**
-     * 持久化任务状态（submit / shutdown 等未持有任务监视器的路径）：
-     * 在任务监视器内取快照，写盘在监视器外执行。
-     */
-    private void persist(Task task) {
-        SequencedSnapshot snapshot;
-        synchronized (task) {
-            snapshot = task.captureLocked();
-        }
-        savePersisted(task, snapshot);
-    }
-
-    /**
-     * 落盘快照：同一任务内按序号单调保存，旧快照不会覆盖新快照；失败只告警，不打断重建。
-     *
-     * <p>序号比较在 {@link Task#saveMonitor} 内完成并与保存原子化：两个线程分别持有新/旧快照时，
-     * 无论谁先拿到锁，后到的旧快照都会因序号更小被丢弃。只有保存成功才推进
-     * {@code lastSavedSequence}：保存失败时磁盘仍是更早的状态，后续旧快照不会被误判为“已更新”。
-     *
-     * <p>落盘之后释放终态任务的常驻内存（{@link Task#releaseTerminalMemory()}，非终态为空操作）：
-     * 终态快照已持久化，内存中的已完成集合与 worker/scope 引用不再需要。
-     *
-     * @param task     任务
-     * @param snapshot 监视器外取得的快照，可为 null（快照构建失败）
-     */
-    private void savePersisted(Task task, SequencedSnapshot snapshot) {
-        if (snapshot == null) {
-            return;
-        }
-        synchronized (task.saveMonitor) {
-            if (snapshot.sequence() < task.lastSavedSequence) {
-                log.debug("丢弃过期重建任务快照: taskId={}, sequence={}, saved={}",
-                        task.taskId, snapshot.sequence(), task.lastSavedSequence);
-                return;
-            }
-            try {
-                stateStore.save(snapshot.persisted());
-                task.lastSavedSequence = snapshot.sequence();
-            } catch (Exception e) {
-                log.warn("重建任务状态持久化失败: taskId={}, 原因={}", task.taskId, e.toString());
-            }
-        }
-        task.releaseTerminalMemory();
-    }
-
-    /**
      * 看门狗：只做“标记停滞”，硬超时才撤销写权限并中断；任何异常都不能让定时任务停止。
      */
     private void checkStalled() {
         try {
-            String taskId = runningTaskId.get();
+            String taskId = registry.runningTaskId();
             if (taskId == null) {
                 return;
             }
-            Task task = tasks.get(taskId);
+            ReindexTask task = registry.get(taskId);
             if (task == null || task.isTerminal() || task.isRevoked() || task.isInterrupted()) {
                 return;
             }
@@ -609,8 +509,8 @@ public class ReindexTaskService {
     /**
      * 硬超时：撤销写权限 → 取消在途调用 → 中断线程 → 等退出 → 必要时宽限期后强制释放锁。
      */
-    private void forceTimeout(Task task, long idleSeconds, RagProperties.Reindex config) {
-        if (!task.taskId.equals(runningTaskId.get())) {
+    private void forceTimeout(ReindexTask task, long idleSeconds, RagProperties.Reindex config) {
+        if (!registry.isRunning(task.taskId)) {
             return;
         }
         String reason = "看门狗：连续 " + idleSeconds + " 秒无进度，已强制终止";
@@ -637,7 +537,7 @@ public class ReindexTaskService {
         if (exited) {
             releaseLock(task);
             log.error("重建任务已被看门狗终止: taskId={}", task.taskId);
-            trim();
+            registry.trim();
             return;
         }
 
@@ -656,63 +556,25 @@ public class ReindexTaskService {
     /**
      * 宽限期到期：强制释放任务锁。旧任务已无写权限，此时新任务可安全接管。
      */
-    private void releaseAfterGrace(Task task) {
+    private void releaseAfterGrace(ReindexTask task) {
         try {
-            if (Objects.equals(runningTaskId.get(), task.taskId)) {
-                runningTaskId.set(null);
+            if (registry.releaseRunning(task.taskId)) {
                 log.error("重建任务宽限期已过，已强制释放任务锁: taskId={}", task.taskId);
             }
             task.markLockReleased();
             task.abortRevoked();
             releaseLease(task);
-            trim();
+            registry.trim();
         } catch (Exception e) {
             log.warn("重建任务宽限期释放锁失败: taskId={}, 原因={}", task.taskId, e.toString());
-        }
-    }
-
-    /**
-     * 只清理已结束的任务（内存 + 磁盘）；最老的未终态任务会让本轮清理暂停，
-     * 避免误删正在执行的任务，但其之前已收集的 stale id 仍要删除。
-     *
-     * <p>待删 id 在服务监视器内收集，后端删除在监视器外逐个执行：只有删除成功才摘除内存条目；
-     * 删除失败立即停止本轮，保留条目到下轮重试，避免重启后残留行复活。
-     */
-    private void trim() {
-        List<String> stale = new ArrayList<>();
-        synchronized (this) {
-            int excess = taskOrder.size() - MAX_RETAINED_TASKS;
-            Iterator<String> iterator = taskOrder.iterator();
-            while (excess > 0 && iterator.hasNext()) {
-                String oldest = iterator.next();
-                Task task = tasks.get(oldest);
-                if (task != null && !task.isTerminal()) {
-                    // 只停止继续收集：已收集的 stale id 仍要删除；下一轮再从该任务处停止
-                    break;
-                }
-                stale.add(oldest);
-                excess--;
-            }
-        }
-        for (String taskId : stale) {
-            if (!stateStore.delete(taskId)) {
-                return;
-            }
-            synchronized (this) {
-                Task task = tasks.get(taskId);
-                taskOrder.remove(taskId);
-                if (task != null) {
-                    tasks.remove(taskId, task);
-                }
-            }
         }
     }
 
     @PreDestroy
     void shutdown() {
         watchdog.shutdownNow();
-        String taskId = runningTaskId.get();
-        Task task = taskId == null ? null : tasks.get(taskId);
+        String taskId = registry.runningTaskId();
+        ReindexTask task = taskId == null ? null : registry.get(taskId);
         if (task == null || task.isTerminal() || task.isRevoked()) {
             releaseLease(task);
             return;
@@ -724,7 +586,7 @@ public class ReindexTaskService {
             log.debug("等待重建线程退出失败: taskId={}, 原因={}", task.taskId, e.toString());
         }
         // 工作线程可能已写入终态：以“中断待续接”状态覆盖
-        persist(task);
+        task.persist();
         releaseLease(task);
         log.warn("服务关闭：重建任务已保存为 interrupted，重启后自动续接: taskId={}",
                 task.taskId);
@@ -785,543 +647,5 @@ public class ReindexTaskService {
             String error,
             boolean revoked,
             String lockReleaseAt) {
-    }
-
-    /**
-     * 可变任务状态 + 进度监听器实现（{@link ReindexListener}）。
-     */
-    private final class Task implements ReindexListener {
-
-        private final String taskId;
-        private final String mode;
-        private final String startedAt;
-        private final Set<String> completedDocumentIds = new LinkedHashSet<>();
-        private String status = "queued";
-        private int total;
-        private int processed;
-        private int succeeded;
-        private int failed;
-        private String currentDocumentId;
-        private long lastProgressAtMillis = System.currentTimeMillis();
-        private int pendingCheckpointDocs;
-        private long lastCheckpointAtMillis = System.currentTimeMillis();
-        private String finishedAt;
-        private String error;
-        private boolean terminal;
-        private boolean stalled;
-        private boolean cancelRequested;
-        private boolean hardTimeoutTriggered;
-        private boolean revoked;
-        private boolean cleared;
-        private boolean suspendedForRestart;
-        private long lockReleaseAtMillis;
-        private Thread workerThread;
-        private CancellationScope scope;
-        private IndexActivityGuard.Lease lease;
-        /** 快照序号：只在任务监视器内递增，决定落盘顺序。 */
-        private long persistSequence;
-        /** 已成功落盘的最大序号：由 {@link #saveMonitor} 保护。 */
-        private long lastSavedSequence;
-        /** 落盘串行化锁：与任务监视器分离，慢 IO 不阻塞进度更新与看门狗。 */
-        private final Object saveMonitor = new Object();
-
-        private Task(String taskId, String mode, int total) {
-            this.taskId = taskId;
-            this.mode = mode;
-            this.total = total;
-            this.startedAt = Instant.now().toString();
-        }
-
-        private Task(ReindexStateStore.PersistedTask persisted) {
-            ReindexTaskView view = persisted.view();
-            this.taskId = view.taskId();
-            this.mode = view.mode();
-            this.startedAt = view.startedAt();
-            this.status = view.status();
-            this.total = view.total();
-            this.processed = view.processed();
-            this.succeeded = view.succeeded();
-            this.failed = view.failed();
-            this.currentDocumentId = view.currentDocumentId();
-            this.lastProgressAtMillis = parseMillis(view.lastProgressAt());
-            this.finishedAt = view.finishedAt();
-            this.error = view.error();
-            this.terminal = TERMINAL_STATUSES.contains(view.status());
-            this.revoked = view.revoked();
-            this.cancelRequested = view.cancelRequested();
-            this.cleared = persisted.cleared();
-            // 终态任务不可续接：不再加载已完成集合，避免恢复出的历史任务常驻大集合
-            if (!terminal && persisted.completedDocumentIds() != null) {
-                this.completedDocumentIds.addAll(persisted.completedDocumentIds());
-            }
-        }
-
-        @Override
-        public void onProgress(ReindexProgress progress) {
-            SequencedSnapshot snapshot = null;
-            synchronized (this) {
-                if (terminal) {
-                    return;
-                }
-                lastProgressAtMillis = System.currentTimeMillis();
-                stalled = false;
-                if (progress.total() > 0) {
-                    total = progress.total();
-                }
-                processed = progress.processed();
-                succeeded = progress.succeeded();
-                failed = progress.failed();
-                currentDocumentId = progress.currentDocumentId();
-                switch (progress.stage()) {
-                    case CLEARING -> status = "clearing";
-                    case REINDEXING -> status = "reindexing";
-                    case COMPLETED -> snapshot = markTerminal(
-                            hardTimeoutTriggered ? "failed" : "completed");
-                    case ABORTED -> snapshot = markTerminal("aborted");
-                    case CANCELLED -> snapshot = markTerminal(
-                            hardTimeoutTriggered ? "failed" : "cancelled");
-                }
-            }
-            savePersisted(this, snapshot);
-        }
-
-        @Override
-        public void onCleared() {
-            SequencedSnapshot snapshot;
-            synchronized (this) {
-                if (terminal) {
-                    return;
-                }
-                cleared = true;
-                snapshot = captureLocked();
-            }
-            savePersisted(this, snapshot);
-        }
-
-        @Override
-        public void onDocumentFinished(String documentId, boolean success) {
-            SequencedSnapshot snapshot = null;
-            synchronized (this) {
-                if (terminal) {
-                    return;
-                }
-                if (success) {
-                    completedDocumentIds.add(documentId);
-                }
-                pendingCheckpointDocs++;
-                long now = System.currentTimeMillis();
-                // 间隔随已完成数量放大（约 10%）：崩溃最多重做约 10% 或 5 秒进度，
-                // 重做幂等（point id 确定性生成）
-                if (pendingCheckpointDocs >= checkpointInterval()
-                        || now - lastCheckpointAtMillis >= CHECKPOINT_EVERY_MILLIS) {
-                    snapshot = captureLocked();
-                    pendingCheckpointDocs = 0;
-                    lastCheckpointAtMillis = now;
-                }
-            }
-            savePersisted(this, snapshot);
-        }
-
-        @Override
-        public synchronized boolean isCancelled() {
-            return cancelRequested;
-        }
-
-        @Override
-        public synchronized boolean isWritable() {
-            return !revoked && !suspendedForRestart
-                    && activity.isHeldBy(activityLabel(taskId));
-        }
-
-        private synchronized void bindWorker(Thread thread) {
-            workerThread = thread;
-        }
-
-        private synchronized void bindLease(IndexActivityGuard.Lease acquired) {
-            lease = acquired;
-        }
-
-        private synchronized IndexActivityGuard.Lease takeLease() {
-            IndexActivityGuard.Lease current = lease;
-            lease = null;
-            return current;
-        }
-
-        private synchronized boolean hasLease() {
-            return lease != null;
-        }
-
-        /**
-         * 把任务租约转交给当前（worker）线程；无租约时为空操作。
-         */
-        private synchronized void transferLeaseToCurrentThread() {
-            if (lease != null) {
-                lease.transferToCurrentThread();
-            }
-        }
-
-        private synchronized Thread workerThread() {
-            return workerThread;
-        }
-
-        private synchronized boolean retainsWorkerReferences() {
-            return workerThread != null || scope != null;
-        }
-
-        private synchronized void bindScope(CancellationScope cancellationScope) {
-            scope = cancellationScope;
-        }
-
-        private synchronized long idleSeconds() {
-            return Math.max(0, (System.currentTimeMillis() - lastProgressAtMillis) / 1000);
-        }
-
-        private synchronized boolean markStalled() {
-            if (stalled) {
-                return false;
-            }
-            stalled = true;
-            return true;
-        }
-
-        private synchronized void clearStalled() {
-            stalled = false;
-        }
-
-        private void requestCancel() {
-            SequencedSnapshot snapshot;
-            synchronized (this) {
-                cancelRequested = true;
-                snapshot = captureLocked();
-            }
-            savePersisted(this, snapshot);
-        }
-
-        private synchronized boolean isCancelRequested() {
-            return cancelRequested;
-        }
-
-        private synchronized boolean isInterrupted() {
-            return STATUS_INTERRUPTED.equals(status);
-        }
-
-        private void markInterrupted() {
-            SequencedSnapshot snapshot;
-            synchronized (this) {
-                if (terminal) {
-                    return;
-                }
-                status = STATUS_INTERRUPTED;
-                stalled = false;
-                cancelRequested = false;
-                hardTimeoutTriggered = false;
-                lastProgressAtMillis = System.currentTimeMillis();
-                workerThread = null;
-                scope = null;
-                snapshot = captureLocked();
-            }
-            savePersisted(this, snapshot);
-        }
-
-        /**
-         * 服务关闭时挂起任务：停止写入并中断线程，但把状态落盘为 {@code interrupted}，
-         * 同时保留任务锁，重启后自动/手动续接。
-         *
-         * <p>与 {@link #revoke(String)} 的区别：撤销是单向失败，不期望续接。
-         */
-        private void suspendForRestart() {
-            SequencedSnapshot snapshot;
-            synchronized (this) {
-                if (terminal) {
-                    return;
-                }
-                suspendedForRestart = true;
-                status = STATUS_INTERRUPTED;
-                finishedAt = null;
-                error = null;
-                stalled = false;
-                // cancelRequested/revoked 保留不重置：关停前用户已请求的取消意图必须跨重启存活，
-                // 否则恢复后会被当作可续接任务重新执行
-                hardTimeoutTriggered = false;
-                lastProgressAtMillis = System.currentTimeMillis();
-                if (scope != null) {
-                    scope.cancel();
-                }
-                if (workerThread != null) {
-                    workerThread.interrupt();
-                }
-                snapshot = captureLocked();
-            }
-            savePersisted(this, snapshot);
-        }
-
-        private synchronized boolean isSuspendedForRestart() {
-            return suspendedForRestart;
-        }
-
-        /**
-         * 供 {@code persist(Task)} 使用：无论工作线程随后写入什么终态，
-         * 关停期间落盘的都是可续接的 {@code interrupted} 快照。
-         */
-        private synchronized ReindexTaskView interruptedSnapshot() {
-            int percent = total <= 0 ? 0 : (int) Math.round(processed * 100.0 / total);
-            return new ReindexTaskView(taskId, mode, STATUS_INTERRUPTED, total, processed,
-                    succeeded, failed, percent, currentDocumentId,
-                    Instant.now().toString(), false, cancelRequested, startedAt, null, false, null,
-                    revoked, null);
-        }
-
-        /**
-         * 在任务监视器内构建待落盘快照并分配单调序号（调用方必须持有本对象监视器）。
-         *
-         * <p>快照构建失败只告警并返回 null：持久化是尽力而为，绝不能反过来打断重建。
-         *
-         * @return 带序号的快照；构建失败时为 null
-         */
-        private SequencedSnapshot captureLocked() {
-            long sequence = ++persistSequence;
-            try {
-                ReindexTaskView view = suspendedForRestart ? interruptedSnapshot() : snapshot();
-                return new SequencedSnapshot(sequence,
-                        new ReindexStateStore.PersistedTask(view, cleared, completedDocumentIds()));
-            } catch (Exception e) {
-                log.warn("重建任务状态快照失败: taskId={}, 原因={}", taskId, e.toString());
-                return null;
-            }
-        }
-
-        /**
-         * 从 interrupted 转入可执行状态；返回 null 表示不能续接。
-         *
-         * <p>由 {@code resume()} 在任务同步块内调用，快照由调用方在锁外落盘。
-         *
-         * @return 待落盘快照；不能续接时为 null
-         */
-        private SequencedSnapshot beginResume() {
-            synchronized (this) {
-                if (terminal || !STATUS_INTERRUPTED.equals(status)) {
-                    return null;
-                }
-                status = "queued";
-                finishedAt = null;
-                error = null;
-                stalled = false;
-                cancelRequested = false;
-                revoked = false;
-                suspendedForRestart = false;
-                hardTimeoutTriggered = false;
-                lastProgressAtMillis = System.currentTimeMillis();
-                return captureLocked();
-            }
-        }
-
-        /**
-         * 撤销写权限：单向操作，成功后旧任务不可能恢复写入。
-         *
-         * @param reason 失败原因
-         * @return true 表示本次调用完成了撤销
-         */
-        private boolean revoke(String reason) {
-            SequencedSnapshot snapshot;
-            synchronized (this) {
-                if (terminal || revoked) {
-                    return false;
-                }
-                revoked = true;
-                cancelRequested = true;
-                hardTimeoutTriggered = true;
-                if (error == null) {
-                    error = reason;
-                }
-                if (scope != null) {
-                    scope.cancel();
-                }
-                if (workerThread != null) {
-                    workerThread.interrupt();
-                }
-                snapshot = captureLocked();
-            }
-            savePersisted(this, snapshot);
-            return true;
-        }
-
-        private synchronized boolean isRevoked() {
-            return revoked;
-        }
-
-        private synchronized boolean isCleared() {
-            return cleared;
-        }
-
-        private synchronized int completedCount() {
-            return completedDocumentIds.size();
-        }
-
-        /**
-         * 检查点间隔：至少 {@value ReindexTaskService#CHECKPOINT_EVERY_DOCS} 篇，
-         * 随已完成数量放大到约 10%（{@code max(20, 已完成/10)}），
-         * 因此崩溃续接最多重做约 10% 的已完成文档。
-         *
-         * <p>调用方必须持有任务监视器。
-         *
-         * @return 当前检查点间隔（篇）
-         */
-        private int checkpointInterval() {
-            return Math.max(CHECKPOINT_EVERY_DOCS, completedDocumentIds.size() / 10);
-        }
-
-        private synchronized Set<String> completedDocumentIds() {
-            return Set.copyOf(completedDocumentIds);
-        }
-
-        private synchronized void markLockReleaseAt(long millis) {
-            lockReleaseAtMillis = millis;
-        }
-
-        private synchronized void markLockReleased() {
-            lockReleaseAtMillis = 0L;
-        }
-
-        private void finish() {
-            SequencedSnapshot snapshot;
-            synchronized (this) {
-                if (terminal) {
-                    return;
-                }
-                snapshot = markTerminal(hardTimeoutTriggered ? "failed" : "completed");
-            }
-            savePersisted(this, snapshot);
-        }
-
-        private void fail(Throwable throwable) {
-            SequencedSnapshot snapshot;
-            synchronized (this) {
-                if (terminal) {
-                    return;
-                }
-                if (error == null) {
-                    error = rootMessage(throwable);
-                }
-                snapshot = markTerminal("failed");
-            }
-            savePersisted(this, snapshot);
-        }
-
-        /**
-         * 宽限期结束：无论线程是否退出，任务都必须进入 failed 终态。
-         */
-        private void abortRevoked() {
-            SequencedSnapshot snapshot;
-            synchronized (this) {
-                if (terminal) {
-                    return;
-                }
-                if (error == null) {
-                    error = "重建任务已撤销写权限";
-                }
-                snapshot = markTerminal("failed");
-            }
-            savePersisted(this, snapshot);
-        }
-
-        /**
-         * 放弃（重启时中断的任务）：直接进入 cancelled 终态。
-         */
-        private void abandon() {
-            SequencedSnapshot snapshot;
-            synchronized (this) {
-                if (terminal || workerThread != null) {
-                    // 仅无工作线程挂起/待续接的任务可被放弃；运行中任务走协作取消路径
-                    return;
-                }
-                cancelRequested = true;
-                snapshot = markTerminal("cancelled");
-            }
-            savePersisted(this, snapshot);
-        }
-
-        /**
-         * 置终态并捕获待落盘快照（调用方必须持有监视器）：先唤醒等待者，再由调用方锁外落盘。
-         *
-         * @param finalStatus 终态
-         * @return 带序号的快照
-         */
-        private SequencedSnapshot markTerminal(String finalStatus) {
-            status = finalStatus;
-            finishedAt = Instant.now().toString();
-            terminal = true;
-            if (recoveredTask == this) {
-                recoveredTask = null;
-            }
-            notifyAll();
-            return captureLocked();
-        }
-
-        /**
-         * 终态快照落盘后释放常驻内存：终态任务不可续接，已完成集合与 worker/scope 引用
-         * 不再需要；对外状态视图（processed/succeeded 等）不受影响。
-         *
-         * <p>由 {@link #savePersisted(Task, SequencedSnapshot)} 在落盘之后调用，非终态为空操作。
-         */
-        private synchronized void releaseTerminalMemory() {
-            if (!terminal) {
-                return;
-            }
-            completedDocumentIds.clear();
-            workerThread = null;
-            scope = null;
-        }
-
-        private synchronized boolean isTerminal() {
-            return terminal;
-        }
-
-        private synchronized boolean awaitTerminal(long millis) {
-            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(1, millis));
-            while (!terminal) {
-                long remaining = deadline - System.nanoTime();
-                if (remaining <= 0) {
-                    return false;
-                }
-                try {
-                    TimeUnit.NANOSECONDS.timedWait(this, remaining);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        private synchronized ReindexTaskView snapshot() {
-            int percent = total <= 0 ? 0 : (int) Math.round(processed * 100.0 / total);
-            String releaseAt = lockReleaseAtMillis <= 0
-                    ? null
-                    : Instant.ofEpochMilli(lockReleaseAtMillis).toString();
-            return new ReindexTaskView(taskId, mode, status, total, processed, succeeded, failed,
-                    percent, currentDocumentId, Instant.ofEpochMilli(lastProgressAtMillis).toString(),
-                    stalled, cancelRequested, startedAt, finishedAt, "aborted".equals(status), error,
-                    revoked, releaseAt);
-        }
-
-        private static long parseMillis(String instant) {
-            if (instant == null || instant.isBlank()) {
-                return System.currentTimeMillis();
-            }
-            try {
-                return Instant.parse(instant).toEpochMilli();
-            } catch (RuntimeException e) {
-                return System.currentTimeMillis();
-            }
-        }
-
-        private static String rootMessage(Throwable throwable) {
-            Throwable cause = throwable;
-            while (cause.getCause() != null && cause.getCause() != cause) {
-                cause = cause.getCause();
-            }
-            String message = cause.getMessage();
-            return (message == null || message.isBlank()) ? cause.getClass().getSimpleName() : message;
-        }
     }
 }
