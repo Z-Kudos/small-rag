@@ -40,7 +40,6 @@ public final class SqliteReindexStateBackend implements ReindexStateBackend {
     public List<ReindexStateStore.PersistedTask> loadAll() {
         List<ReindexStateStore.PersistedTask> tasks = new ArrayList<>();
         try (Connection connection = SqliteSupport.open(path)) {
-            SqliteSupport.ensureSchema(connection);
             try (PreparedStatement select = connection.prepareStatement(
                     "SELECT payload FROM reindex_state");
                  ResultSet rows = select.executeQuery()) {
@@ -67,7 +66,6 @@ public final class SqliteReindexStateBackend implements ReindexStateBackend {
             throw new IllegalStateException("序列化重建任务状态失败: " + task.view().taskId(), e);
         }
         try (Connection connection = SqliteSupport.open(path)) {
-            SqliteSupport.ensureSchema(connection);
             try (PreparedStatement upsert = connection.prepareStatement("""
                     INSERT OR REPLACE INTO reindex_state(task_id, payload, updated_at)
                     VALUES (?, ?, ?)
@@ -85,7 +83,6 @@ public final class SqliteReindexStateBackend implements ReindexStateBackend {
     @Override
     public void delete(String taskId) {
         try (Connection connection = SqliteSupport.open(path)) {
-            SqliteSupport.ensureSchema(connection);
             try (PreparedStatement delete = connection.prepareStatement(
                     "DELETE FROM reindex_state WHERE task_id = ?")) {
                 delete.setString(1, taskId);

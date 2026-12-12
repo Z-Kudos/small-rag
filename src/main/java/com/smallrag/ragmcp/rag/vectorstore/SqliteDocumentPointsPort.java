@@ -13,12 +13,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * SQLite 实现的 {@link DocumentPointsPort}：用 SQL 完成
  * 旧片段枚举、删除、父块取回与孤儿父块清理。
  *
  * <p>父块 id 由 {@link PointIds#parentPointUuid} 确定性生成，与 Qdrant 后端一致。
+ * 写路径与 {@link SqliteVectorStore} 共享同一把进程内写锁，避免依赖
+ * {@code busy_timeout} 兜底。
  *
  * @author zjk
  */
@@ -28,16 +31,28 @@ public class SqliteDocumentPointsPort implements DocumentPointsPort {
     private static final int DELETE_BATCH_SIZE = 500;
 
     private final String path;
+    private final ReentrantLock writeLock;
 
+    /**
+     * 独立使用（测试 / 单组件）时自带私有写锁。
+     */
     public SqliteDocumentPointsPort(String path) {
+        this(path, new ReentrantLock());
+    }
+
+    /**
+     * @param writeLock 与 {@link SqliteVectorStore} 共享的写锁，由
+     *                  {@code SqliteVectorStoreConfig} 注入
+     */
+    public SqliteDocumentPointsPort(String path, ReentrantLock writeLock) {
         this.path = path;
+        this.writeLock = writeLock;
     }
 
     /** {@inheritDoc} */
     @Override
     public Optional<Set<String>> findPointIds(String docId) {
         try (Connection connection = SqliteSupport.open(path)) {
-            SqliteSupport.ensureSchema(connection);
             try (PreparedStatement select = connection.prepareStatement(
                     "SELECT id FROM small_rag_chunks WHERE doc_id = ?")) {
                 select.setString(1, docId);
@@ -62,8 +77,8 @@ public class SqliteDocumentPointsPort implements DocumentPointsPort {
         if (pointIds == null || pointIds.isEmpty()) {
             return;
         }
+        writeLock.lock();
         try (Connection connection = SqliteSupport.open(path)) {
-            SqliteSupport.ensureSchema(connection);
             List<String> allIds = new ArrayList<>(pointIds);
             for (int from = 0; from < allIds.size(); from += DELETE_BATCH_SIZE) {
                 List<String> chunk = allIds.subList(from,
@@ -80,15 +95,25 @@ public class SqliteDocumentPointsPort implements DocumentPointsPort {
             }
         } catch (Exception e) {
             throw new IllegalStateException("SQLite 删除旧片段失败: " + pointIds.size() + "，原因=" + e.getMessage(), e);
+        } finally {
+            writeLock.unlock();
         }
     }
 
     /** {@inheritDoc} */
     @Override
     public CleanupResult cleanupOrphans() throws IllegalStateException {
+        writeLock.lock();
+        try {
+            return cleanupOrphansLocked();
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    private CleanupResult cleanupOrphansLocked() {
         Connection connection = SqliteSupport.open(path);
         try {
-            SqliteSupport.ensureSchema(connection);
             connection.setAutoCommit(false);
             try (PreparedStatement legacy = connection.prepareStatement("""
                     DELETE FROM small_rag_chunks
@@ -164,7 +189,6 @@ public class SqliteDocumentPointsPort implements DocumentPointsPort {
         }
         Map<String, ParentPoint> result = new HashMap<>();
         try (Connection connection = SqliteSupport.open(path)) {
-            SqliteSupport.ensureSchema(connection);
             Map<String, String> pointIds = new HashMap<>();
             for (String parentId : parentIds) {
                 pointIds.put(PointIds.parentPointUuid(parentId).toString(), parentId);

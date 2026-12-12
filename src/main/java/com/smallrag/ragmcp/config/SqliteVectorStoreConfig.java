@@ -16,6 +16,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.concurrent.locks.ReentrantLock;
+
 /**
  * SQLite 向量库装配（{@code rag.vector-store.type=sqlite}）。
  *
@@ -30,18 +32,29 @@ import tools.jackson.databind.ObjectMapper;
 @Slf4j
 public class SqliteVectorStoreConfig {
 
+    /**
+     * 同一 SQLite 文件的进程内写锁：向量库与 point 端口共享，写操作串行化。
+     */
     @Bean
-    public SqliteVectorStore sqliteVectorStore(RagProperties properties, EmbeddingModel embeddingModel) {
+    public ReentrantLock sqliteWriteLock() {
+        return new ReentrantLock();
+    }
+
+    @Bean
+    public SqliteVectorStore sqliteVectorStore(RagProperties properties, EmbeddingModel embeddingModel,
+            ReentrantLock sqliteWriteLock) {
         log.info("向量库后端: sqlite {}", properties.getVectorStore().getSqlite().getPath());
-        return new SqliteVectorStore(properties, embeddingModel);
+        return new SqliteVectorStore(properties, embeddingModel, sqliteWriteLock);
     }
 
     /**
      * 文档 point 底层操作端口：SQL 枚举/删除/父块取回/孤儿清理。
      */
     @Bean
-    public DocumentPointsPort sqliteDocumentPointsPort(RagProperties properties) {
-        return new SqliteDocumentPointsPort(properties.getVectorStore().getSqlite().getPath());
+    public DocumentPointsPort sqliteDocumentPointsPort(RagProperties properties,
+            ReentrantLock sqliteWriteLock) {
+        return new SqliteDocumentPointsPort(
+                properties.getVectorStore().getSqlite().getPath(), sqliteWriteLock);
     }
 
     /**

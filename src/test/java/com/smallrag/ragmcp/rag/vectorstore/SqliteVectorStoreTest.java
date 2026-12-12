@@ -12,12 +12,22 @@ import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
 
+import java.lang.reflect.Proxy;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -324,6 +334,124 @@ class SqliteVectorStoreTest {
         assertThat(catalog.listChunks("")).hasSize(1);
         assertThat(catalog.listChunks("d1")).hasSize(1);
         assertThat(catalog.listChunks("missing")).isEmpty();
+    }
+
+    @Test
+    void vectorStoreAndPointsPortSerializeOnSharedWriteLock() throws Exception {
+        EmbeddingModel model = TestEmbeddingModels.hashing(3);
+        ReentrantLock shared = new ReentrantLock();
+        SqliteVectorStore store = new SqliteVectorStore(properties(3), model, shared);
+        store.ensureReady();
+        Document first = document("d1", "child", "p1", "第一个片段");
+        store.add(List.of(first));
+        SqliteDocumentPointsPort port = new SqliteDocumentPointsPort(dbPath, shared);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            shared.lock();
+            Future<?> portWrite;
+            Future<?> storeWrite;
+            try {
+                portWrite = executor.submit(() -> port.deletePoints(Set.of(first.getId())));
+                assertThat(awaitQueued(shared, 1)).isTrue();
+                storeWrite = executor.submit(
+                        () -> store.add(List.of(document("d2", "child", "p2", "第二个片段"))));
+                assertThat(awaitQueued(shared, 2)).isTrue();
+                assertThat(portWrite.isDone()).isFalse();
+                assertThat(storeWrite.isDone()).isFalse();
+            } finally {
+                shared.unlock();
+            }
+            portWrite.get(5, TimeUnit.SECONDS);
+            storeWrite.get(5, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+        assertThat(store.countChunks()).isEqualTo(1);
+    }
+
+    private static boolean awaitQueued(ReentrantLock lock, int expected) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            if (lock.getQueueLength() >= expected) {
+                return true;
+            }
+            Thread.sleep(10);
+        }
+        return lock.getQueueLength() >= expected;
+    }
+
+    @Test
+    void ensureSchemaRunsDdlOncePerDatabasePath() throws Exception {
+        List<String> executed = new ArrayList<>();
+        // 每个操作都会新开连接：同一路径连续 5 次连接必须只在第一次执行 DDL
+        for (int i = 0; i < 5; i++) {
+            try (Connection real = java.sql.DriverManager.getConnection("jdbc:sqlite:" + dbPath);
+                 Connection recording = recordingConnection(real, executed)) {
+                SqliteSupport.ensureSchema(recording, dbPath);
+            }
+        }
+
+        // 只统计 DDL（PRAGMA 不在缓存范围内）：3 张表 + 3 个索引
+        assertThat(executed).filteredOn(sql -> sql.stripLeading().startsWith("CREATE")).hasSize(6);
+    }
+
+    @Test
+    void busyTimeoutIsSetBeforeWalMode() throws Exception {
+        try (Connection real = SqliteSupport.open(dbPath)) {
+            List<String> executed = new ArrayList<>();
+            Connection recording = recordingConnection(real, executed);
+
+            SqliteSupport.configure(recording);
+
+            int busyTimeout = executed.indexOf("PRAGMA busy_timeout=5000");
+            int wal = executed.indexOf("PRAGMA journal_mode=WAL");
+            // 切换 WAL 需要短暂独占锁：busy_timeout 必须先就位，否则并发打开立即 SQLITE_BUSY
+            assertThat(busyTimeout).isGreaterThanOrEqualTo(0).isLessThan(wal);
+            assertThat(executed).contains("PRAGMA synchronous=NORMAL");
+        }
+    }
+
+    @Test
+    void connectionPragmasEnableWalBusyTimeoutAndNormalSynchronous() throws Exception {
+        try (Connection connection = SqliteSupport.open(dbPath);
+             Statement statement = connection.createStatement()) {
+            assertThat(pragmaString(statement, "PRAGMA journal_mode")).isEqualTo("wal");
+            assertThat(pragmaInt(statement, "PRAGMA busy_timeout")).isEqualTo(5000);
+            // WAL 下 synchronous=NORMAL(1)：提交不再每次 fsync
+            assertThat(pragmaInt(statement, "PRAGMA synchronous")).isEqualTo(1);
+        }
+    }
+
+    private static int pragmaInt(Statement statement, String pragma) throws Exception {
+        try (ResultSet rows = statement.executeQuery(pragma)) {
+            return rows.next() ? rows.getInt(1) : -1;
+        }
+    }
+
+    private static String pragmaString(Statement statement, String pragma) throws Exception {
+        try (ResultSet rows = statement.executeQuery(pragma)) {
+            return rows.next() ? rows.getString(1) : null;
+        }
+    }
+
+    private static Connection recordingConnection(Connection delegate, List<String> executedSql) {
+        ClassLoader loader = SqliteVectorStoreTest.class.getClassLoader();
+        return (Connection) Proxy.newProxyInstance(loader, new Class<?>[] { Connection.class },
+                (proxy, method, args) -> {
+                    Object result = method.invoke(delegate, args);
+                    if ("createStatement".equals(method.getName()) && result instanceof Statement statement) {
+                        return Proxy.newProxyInstance(loader, new Class<?>[] { Statement.class },
+                                (statementProxy, statementMethod, statementArgs) -> {
+                                    if ("execute".equals(statementMethod.getName())
+                                            && statementArgs != null
+                                            && statementArgs[0] instanceof String sql) {
+                                        executedSql.add(sql);
+                                    }
+                                    return statementMethod.invoke(statement, statementArgs);
+                                });
+                    }
+                    return result;
+                });
     }
 
 }

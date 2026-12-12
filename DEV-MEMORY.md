@@ -2,7 +2,7 @@
 title: DEV-MEMORY
 status: done
 version: 0.0.6
-updated: 2026-12-12
+updated: 2026-12-13
 owners: [zjk]
 related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 ---
@@ -53,6 +53,8 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - payload 正文键 `RagService.CONTENT_FIELD="content"`。
 - `Document` id 必须是 UUID，业务 id 放 metadata 的 `doc_id`；空库用 `KnowledgeBaseProbe` 短路。
 - 归档：`DocumentArchive` 按 `doc_id` 存原文；`.archive/index.json` 摘要索引；目录不可写时降级关闭自动重切。
+- SQLite 写路径：`SqliteVectorStore` 与 `SqliteDocumentPointsPort` 共享同一把进程内写锁（`SqliteVectorStoreConfig` 注入 `ReentrantLock`）；`SqliteSupport.open` 负责配置 PRAGMA（顺序 `busy_timeout` → `journal_mode=WAL`，并设 `synchronous=NORMAL`）并按数据库路径每进程只建一次 schema（内存库除外）。
+- Qdrant 集合初始化幂等创建 `doc_id` / `parent_id` / `heading_path` keyword payload 索引（已存在视为成功）。
 - 包结构：`mcp/`、`config/`、`rag/`、`rag/archive/`、`rag/chunking/`、`rag/reindex/`、`rag/sources/`、`rag/metadata/`、`rag/retention/`、`rag/vectorstore/`、`rag/edit/`、`rag/graph/`。
 
 ### 4.6 文档分类 / 标签（v0.0.6 增量）

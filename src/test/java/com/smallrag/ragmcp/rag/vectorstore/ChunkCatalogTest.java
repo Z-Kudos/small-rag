@@ -120,7 +120,6 @@ class ChunkCatalogTest {
     @Test
     void sqliteHeadingQueryToleratesMalformedMetadata() throws Exception {
         try (Connection connection = SqliteSupport.open(dbPath)) {
-            SqliteSupport.ensureSchema(connection);
             try (PreparedStatement insert = connection.prepareStatement(
                     "INSERT INTO small_rag_chunks"
                             + " (id, content, metadata, embedding, dimension, doc_id, chunk_type, parent_id, created_at)"
@@ -168,8 +167,9 @@ class ChunkCatalogTest {
 
     @Test
     void sqliteListChunksWrapsReadFailure() throws Exception {
-        // 合法 SQLite 文件但表结构不完整：读取 content 列时 SQLException 必须包装为 IllegalStateException
-        try (Connection connection = SqliteSupport.open(dbPath);
+        // 合法 SQLite 文件但表结构不完整：读取 content 列时 SQLException 必须包装为 IllegalStateException。
+        // 故意绕过 SqliteSupport.open（它会创建完整 schema），手工建残缺表。
+        try (Connection connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + dbPath);
              PreparedStatement create = connection.prepareStatement(
                      "CREATE TABLE small_rag_chunks (id TEXT PRIMARY KEY, metadata TEXT NOT NULL,"
                              + " embedding BLOB NOT NULL, dimension INTEGER NOT NULL,"

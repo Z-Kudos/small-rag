@@ -64,12 +64,15 @@ public class RagGraphTools {
     /**
      * 导出全库图 JSON（nodes/edges）：documents 层、sections 层、chunks 层。
      *
-     * @param limit 节点数上限，默认 1000，最大 5000；超限截断并标 truncated=true
+     * <p>图始终从全库 chunk 构建（全量扫描）；{@code limit} 只截断输出，
+     * 不降低构图的内存与耗时。
+     *
+     * @param limit 节点数上限，默认 1000，最大 5000；只截断输出，超限标 truncated=true
      * @return 包含 nodes、edges、warnings、truncated 的 JSON
      */
     @McpTool(name = "rag_graph_export", description = "导出全库切片图 JSON（documents/sections/chunks 三层 + contains/section/parent_of/links_to 边），供外部可视化")
     public String ragGraphExport(
-            @McpToolParam(description = "节点数上限，默认 1000，最大 5000", required = false) Integer limit) {
+            @McpToolParam(description = "节点数上限（仅截断输出，图仍从全库构建），默认 1000，最大 5000", required = false) Integer limit) {
         return McpToolSupport.call(objectMapper, "图导出", () -> {
             ChunkGraph.BuildResult full = ChunkGraph.build(chunkCatalog.listChunks(null));
             int effectiveLimit = limit == null ? 1000 : Math.max(1, Math.min(5000, limit));

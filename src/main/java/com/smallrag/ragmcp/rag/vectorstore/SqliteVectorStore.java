@@ -43,15 +43,29 @@ public class SqliteVectorStore implements VectorStore {
     private final int dimension;
     private final EmbeddingModel embeddingModel;
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private final ReentrantLock writeLock = new ReentrantLock();
+    private final ReentrantLock writeLock;
 
     /** IN 删除分批大小：避免超长 id 列表触达 SQLite 变量上限（重建清空路径可达数万） */
     private static final int DELETE_BATCH_SIZE = 500;
 
+    /**
+     * 独立使用（测试 / 单组件）时自带私有写锁。
+     */
     public SqliteVectorStore(RagProperties properties, EmbeddingModel embeddingModel) {
+        this(properties, embeddingModel, new ReentrantLock());
+    }
+
+    /**
+     * @param writeLock 与其他写路径（{@link SqliteDocumentPointsPort}）共享的写锁，
+     *                  由 {@code SqliteVectorStoreConfig} 注入，保证同一 SQLite 文件的
+     *                  进程内写操作串行化
+     */
+    public SqliteVectorStore(RagProperties properties, EmbeddingModel embeddingModel,
+            ReentrantLock writeLock) {
         this.path = properties.getVectorStore().getSqlite().getPath();
         this.dimension = properties.getVectorStore().getSqlite().getDimension();
         this.embeddingModel = embeddingModel;
+        this.writeLock = writeLock;
     }
 
     /**
@@ -61,7 +75,6 @@ public class SqliteVectorStore implements VectorStore {
      */
     public void ensureReady() {
         try (Connection connection = SqliteSupport.open(path)) {
-            SqliteSupport.ensureSchema(connection);
             verifyDimension(connection);
         } catch (SQLException e) {
             throw new IllegalStateException("SQLite 初始化失败: " + path + "，原因=" + e.getMessage(), e);
@@ -92,7 +105,6 @@ public class SqliteVectorStore implements VectorStore {
         }
         writeLock.lock();
         try (Connection connection = SqliteSupport.open(path)) {
-            SqliteSupport.ensureSchema(connection);
             connection.setAutoCommit(false);
             try (PreparedStatement insert = connection.prepareStatement(
                     "INSERT OR REPLACE INTO small_rag_chunks"
@@ -143,7 +155,6 @@ public class SqliteVectorStore implements VectorStore {
         }
         writeLock.lock();
         try (Connection connection = SqliteSupport.open(path)) {
-            SqliteSupport.ensureSchema(connection);
             for (int from = 0; from < idList.size(); from += DELETE_BATCH_SIZE) {
                 List<String> chunk = idList.subList(from,
                         Math.min(idList.size(), from + DELETE_BATCH_SIZE));
@@ -172,7 +183,6 @@ public class SqliteVectorStore implements VectorStore {
         List<SqliteFilters.Eq> pushdown = SqliteFilters.extractPushdown(filterExpression);
         writeLock.lock();
         try (Connection connection = SqliteSupport.open(path)) {
-            SqliteSupport.ensureSchema(connection);
             if (pushdown != null && !pushdown.isEmpty()) {
                 try (PreparedStatement delete = connection.prepareStatement(
                         "DELETE FROM small_rag_chunks WHERE " + SqliteFilters.pushdownWhere(pushdown))) {
@@ -246,7 +256,6 @@ public class SqliteVectorStore implements VectorStore {
         PriorityQueue<ScoredDocument> top = new PriorityQueue<>(worstFirst);
         long sequence = 0;
         try (Connection connection = SqliteSupport.open(path)) {
-            SqliteSupport.ensureSchema(connection);
             try (PreparedStatement select = connection.prepareStatement(sql.toString())) {
                 if (pushdown != null && !pushdown.isEmpty()) {
                     bindEq(select, pushdown);
@@ -362,7 +371,6 @@ public class SqliteVectorStore implements VectorStore {
      */
     public long countChunks() {
         try (Connection connection = SqliteSupport.open(path)) {
-            SqliteSupport.ensureSchema(connection);
             try (PreparedStatement select = connection.prepareStatement(
                     "SELECT COUNT(*) FROM small_rag_chunks");
                  ResultSet rows = select.executeQuery()) {
@@ -378,7 +386,6 @@ public class SqliteVectorStore implements VectorStore {
      */
     public long countOrphanParents() {
         try (Connection connection = SqliteSupport.open(path)) {
-            SqliteSupport.ensureSchema(connection);
             try (Statement statement = connection.createStatement();
                  ResultSet rows = statement.executeQuery("""
                          SELECT COUNT(*) FROM small_rag_chunks p

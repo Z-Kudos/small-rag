@@ -9,6 +9,8 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * SQLite 支持工具：连接（WAL + busy_timeout）、schema 创建与向量编解码。
@@ -24,15 +26,25 @@ public final class SqliteSupport {
     static final String META_KEY_BACKEND = "backend_type";
     static final String META_KEY_DIMENSION = "dimension";
 
+    /**
+     * 本进程内已建好 schema 的数据库路径（规范化绝对路径）。
+     *
+     * <p>每个操作都会新开连接，按连接缓存不会命中；schema 只用
+     * {@code CREATE ... IF NOT EXISTS} 创建且从不删除，因此按路径缓存到进程结束是安全的。
+     * 多进程共享同一文件时仍由 IF NOT EXISTS 保证幂等。
+     */
+    private static final Set<String> SCHEMA_READY = ConcurrentHashMap.newKeySet();
+
     private SqliteSupport() {
     }
 
     /**
-     * 打开一个 SQLite 连接并开启 WAL / busy_timeout。
+     * 打开一个 SQLite 连接：配置 PRAGMA（WAL / busy_timeout 等）并确保 schema 已创建
+     * （同一路径在本进程内只执行一次 DDL）。
      *
      * @param path 数据库文件路径（{@code :memory:} 可用，但每连接私有库，仅适合探活）
      * @return 已配置的连接
-     * @throws IllegalStateException 无法打开时
+     * @throws IllegalStateException 无法打开或初始化失败时
      */
     public static Connection open(String path) {
         if (path == null || path.isBlank()) {
@@ -44,15 +56,11 @@ public final class SqliteSupport {
                 Files.createDirectories(parent);
             }
             Connection connection = DriverManager.getConnection("jdbc:sqlite:" + path);
-            try (Statement pragma = connection.createStatement()) {
-                pragma.execute("PRAGMA journal_mode=WAL");
-                pragma.execute("PRAGMA busy_timeout=5000");
-                pragma.execute("PRAGMA foreign_keys=ON");
-                // 内存优化：限制页面缓存约 4MB，禁用 mmap，避免 native 内存随数据规模膨胀
-                pragma.execute("PRAGMA cache_size=-4000");
-                pragma.execute("PRAGMA mmap_size=0");
+            try {
+                configure(connection);
+                ensureSchema(connection, path);
             } catch (Exception e) {
-                // PRAGMA 失败必须关连接，否则 WAL 文件锁残留
+                // 初始化失败必须关连接，否则 WAL 文件锁残留
                 try {
                     connection.close();
                 } catch (Exception ignored) {
@@ -67,12 +75,59 @@ public final class SqliteSupport {
     }
 
     /**
-     * 创建 schema（幂等）。
+     * 配置连接的 PRAGMA（顺序敏感，见方法体注释）。
      *
      * @param connection 已打开的连接
+     * @throws SQLException PRAGMA 执行失败时
+     */
+    static void configure(Connection connection) throws SQLException {
+        try (Statement pragma = connection.createStatement()) {
+            // busy_timeout 必须先于 journal_mode=WAL：切换到 WAL 需要短暂独占锁，
+            // 未设置 busy_timeout 时并发打开会立刻 SQLITE_BUSY。
+            pragma.execute("PRAGMA busy_timeout=5000");
+            pragma.execute("PRAGMA journal_mode=WAL");
+            // WAL 下的常用取舍：提交不再每次 fsync，崩溃最多丢最后一个事务
+            pragma.execute("PRAGMA synchronous=NORMAL");
+            pragma.execute("PRAGMA foreign_keys=ON");
+            // 内存优化：限制页面缓存约 4MB，禁用 mmap，避免 native 内存随数据规模膨胀
+            pragma.execute("PRAGMA cache_size=-4000");
+            pragma.execute("PRAGMA mmap_size=0");
+        }
+    }
+
+    /**
+     * 创建 schema（幂等）。同一数据库路径在本进程内只执行一次 DDL。
+     *
+     * <p>内存库（{@code :memory:} / {@code mode=memory}）每连接都是独立库，不参与缓存。
+     * DDL 失败不入缓存，下次调用会重试。
+     *
+     * @param connection 已打开的连接
+     * @param path       数据库路径（用于缓存，可相对）
      * @throws SQLException DDL 失败时
      */
-    public static void ensureSchema(Connection connection) throws SQLException {
+    static void ensureSchema(Connection connection, String path) throws SQLException {
+        if (isMemoryDatabase(path)) {
+            createSchema(connection);
+            return;
+        }
+        String key = Paths.get(path).toAbsolutePath().normalize().toString();
+        if (SCHEMA_READY.contains(key)) {
+            return;
+        }
+        synchronized (SCHEMA_READY) {
+            if (SCHEMA_READY.contains(key)) {
+                return;
+            }
+            createSchema(connection);
+            SCHEMA_READY.add(key);
+        }
+    }
+
+    private static boolean isMemoryDatabase(String path) {
+        return ":memory:".equals(path) || (path != null && path.contains("mode=memory"));
+    }
+
+    private static void createSchema(Connection connection) throws SQLException {
         try (Statement statement = connection.createStatement()) {
             statement.execute("""
                     CREATE TABLE IF NOT EXISTS small_rag_chunks (

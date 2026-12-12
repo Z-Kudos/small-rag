@@ -1,13 +1,21 @@
 package com.smallrag.ragmcp.config;
 
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.grpc.Collections.CollectionInfo;
 import io.qdrant.client.grpc.Collections.CollectionParams;
 import io.qdrant.client.grpc.Collections.Distance;
+import io.qdrant.client.grpc.Collections.PayloadSchemaType;
 import io.qdrant.client.grpc.Collections.VectorParams;
 import io.qdrant.client.grpc.Collections.VectorsConfig;
 import lombok.extern.slf4j.Slf4j;
 
+import java.time.Duration;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -31,9 +39,18 @@ class QdrantCollectionManager {
     /** 连接类失败后的后台重试间隔。 */
     static final long RETRY_INTERVAL_MS = 30_000L;
 
+    /** 过滤 / 图查询依赖的 payload 字段：统一建 keyword 索引。 */
+    static final List<String> PAYLOAD_INDEX_FIELDS = List.of("doc_id", "parent_id", "heading_path");
+
     private final QdrantClient client;
     private final QdrantProperties properties;
     private final ScheduledExecutorService retryScheduler;
+
+    /**
+     * 本进程内已确认存在的 payload 索引（{@code collection + '\0' + field}）。
+     * 避免每次 ensure / 重试都重复发起 RPC；进程重启后由 “already exists” 分支重新填充。
+     */
+    private final Set<String> ensuredPayloadIndexes = ConcurrentHashMap.newKeySet();
 
     QdrantCollectionManager(QdrantClient client, QdrantProperties properties) {
         this(client, properties, Executors.newSingleThreadScheduledExecutor(runnable -> {
@@ -82,6 +99,7 @@ class QdrantCollectionManager {
                 createCollection(collection, timeout);
             }
             validateDimension(collection, timeout);
+            ensurePayloadIndexes(collection, timeout);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Qdrant 集合初始化被中断: collection=" + collection, e);
@@ -123,6 +141,47 @@ class QdrantCollectionManager {
                             + "或改用新集合名 / 重建集合并全量重建索引。",
                     collection, actual, properties.getDimension()));
         }
+    }
+
+    /**
+     * 幂等创建过滤字段的 keyword payload 索引。
+     *
+     * <p>已存在的索引由 Qdrant 返回 already-exists 错误：视为成功并记住，
+     * 每个字段每个进程只告警/记录一次；其他错误（连接类）沿用 ensure 的
+     * 重试语义向上抛出。
+     */
+    private void ensurePayloadIndexes(String collection, long timeout)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        for (String field : PAYLOAD_INDEX_FIELDS) {
+            String key = collection + '\0' + field;
+            if (ensuredPayloadIndexes.contains(key)) {
+                continue;
+            }
+            try {
+                client.createPayloadIndexAsync(collection, field, PayloadSchemaType.Keyword,
+                        null, false, null, Duration.ofMillis(timeout))
+                        .get(timeout, TimeUnit.MILLISECONDS);
+                ensuredPayloadIndexes.add(key);
+                log.info("Qdrant payload 索引就绪: collection={}, field={}, type=keyword", collection, field);
+            } catch (ExecutionException e) {
+                if (isAlreadyExists(e)) {
+                    ensuredPayloadIndexes.add(key);
+                    log.info("Qdrant payload 索引已存在，跳过: collection={}, field={}", collection, field);
+                    continue;
+                }
+                throw e;
+            }
+        }
+    }
+
+    private static boolean isAlreadyExists(ExecutionException e) {
+        Throwable cause = e.getCause();
+        if (cause instanceof StatusRuntimeException status
+                && status.getStatus().getCode() == Status.Code.ALREADY_EXISTS) {
+            return true;
+        }
+        String message = cause == null ? e.getMessage() : cause.getMessage();
+        return message != null && message.toLowerCase(Locale.ROOT).contains("already exists");
     }
 
     private Integer readVectorSize(String collection, long timeout)

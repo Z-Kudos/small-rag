@@ -82,7 +82,6 @@ public class SqliteChunkCatalog implements ChunkCatalog {
     private List<ChunkSummary> query(String sql, StatementBinder binder) throws IllegalStateException {
         List<ChunkSummary> result = new ArrayList<>();
         try (Connection connection = SqliteSupport.open(path)) {
-            SqliteSupport.ensureSchema(connection);
             try (PreparedStatement select = connection.prepareStatement(sql)) {
                 binder.bind(select);
                 try (ResultSet rows = select.executeQuery()) {
