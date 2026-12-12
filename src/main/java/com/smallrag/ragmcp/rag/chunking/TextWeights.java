@@ -98,7 +98,8 @@ public final class TextWeights {
     /**
      * 从 endIndex 向前累计，返回包含的最早字符下标（后缀权重不超过 maxWeight）。
      *
-     * <p>按 code point 回退，不会把代理对拆成两半。
+     * <p>按 code point 回退；在 code point 对齐（合法）的 endIndex 下不会把代理对拆成两半。
+     * 若 endIndex 落在代理对中间，返回边界不做修正，由调用方保证传入合法下标。
      */
     public static int fitCharsBefore(String text, int endIndex, double maxWeight) {
         if (text == null || maxWeight <= 0d) {

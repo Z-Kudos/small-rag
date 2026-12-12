@@ -2,7 +2,7 @@
 title: DEV-MEMORY
 status: done
 version: 0.0.6
-updated: 2026-12-11
+updated: 2026-12-12
 owners: [zjk]
 related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 ---
@@ -77,7 +77,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 ### 4.3 重建任务与单机互斥
 
 - `rag_rebuild` 与 `rag_reindex`（不传 id）为异步任务；单篇 `rag_reindex(documentId)` 同步。
-- `IndexActivityGuard`：进程内 `AtomicReference<String>` owner 标记，`tryAcquire` CAS、`release` 按 label 内容比较；串行化重建与目录导入。
+- `IndexActivityGuard`：进程内 `AtomicReference<Holder(label, Lease)>` owner 标记，`tryAcquire` CAS、`release` 按租约引用比较（ABA 安全）；串行化重建与目录导入。
 - `ReindexTaskService`：每任务独立 daemon 线程 + 单任务互斥 + 保留最近 20 个快照。
 - 状态持久化：`ReindexStateStore` + 后端（Qdrant：`QdrantReindexStateBackend` 写 `<collection>_reindex_state`，1 维哑向量 + JSON payload；sqlite：`SqliteReindexStateBackend` 写同一 db 的 `reindex_state` 表）只保存快照与 `cleared` / `completedDocumentIds` 检查点。
 - 重启：未完成任务标 `interrupted` 并自动持有活动锁；`REINDEX_RESUME_ON_STARTUP=true` 自动续接，否则等 `rag_task_resume` / `rag_task_cancel`。

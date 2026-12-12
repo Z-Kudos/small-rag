@@ -2,7 +2,7 @@
 title: ROADMAP
 status: done
 version: 0.0.6
-updated: 2026-12-11
+updated: 2026-12-12
 owners: [zjk]
 related: [docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-retention.md, DEV-MEMORY.md]
 ---

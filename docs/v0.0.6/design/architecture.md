@@ -2,7 +2,7 @@
 title: v0.0.6 架构与设计要点（CI/CD、标签、有效期、内存）
 status: draft
 version: 0.0.6
-updated: 2026-12-11
+updated: 2026-12-12
 owners: [zjk]
 template: docs/templates/design.md
 related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-retention.md]
@@ -16,7 +16,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 
 - 背景：v0.0.5 已发布并冻结；本版本补齐工程化与数据治理能力，并在设计优化中调整切分口径（overlap 统一为全宽当量、SEMANTIC 签名纳入 Embedding 模型身份、TextWeights 按 code point 计量），签名升 `v0.0.6-r3`。
 - 范围：双平台 CI/CD、文档分类 / 标签与过滤、向量数据有效期、运行时内存治理、版本切换与文档治理。
-- 不做：改切分算法、调用 Chat 模型、引入 Spring Cloud、镜像体积优化。
+- 不做：改切分策略/结构、调用 Chat 模型、引入 Spring Cloud、镜像体积优化；长度度量修订见 v0.0.6-r3。
 
 ## 2. 约束
 

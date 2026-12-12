@@ -2,7 +2,7 @@
 title: v0.0.6 CI/CD、分类标签、有效期与内存优化规划
 status: implementing
 version: 0.0.6
-updated: 2026-12-11
+updated: 2026-12-12
 owners: [zjk]
 template: docs/templates/plan.md
 related: [ROADMAP.md, DEV-MEMORY.md, docs/v0.0.6/adr/0001-ci-tagging-and-retention.md, docs/v0.0.6/design/architecture.md, docs/v0.0.6/design/limitations.md]
