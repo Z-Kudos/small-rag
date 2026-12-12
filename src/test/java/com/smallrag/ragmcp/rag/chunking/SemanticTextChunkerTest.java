@@ -1,14 +1,18 @@
 package com.smallrag.ragmcp.rag.chunking;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.ai.embedding.EmbeddingModel;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -26,6 +30,18 @@ class SemanticTextChunkerTest {
         return model;
     }
 
+    /**
+     * 按句子文本返回可控向量：同向句子相似度为 1，正交句子相似度为 0。
+     */
+    private static EmbeddingModel vectorByText(Map<String, float[]> vectors) {
+        EmbeddingModel model = mock(EmbeddingModel.class);
+        when(model.embed(anyList())).thenAnswer(invocation -> {
+            List<String> texts = invocation.getArgument(0);
+            return texts.stream().map(text -> vectors.get(text).clone()).toList();
+        });
+        return model;
+    }
+
     @Test
     void englishSentencesAreJoinedWithSpaceNotGlued() {
         List<String> chunks = SemanticTextChunker.chunk(
@@ -34,6 +50,110 @@ class SemanticTextChunkerTest {
 
         assertThat(chunks).hasSize(1);
         assertThat(chunks.get(0)).contains("Hello world. Next sentence here. Third one follows.");
+    }
+
+    @Test
+    void lowSimilaritySplitsEvenWhenMinCharsIsZero() {
+        EmbeddingModel model = vectorByText(Map.of(
+                "甲甲甲甲甲。", new float[]{1f, 0f},
+                "乙乙乙乙乙。", new float[]{0f, 1f}));
+
+        List<String> chunks = SemanticTextChunker.chunk(
+                "甲甲甲甲甲。乙乙乙乙乙。", model, 800, 0, 0.5d, 64);
+
+        // 区分度：删掉 merge 中的 semanticBreak 或把阈值比较反向，此断言都会失败
+        assertThat(chunks).containsExactly("甲甲甲甲甲。", "乙乙乙乙乙。");
+    }
+
+    @Test
+    void paragraphBoundarySplitsWhenCurrentChunkReachesMinChars() {
+        EmbeddingModel model = vectorByText(Map.of(
+                "甲甲甲甲。", new float[]{1f, 0f},
+                "乙乙乙乙。", new float[]{1f, 0f}));
+
+        List<String> chunks = SemanticTextChunker.chunk(
+                "甲甲甲甲。\n\n乙乙乙乙。", model, 800, 2, 0.0d, 64);
+
+        // 区分度：去掉 paragraphBreak && currentWeight >= minChars 分支会合并为一块
+        assertThat(chunks).containsExactly("甲甲甲甲。", "乙乙乙乙。");
+    }
+
+    @Test
+    void shortParagraphsMergeAcrossBoundaryKeepingBlankLine() {
+        EmbeddingModel model = vectorByText(Map.of(
+                "甲甲甲甲。", new float[]{1f, 0f},
+                "乙乙乙乙。", new float[]{1f, 0f}));
+
+        List<String> chunks = SemanticTextChunker.chunk(
+                "甲甲甲甲。\n\n乙乙乙乙。", model, 800, 100, 0.0d, 64);
+
+        // 区分度：跨段合并不保留 "\n\n"（用空格或直接拼接）时此断言失败
+        assertThat(chunks).containsExactly("甲甲甲甲。\n\n乙乙乙乙。");
+    }
+
+    @Test
+    void mergedChunkRespectsMaxChars() {
+        EmbeddingModel model = vectorByText(Map.of(
+                "甲甲。", new float[]{1f, 0f},
+                "乙乙。", new float[]{1f, 0f},
+                "丙丙。", new float[]{1f, 0f}));
+
+        List<String> chunks = SemanticTextChunker.chunk(
+                "甲甲。乙乙。丙丙。", model, 8, 0, 0.0d, 64);
+
+        // 区分度：忽略 exceedsMax 时第一块权重为 9（> 8）
+        assertThat(chunks).containsExactly("甲甲。乙乙。", "丙丙。");
+        assertThat(chunks).allSatisfy(chunk ->
+                assertThat(TextWeights.weight(chunk)).isLessThanOrEqualTo(8));
+    }
+
+    @Test
+    void shortTailIsMergedIntoPreviousChunk() {
+        EmbeddingModel model = vectorByText(Map.of(
+                "甲甲甲甲甲甲甲甲。", new float[]{1f, 0f},
+                "乙。", new float[]{1f, 0f}));
+
+        List<String> chunks = SemanticTextChunker.chunk(
+                "甲甲甲甲甲甲甲甲。\n\n乙。", model, 800, 5, 0.0d, 64);
+
+        // 区分度：删除 mergeTail 后这里得到两块（尾块权重 2 < minChars 5）
+        assertThat(chunks).containsExactly("甲甲甲甲甲甲甲甲。\n\n乙。");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void batchSizeOneEmbedsEachSentenceSeparatelyAndKeepsOrder() {
+        EmbeddingModel model = vectorByText(Map.of(
+                "甲。", new float[]{1f, 0f},
+                "乙。", new float[]{1f, 0f},
+                "丙。", new float[]{1f, 0f}));
+
+        List<String> chunks = SemanticTextChunker.chunk(
+                "甲。乙。丙。", model, 800, 0, 0.0d, 1);
+
+        assertThat(chunks).containsExactly("甲。乙。丙。");
+        ArgumentCaptor<List<String>> batches = ArgumentCaptor.forClass(List.class);
+        // 区分度：embedAll 忽略 batchSize（一次请求全部句子）时 times(3) 失败；
+        // subList 边界错误时 captures 的内容与顺序失败
+        verify(model, times(3)).embed(batches.capture());
+        assertThat(batches.getAllValues())
+                .containsExactly(List.of("甲。"), List.of("乙。"), List.of("丙。"));
+    }
+
+    @Test
+    void chunkFailsWhenEmbeddingReturnsFewerVectorsThanSentences() {
+        EmbeddingModel model = mock(EmbeddingModel.class);
+        when(model.embed(anyList())).thenAnswer(invocation -> {
+            List<String> texts = invocation.getArgument(0);
+            return texts.stream().limit(texts.size() - 1L)
+                    .map(text -> new float[]{1f, 0f}).toList();
+        });
+
+        // 区分度：去掉 embedAll 的向量数量校验后，merge 会在 vectors.get(1) 抛 IndexOutOfBounds
+        assertThatThrownBy(() -> SemanticTextChunker.chunk(
+                "甲。乙。", model, 800, 0, 0.0d, 64))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("向量数量");
     }
 
     @Test

@@ -19,6 +19,56 @@ class TextChunkerTest {
                 .allSatisfy(chunk -> assertThat(TextWeights.weight(chunk)).isLessThanOrEqualTo(800));
     }
 
+    /**
+     * 每字符唯一的 CJK 文本：任意等长的后缀/前缀只在对应区间相等，
+     * 因此“相邻块共享重叠后缀”的断言具备区分度。
+     */
+    private static String distinctCjk(int length) {
+        StringBuilder text = new StringBuilder(length);
+        for (int i = 0; i < length; i++) {
+            text.append((char) (0x4E00 + i));
+        }
+        return text.toString();
+    }
+
+    @Test
+    void overlapIsVisibleAsSharedSuffixBetweenAdjacentChunks() {
+        String text = distinctCjk(2000);
+
+        List<String> withOverlap = TextChunker.chunk(text, 800, 100);
+
+        assertThat(withOverlap).hasSize(3);
+        // 第二块从 700 开始：与第一块的 100 权重后缀完全重合
+        assertThat(withOverlap.get(1)).isEqualTo(text.substring(700, 1500));
+        assertThat(withOverlap.get(2)).isEqualTo(text.substring(1400));
+        // 区分度：若 overlap 被忽略，第二块应从 800 开始
+        assertThat(TextChunker.chunk(text, 800, 0).get(1))
+                .isEqualTo(text.substring(800, 1600));
+    }
+
+    @Test
+    void surrogatePairBoundariesAreNeverSplit() {
+        String text = "😀".repeat(1000);
+
+        for (int overlap : new int[] {0, 2}) {
+            List<String> chunks = TextChunker.chunk(text, 10, overlap);
+            assertThat(chunks).hasSizeGreaterThan(1);
+            assertThat(chunks).allSatisfy(chunk -> {
+                assertThat(chunk).isNotEmpty();
+                // 区分度：按 char 而不是 code point 计权/推进时，切点会落在代理对中间
+                assertThat(Character.isLowSurrogate(chunk.charAt(0))).isFalse();
+                assertThat(Character.isHighSurrogate(chunk.charAt(chunk.length() - 1))).isFalse();
+                assertThat(chunk.codePoints()
+                        .noneMatch(cp -> cp >= Character.MIN_SURROGATE && cp <= Character.MAX_SURROGATE))
+                        .isTrue();
+                assertThat(chunk.length() % 2).isZero();
+            });
+            if (overlap == 0) {
+                assertThat(String.join("", chunks)).isEqualTo(text);
+            }
+        }
+    }
+
     @Test
     void englishCharactersWeightQuarterSoSameConfigYieldsFewerChunks() {
         // 8000 个拉丁字符权重 2000，与 2000 个中文字符等价

@@ -23,12 +23,14 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.time.Duration;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -42,11 +44,18 @@ import static org.mockito.Mockito.when;
 
 /**
  * {@link ChunkCatalog} 双后端（SQLite 真库 / Qdrant mock gRPC）查询契约测试：
- * {@code findByPointId}、{@code findByParentId}、{@code findByHeadingPath}。
+ * {@code listChunks}、{@code findByPointId}、{@code findByParentId}、{@code findByHeadingPath}
+ * 及读取失败路径。
  *
  * @author zjk
  */
 class ChunkCatalogTest {
+
+    /** point id 在真实后端恒为 UUID 字符串，样例同样使用 UUID 避免假警报。 */
+    private static final String P1 = "11111111-1111-4111-8111-111111111111";
+    private static final String C1 = "22222222-2222-4222-8222-222222222222";
+    private static final String C2 = "33333333-3333-4333-8333-333333333333";
+    private static final String C3 = "44444444-4444-4444-8444-444444444444";
 
     @TempDir
     Path tempDir;
@@ -86,25 +95,25 @@ class ChunkCatalogTest {
         SqliteVectorStore store = new SqliteVectorStore(properties(8), model);
         store.ensureReady();
         store.add(List.of(
-                document("p1", "doc-1", "parent", "doc-1#p0", "指南 > 安装"),
-                document("c1", "doc-1", "child", "doc-1#p0", "指南 > 安装"),
-                document("c2", "doc-2", "child", "doc-2#p0", "指南 > 安装"),
-                document("c3", "doc-1", "child", "doc-1#p1", "指南 > 使用")));
+                document(P1, "doc-1", "parent", "doc-1#p0", "指南 > 安装"),
+                document(C1, "doc-1", "child", "doc-1#p0", "指南 > 安装"),
+                document(C2, "doc-2", "child", "doc-2#p0", "指南 > 安装"),
+                document(C3, "doc-1", "child", "doc-1#p1", "指南 > 使用")));
         SqliteChunkCatalog catalog = new SqliteChunkCatalog(dbPath);
 
-        assertThat(catalog.findByPointId("c1"))
-                .get().extracting(ChunkSummary::pointId).isEqualTo("c1");
+        assertThat(catalog.findByPointId(C1))
+                .get().extracting(ChunkSummary::pointId).isEqualTo(C1);
         assertThat(catalog.findByPointId("missing")).isEmpty();
         assertThat(catalog.findByParentId("doc-1#p0"))
                 .extracting(ChunkSummary::pointId)
-                .containsExactlyInAnyOrder("p1", "c1");
+                .containsExactlyInAnyOrder(P1, C1);
         assertThat(catalog.findByParentId("missing")).isEmpty();
         assertThat(catalog.findByHeadingPath("doc-1", "指南 > 安装"))
                 .extracting(ChunkSummary::pointId)
-                .containsExactlyInAnyOrder("p1", "c1");
+                .containsExactlyInAnyOrder(P1, C1);
         assertThat(catalog.findByHeadingPath(null, "指南 > 安装"))
                 .extracting(ChunkSummary::pointId)
-                .containsExactlyInAnyOrder("p1", "c1", "c2");
+                .containsExactlyInAnyOrder(P1, C1, C2);
         assertThat(catalog.findByHeadingPath("doc-1", "不存在")).isEmpty();
     }
 
@@ -132,6 +141,136 @@ class ChunkCatalogTest {
 
         // metadata 不是合法 JSON 时按未命中处理，不得抛 SQLite malformed JSON
         assertThat(catalog.findByHeadingPath("doc-1", "指南 > 安装")).isEmpty();
+    }
+
+    @Test
+    void sqliteListChunksFiltersByDocIdAndTreatsBlankAsAll() {
+        EmbeddingModel model = TestEmbeddingModels.hashing(8);
+        SqliteVectorStore store = new SqliteVectorStore(properties(8), model);
+        store.ensureReady();
+        store.add(List.of(
+                document(P1, "doc-1", "parent", "doc-1#p0", "指南 > 安装"),
+                document(C1, "doc-1", "child", "doc-1#p0", "指南 > 安装"),
+                document(C2, "doc-2", "child", "doc-2#p0", null)));
+        SqliteChunkCatalog catalog = new SqliteChunkCatalog(dbPath);
+
+        // 区分度：listChunks 忽略 docId 过滤时按文档的断言失败；把 blank 当普通值时 hasSize(3) 失败
+        assertThat(catalog.listChunks(null)).extracting(ChunkSummary::pointId)
+                .containsExactlyInAnyOrder(P1, C1, C2);
+        assertThat(catalog.listChunks(" ")).extracting(ChunkSummary::pointId)
+                .containsExactlyInAnyOrder(P1, C1, C2);
+        assertThat(catalog.listChunks("doc-1")).extracting(ChunkSummary::pointId)
+                .containsExactlyInAnyOrder(P1, C1);
+        assertThat(catalog.listChunks("doc-1")).allSatisfy(summary ->
+                assertThat(summary.metadata()).containsEntry("doc_id", "doc-1"));
+        assertThat(catalog.listChunks("missing")).isEmpty();
+    }
+
+    @Test
+    void sqliteListChunksWrapsReadFailure() throws Exception {
+        // 合法 SQLite 文件但表结构不完整：读取 content 列时 SQLException 必须包装为 IllegalStateException
+        try (Connection connection = SqliteSupport.open(dbPath);
+             PreparedStatement create = connection.prepareStatement(
+                     "CREATE TABLE small_rag_chunks (id TEXT PRIMARY KEY, metadata TEXT NOT NULL,"
+                             + " embedding BLOB NOT NULL, dimension INTEGER NOT NULL,"
+                             + " doc_id TEXT, chunk_type TEXT, parent_id TEXT, created_at TEXT NOT NULL)")) {
+            create.executeUpdate();
+        }
+        SqliteChunkCatalog catalog = new SqliteChunkCatalog(dbPath);
+
+        assertThatThrownBy(() -> catalog.listChunks(null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("SQLite 枚举 chunk 失败");
+    }
+
+    @Test
+    void qdrantListChunksSendsDocFilterAndMapsPayload() throws Exception {
+        QdrantClient client = mock(QdrantClient.class);
+        UUID pointId = UUID.randomUUID();
+        when(client.scrollAsync(any(ScrollPoints.class))).thenReturn(Futures.immediateFuture(
+                ScrollResponse.newBuilder()
+                        .addResult(qdrantPoint(pointId, "doc-1", "doc-1#p0", "指南 > 安装"))
+                        .build()));
+        QdrantChunkCatalog catalog = new QdrantChunkCatalog(client, new QdrantProperties());
+
+        List<ChunkSummary> all = catalog.listChunks(null);
+        List<ChunkSummary> blank = catalog.listChunks(" ");
+        List<ChunkSummary> filtered = catalog.listChunks("doc-1");
+
+        assertThat(all).singleElement().satisfies(summary -> {
+            assertThat(summary.pointId()).isEqualTo(pointId.toString());
+            assertThat(summary.text()).isEqualTo("正文");
+            assertThat(summary.metadata()).containsEntry("doc_id", "doc-1");
+        });
+        assertThat(blank).hasSameSizeAs(all);
+        assertThat(filtered).hasSize(1);
+
+        ArgumentCaptor<ScrollPoints> requests = ArgumentCaptor.forClass(ScrollPoints.class);
+        verify(client, times(3)).scrollAsync(requests.capture());
+        // 区分度：blank 被当作普通 docId 时第二页会带 doc_id=" " 过滤器
+        assertThat(requests.getAllValues().get(0).hasFilter()).isFalse();
+        assertThat(requests.getAllValues().get(1).hasFilter()).isFalse();
+        assertThat(keywordConditions(requests.getAllValues().get(2).getFilter()))
+                .containsExactly(Map.entry("doc_id", "doc-1"));
+    }
+
+    @Test
+    void qdrantListChunksWrapsReadFailure() {
+        QdrantClient client = mock(QdrantClient.class);
+        when(client.scrollAsync(any(ScrollPoints.class)))
+                .thenReturn(Futures.immediateFailedFuture(new IllegalStateException("qdrant down")));
+        QdrantChunkCatalog catalog = new QdrantChunkCatalog(client, new QdrantProperties());
+
+        assertThatThrownBy(() -> catalog.listChunks(null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Qdrant 枚举 chunk 失败");
+    }
+
+    @Test
+    void qdrantFindByPointIdWrapsReadFailure() {
+        QdrantClient client = mock(QdrantClient.class);
+        when(client.retrieveAsync(anyString(), anyList(), eq(true), eq(false), isNull()))
+                .thenReturn(Futures.immediateFailedFuture(new IllegalStateException("qdrant down")));
+        QdrantChunkCatalog catalog = new QdrantChunkCatalog(client, new QdrantProperties());
+
+        assertThatThrownBy(() -> catalog.findByPointId(UUID.randomUUID().toString()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Qdrant 按 id 读取 chunk 失败");
+    }
+
+    @Test
+    void sqliteAndQdrantListChunksAreEquivalent() {
+        List<Document> documents = List.of(
+                document(P1, "doc-1", "parent", "doc-1#p0", "指南 > 安装"),
+                document(C1, "doc-1", "child", "doc-1#p0", "指南 > 安装"),
+                document(C2, "doc-2", "child", "doc-2#p0", null));
+        EmbeddingModel model = TestEmbeddingModels.hashing(8);
+        SqliteVectorStore store = new SqliteVectorStore(properties(8), model);
+        store.ensureReady();
+        store.add(documents);
+        SqliteChunkCatalog sqlite = new SqliteChunkCatalog(dbPath);
+
+        QdrantClient client = mock(QdrantClient.class);
+        when(client.scrollAsync(any(ScrollPoints.class))).thenAnswer(invocation -> {
+            ScrollPoints request = invocation.getArgument(0);
+            Map<String, String> conditions = request.hasFilter()
+                    ? keywordConditions(request.getFilter()) : Map.of();
+            List<RetrievedPoint> matching = documents.stream()
+                    .filter(document -> matchesConditions(document, conditions))
+                    .map(ChunkCatalogTest::qdrantPoint)
+                    .toList();
+            return Futures.immediateFuture(
+                    ScrollResponse.newBuilder().addAllResult(matching).build());
+        });
+        QdrantChunkCatalog qdrant = new QdrantChunkCatalog(client, new QdrantProperties());
+
+        // 同一数据集、同一查询在两个后端得到相同的摘要（id/正文/metadata）
+        assertThat(sortedById(qdrant.listChunks(null)))
+                .isEqualTo(sortedById(sqlite.listChunks(null)));
+        assertThat(sortedById(qdrant.listChunks("doc-1")))
+                .isEqualTo(sortedById(sqlite.listChunks("doc-1")));
+        assertThat(sortedById(qdrant.findByParentId("doc-1#p0")))
+                .isEqualTo(sortedById(sqlite.findByParentId("doc-1#p0")));
     }
 
     @Test
@@ -209,6 +348,33 @@ class ChunkCatalogTest {
             point.putPayload("heading_path", Value.newBuilder().setStringValue(headingPath).build());
         }
         return point.build();
+    }
+
+    private static RetrievedPoint qdrantPoint(Document document) {
+        RetrievedPoint.Builder point = RetrievedPoint.newBuilder()
+                .setId(PointIdFactory.id(UUID.fromString(document.getId())))
+                .putPayload("content", Value.newBuilder().setStringValue(document.getText()).build());
+        for (Map.Entry<String, Object> entry : document.getMetadata().entrySet()) {
+            point.putPayload(entry.getKey(),
+                    Value.newBuilder().setStringValue(String.valueOf(entry.getValue())).build());
+        }
+        return point.build();
+    }
+
+    private static boolean matchesConditions(Document document, Map<String, String> conditions) {
+        for (Map.Entry<String, String> condition : conditions.entrySet()) {
+            Object value = document.getMetadata().get(condition.getKey());
+            if (value == null || !String.valueOf(value).equals(condition.getValue())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static List<ChunkSummary> sortedById(List<ChunkSummary> summaries) {
+        return summaries.stream()
+                .sorted(Comparator.comparing(ChunkSummary::pointId))
+                .toList();
     }
 
     private static Map<String, String> keywordConditions(Filter filter) {
