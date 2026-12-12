@@ -105,5 +105,5 @@ related: [docs/v0.0.6/design/chat.md, docs/v0.0.6/design/design-optimization-2.m
 ## 7. Builder-check 裁决（2026-12-12）
 
 - **租约移交判定**：`isHeldByCurrentThread()` = `CURRENT.get() == holder.lease && lease.ownerThread == 当前线程`（ownerThread 随 `transferToCurrentThread()` 更新）。submit 线程在 worker 转交后即使 ThreadLocal 仍指向同一租约，也因 ownerThread≠自身而判定未持有，无需 detach API；worker 退出时解绑自身 ThreadLocal 并按令牌释放。
-- **Qdrant 钉版**：完整 digest `sha256:8429213d813aadfb69405529ed613147837a092610f25f73624403b5bc929182`，形式 `docker.io/qdrant/qdrant@sha256:<digest>`；范围 = Dockerfile ARG、compose build arg、publish-image 与 CIPipeline 默认值；`.env` 镜像站覆盖不钉。
+- **Qdrant 钉版**：完整 digest `sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649`（2026-12-12 本机 `podman images` 复核的 `docker.io/qdrant/qdrant:latest` 映像 digest；latest 可变，构建时若拉取失败以该 digest 为准并报告），形式 `docker.io/qdrant/qdrant@sha256:<digest>`；范围 = Dockerfile ARG、compose build arg、publish-image 与 CIPipeline 默认值；`.env` 镜像站覆盖不钉。
 - **TTL 标记失效**：跳过已删判定 = 标记存在 **且** 归档 `updatedAt` ≤ 标记时间（标记值即写入时刻）；重新入库（save/markIndexed 刷新 updatedAt）自动失效；标记键同步在 `RagService.baseMetadata` 中过滤，不进入向量 payload。
