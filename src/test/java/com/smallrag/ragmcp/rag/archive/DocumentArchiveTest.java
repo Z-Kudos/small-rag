@@ -1,14 +1,20 @@
 package com.smallrag.ragmcp.rag.archive;
 
 import com.smallrag.ragmcp.config.RagProperties;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
@@ -157,6 +163,31 @@ class DocumentArchiveTest {
 
         assertThat((Map<String, Object>) index.get("fingerprints"))
                 .containsOnlyKeys(firstId, secondId);
+    }
+
+    @Test
+    void runtimeUnwritableArchiveDegradesAfterFailure() throws Exception {
+        DocumentArchive archive = archive();
+        String documentId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+        Path documents = tempDir.resolve("documents");
+        archive.save(documentId, "第一篇原文", Map.of(), "signature-1");
+
+        Set<PosixFilePermission> original = Files.getPosixFilePermissions(documents);
+        try {
+            Files.setPosixFilePermissions(documents, PosixFilePermissions.fromString("r-xr-xr-x"));
+            Assumptions.assumeFalse(Files.isWritable(documents), "当前用户仍可写只读目录（如 root），跳过");
+
+            assertThatThrownBy(() -> archive.save(documentId, "第二篇原文", Map.of(), "signature-2"))
+                    .isInstanceOf(IllegalStateException.class);
+            assertThat(archive.isEnabled()).isFalse();
+
+            // 降级后静默跳过，不再反复失败；标志保留到进程重启
+            assertThatCode(() -> archive.save(documentId, "第三篇原文", Map.of(), "signature-3"))
+                    .doesNotThrowAnyException();
+            assertThat(archive.listAll()).isEmpty();
+        } finally {
+            Files.setPosixFilePermissions(documents, original);
+        }
     }
 
     private DocumentArchive archive() {

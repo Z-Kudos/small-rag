@@ -49,11 +49,25 @@ public final class TextWeights {
      * 从头累计，返回权重不超过 maxWeight 的最大字符数。
      */
     public static int fitChars(String text, double maxWeight) {
-        if (text == null || maxWeight <= 0d) {
+        return fitChars(text, 0, maxWeight);
+    }
+
+    /**
+     * 从 from 起累计，返回从 from 开始权重不超过 maxWeight 的最大字符数（相对计数）。
+     *
+     * <p>等价于 {@code fitChars(text.substring(from), maxWeight)}，但不做子串拷贝。
+     *
+     * @param text      原文
+     * @param from      起始下标（含）
+     * @param maxWeight 最大权重
+     * @return 从 from 起可容纳的字符数；越界或 maxWeight 非正时为 0
+     */
+    public static int fitChars(String text, int from, double maxWeight) {
+        if (text == null || maxWeight <= 0d || from < 0 || from >= text.length()) {
             return 0;
         }
         double acc = 0d;
-        int i = 0;
+        int i = from;
         while (i < text.length()) {
             double w = weightOf(text.charAt(i));
             if (acc + w > maxWeight) {
@@ -62,7 +76,7 @@ public final class TextWeights {
             acc += w;
             i++;
         }
-        return i;
+        return i - from;
     }
 
     /**

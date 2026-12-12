@@ -2,7 +2,7 @@
 title: v0.0.6 已知限制与风险
 status: draft
 version: 0.0.6
-updated: 2026-12-11
+updated: 2026-12-12
 owners: [zjk]
 template: docs/templates/design.md
 related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-retention.md]
@@ -50,6 +50,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 | R2 | 清理期间重建 / 目录导入被跳过 | 活动锁被占用 | 当轮不清理 | 下轮自动重试 |
 | R3 | `delete-archive=false` 时过期文档会重复进入统计 | 只删向量留归档 | 每轮重复触发删除调用，且重复占用 `max-documents-per-run` 配额——按 docId 排序靠前的过期文档可长期饿死后续文档 | 生产开启 `delete-archive=true` 或调大 TTL |
 | R4 | 无归档文档（归档目录不可写）无法 TTL | 归档降级关闭 | 向量不会被清理 | 保证归档目录可写 |
+| R5 | 归档运行期写入失败后标志降为禁用并保留到进程重启 | 运行中目录权限变化 / 磁盘故障 | 自动重切与 TTL 清理不可用，后续归档写入静默跳过 | 恢复目录可写后重启进程 |
 
 ### 内存
 

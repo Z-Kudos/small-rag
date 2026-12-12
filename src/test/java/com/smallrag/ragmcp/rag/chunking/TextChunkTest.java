@@ -34,4 +34,14 @@ class TextChunkTest {
         assertThatThrownBy(() -> chunk.metadata().put("c", 3))
                 .isInstanceOf(UnsupportedOperationException.class);
     }
+
+    @Test
+    void nullTextIsRejected() {
+        assertThatThrownBy(() -> new TextChunk(null, Map.of()))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("text 不能为 null");
+        // 空白串与空串允许：空行组修正确保纯空行内容不被丢弃
+        assertThat(new TextChunk("  ", Map.of()).text()).isEqualTo("  ");
+        assertThat(new TextChunk("", Map.of()).text()).isEmpty();
+    }
 }

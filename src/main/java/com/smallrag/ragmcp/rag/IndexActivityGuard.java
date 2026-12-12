@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * 进程内 owner 标记串行化。单实例部署不需要续租或跨进程锁。
  *
  * <p>获取成功后返回一次性 {@link Lease} 句柄；释放必须出示同一个句柄。
- * 内部按引用比较令牌而不是标签内容，因此过期持有者的重复释放不会误放
+ * 内部按租约引用比较而不是标签内容，因此过期持有者的重复释放不会误放
  * 同名标签的新持有者（ABA 防护）。
  *
  * @author zjk
@@ -37,12 +37,11 @@ public class IndexActivityGuard {
     private final AtomicReference<Holder> holder = new AtomicReference<>();
 
     /**
-     * 一次获取的活动锁凭据；令牌为本次获取新建的对象，只在同一实例上释放有效。
+     * 一次获取的活动锁凭据；释放按引用比较，只有同一实例能释放。
      */
     public static final class Lease {
 
         private final String label;
-        private final Object token = new Object();
 
         private Lease(String label) {
             this.label = label;

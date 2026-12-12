@@ -261,6 +261,29 @@ class SqliteVectorStoreTest {
     }
 
     @Test
+    void equalScoresKeepInsertionOrder() {
+        EmbeddingModel model = TestEmbeddingModels.fixed(new float[] { 1f, 0f, 0f });
+        SqliteVectorStore store = new SqliteVectorStore(properties(3), model);
+        store.ensureReady();
+        List<Document> documents = List.of(
+                document("d1", "child", "p1", "第一行"),
+                document("d2", "child", "p2", "第二行"),
+                document("d3", "child", "p3", "第三行"),
+                document("d4", "child", "p4", "第四行"));
+        store.add(documents);
+
+        List<Document> hits = store.similaritySearch(SearchRequest.builder()
+                .query("任意")
+                .topK(2)
+                .similarityThreshold(0.0)
+                .build());
+
+        // 分数完全相等时与旧稳定排序一致：按插入顺序取前 topK 个
+        assertThat(hits).extracting(Document::getId)
+                .containsExactly(documents.get(0).getId(), documents.get(1).getId());
+    }
+
+    @Test
     void cosineWithNaNComponentIsNegativeInfinity() {
         assertThat(SqliteSupport.cosineSimilarity(new float[]{Float.NaN, 1f}, new float[]{1f, 1f}))
                 .isEqualTo(Double.NEGATIVE_INFINITY);

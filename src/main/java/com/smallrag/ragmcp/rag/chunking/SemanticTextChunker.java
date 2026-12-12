@@ -109,14 +109,29 @@ public final class SemanticTextChunker {
             "vs.", "etc.", "e.g.", "i.e.", "Fig.", "fig.", "No.", "no.",
             "Vol.", "vol.", "approx.", "Approx.", "Inc.", "Ltd.", "Corp.");
 
-    private static boolean endsWithAbbreviation(String unit) {
-        String trimmed = unit.strip();
+    private static boolean endsWithAbbreviation(StringBuilder unit) {
         for (String abbreviation : ABBREVIATIONS) {
-            if (trimmed.endsWith(abbreviation)) {
+            if (endsWith(unit, abbreviation)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * 尾比对，避免 {@code unit.toString()} 全量拷贝。
+     */
+    private static boolean endsWith(CharSequence text, String suffix) {
+        int offset = text.length() - suffix.length();
+        if (offset < 0) {
+            return false;
+        }
+        for (int i = 0; i < suffix.length(); i++) {
+            if (text.charAt(offset + i) != suffix.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -138,7 +153,7 @@ public final class SemanticTextChunker {
             } else {
                 pending = new StringBuilder(sentence);
             }
-            if (!endsWithAbbreviation(pending.toString())) {
+            if (!endsWithAbbreviation(pending)) {
                 merged.add(pending.toString());
                 pending = null;
             }
@@ -187,7 +202,7 @@ public final class SemanticTextChunker {
             double threshold) {
         List<String> chunks = new ArrayList<>();
         StringBuilder current = new StringBuilder(units.get(0));
-        double currentWeight = TextWeights.weight(current.toString());
+        double currentWeight = TextWeights.weight(units.get(0));
         float[] centroidSum = vectors.get(0).clone();
         int currentParagraph = paragraphOf.get(0);
 
@@ -195,10 +210,12 @@ public final class SemanticTextChunker {
             String next = units.get(i);
             int paragraph = paragraphOf.get(i);
             boolean paragraphBreak = paragraph != currentParagraph;
+            boolean spaceBeforeNext = !paragraphBreak && needsSpace(current, next);
             double separatorWeight = paragraphBreak
                     ? TextWeights.weight("\n\n")
-                    : (needsSpace(current, next) ? TextWeights.NARROW : 0d);
-            boolean exceedsMax = currentWeight + separatorWeight + TextWeights.weight(next) > maxChars;
+                    : (spaceBeforeNext ? TextWeights.NARROW : 0d);
+            double nextWeight = TextWeights.weight(next);
+            boolean exceedsMax = currentWeight + separatorWeight + nextWeight > maxChars;
             boolean semanticBreak = !paragraphBreak
                     && currentWeight >= minChars
                     && cosine(centroidSum, vectors.get(i)) < threshold;
@@ -206,17 +223,17 @@ public final class SemanticTextChunker {
             if (exceedsMax || (paragraphBreak && currentWeight >= minChars) || semanticBreak) {
                 chunks.add(current.toString());
                 current = new StringBuilder(next);
-                currentWeight = TextWeights.weight(current.toString());
+                currentWeight = nextWeight;
                 centroidSum = vectors.get(i).clone();
             } else {
                 if (paragraphBreak) {
                     // 跨段合并（前一块不足 minChars）：保留段落间的空行
                     current.append("\n\n");
-                } else if (needsSpace(current, next)) {
+                } else if (spaceBeforeNext) {
                     current.append(' ');
                 }
                 current.append(next);
-                currentWeight = TextWeights.weight(current.toString());
+                currentWeight += separatorWeight + nextWeight;
                 for (int d = 0; d < centroidSum.length; d++) {
                     centroidSum[d] += vectors.get(i)[d];
                 }

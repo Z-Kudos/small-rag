@@ -385,6 +385,19 @@ class MarkdownChunkerTest {
     }
 
     @Test
+    void oversizedMathBlockWithBlankInnerLinesIsKept() {
+        // brief 指定值：块未超长，整块保留（回归守卫）
+        assertThat(MarkdownChunker.chunk("$$\n\n\n$$", 3, 0, " > ", Map.of())).isNotEmpty();
+
+        // 真正触发空行组丢弃：内层全为空行、块超长（weight > 3）且 splitMath 预算为正
+        String oversized = "$$" + "\n".repeat(9) + "$$";
+        assertThat(TextWeights.weight(oversized)).isGreaterThan(3);
+        assertThat(MarkdownChunker.chunk(oversized, 3, 0, " > ", Map.of()))
+                .isNotEmpty()
+                .allSatisfy(chunk -> assertThat(chunk.text()).contains("$$"));
+    }
+
+    @Test
     void blankInputReturnsEmptyList() {
         assertThat(MarkdownChunker.chunk("  \n ", 100, 0, " > ", Map.of())).isEmpty();
         assertThat(MarkdownChunker.chunk(null, 100, 0, " > ", Map.of())).isEmpty();

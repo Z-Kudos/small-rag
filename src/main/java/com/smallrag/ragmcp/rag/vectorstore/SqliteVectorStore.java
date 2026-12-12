@@ -16,10 +16,12 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.PriorityQueue;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -236,7 +238,13 @@ public class SqliteVectorStore implements VectorStore {
         if (pushdown != null && !pushdown.isEmpty()) {
             sql.append(" WHERE ").append(SqliteFilters.pushdownWhere(pushdown));
         }
-        List<Document> candidates = new ArrayList<>();
+        // 容量 topK 的最小堆：堆顶是“最差”候选（分数最低；并列时序号最大）。
+        // 出堆顺序为最差→最好，反转后即分数降序、并列按插入序号升序（与旧稳定排序一致）。
+        Comparator<ScoredDocument> worstFirst = Comparator
+                .comparingDouble(ScoredDocument::score)
+                .thenComparing(Comparator.comparingLong(ScoredDocument::sequence).reversed());
+        PriorityQueue<ScoredDocument> top = new PriorityQueue<>(worstFirst);
+        long sequence = 0;
         try (Connection connection = SqliteSupport.open(path)) {
             SqliteSupport.ensureSchema(connection);
             try (PreparedStatement select = connection.prepareStatement(sql.toString())) {
@@ -254,23 +262,36 @@ public class SqliteVectorStore implements VectorStore {
                         if (threshold > 0d && cosine < threshold) {
                             continue;
                         }
-                        candidates.add(Document.builder()
+                        ScoredDocument candidate = new ScoredDocument(Document.builder()
                                 .id(rows.getString("id"))
                                 .text(rows.getString("content"))
                                 .metadata(metadata)
                                 .score(cosine)
-                                .build());
+                                .build(), cosine, sequence++);
+                        if (top.size() < topK) {
+                            top.add(candidate);
+                        } else if (worstFirst.compare(candidate, top.peek()) > 0) {
+                            top.poll();
+                            top.add(candidate);
+                        }
                     }
                 }
             }
         } catch (SQLException e) {
             throw new IllegalStateException("SQLite 检索失败: " + path + "，原因=" + e.getMessage(), e);
         }
-        if (candidates.isEmpty()) {
-            return List.of();
+        List<Document> results = new ArrayList<>(top.size());
+        while (!top.isEmpty()) {
+            results.add(top.poll().document());
         }
-        candidates.sort(Comparator.comparingDouble(candidate -> -(candidate.getScore() == null ? -1d : candidate.getScore())));
-        return candidates.size() <= topK ? candidates : candidates.subList(0, topK);
+        Collections.reverse(results);
+        return results;
+    }
+
+    /**
+     * 检索候选：文档 + 相似度 + 扫描序号（并列分数时保持旧稳定排序）。
+     */
+    private record ScoredDocument(Document document, double score, long sequence) {
     }
 
     /**

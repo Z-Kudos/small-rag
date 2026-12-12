@@ -33,6 +33,7 @@ import java.util.stream.Collectors;
  * 和启动重切每次都读取全部原文 JSON；索引缺失、版本不符或文档 id 集合不一致时自动重建。
  *
  * <p>目录不可写时降级为禁用（只告警，不阻断入库），此时自动重切不可用。
+ * 运行期文档文件写入失败也会降级为禁用，且标志保留到进程重启。
  *
  * @author zjk
  */
@@ -381,6 +382,10 @@ public class DocumentArchive {
                 Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
             }
         } catch (Exception e) {
+            // 文档文件写入失败即降级：后续归档操作只告警跳过，标志保留到进程重启
+            enabled = false;
+            log.warn("写入归档文档失败，归档降级为禁用（保留到重启）: docId={}, 原因={}",
+                    document.documentId(), e.toString());
             throw new IllegalStateException("写入归档文档失败: " + document.documentId(), e);
         } finally {
             if (temporary != null) {

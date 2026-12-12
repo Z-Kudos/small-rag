@@ -274,7 +274,7 @@ public final class MarkdownChunker {
     }
 
     /**
-     * 语义合并累积器：维护当前块缓冲与累积质心，并支持尾块回收。
+     * 语义合并累积器：维护当前块缓冲、运行权重与累积质心，并支持尾块回收。
      */
     private static final class SemanticMerge {
 
@@ -282,6 +282,7 @@ public final class MarkdownChunker {
         private final int maxChars;
         private final List<TextChunk> chunks;
         private final List<Block> buffer = new ArrayList<>();
+        private double weight;
         private float[] centroidSum;
         private String lastText;
         private List<Block> lastBlocks;
@@ -302,6 +303,7 @@ public final class MarkdownChunker {
             lastBlocks = new ArrayList<>(buffer);
             buffer.clear();
             centroidSum = null;
+            weight = 0d;
         }
 
         void invalidateTail() {
@@ -312,17 +314,21 @@ public final class MarkdownChunker {
         boolean shouldBreak(float[] vector, int minChars, double threshold) {
             return vector != null
                     && centroidSum != null
-                    && textLength(buffer) >= minChars
+                    && weight >= minChars
                     && SemanticTextChunker.cosine(centroidSum, vector) < threshold;
         }
 
         void add(Block block, float[] vector) {
-            if (!buffer.isEmpty()
-                    && textLength(buffer) + TextWeights.weight(separator(buffer.get(buffer.size() - 1), block))
-                            + TextWeights.weight(block.text()) > maxChars) {
+            double blockWeight = TextWeights.weight(block.text());
+            double separatorWeight = buffer.isEmpty()
+                    ? 0d
+                    : TextWeights.weight(separator(buffer.get(buffer.size() - 1), block));
+            if (!buffer.isEmpty() && weight + separatorWeight + blockWeight > maxChars) {
                 flush();
+                separatorWeight = 0d;
             }
             buffer.add(block);
+            weight += separatorWeight + blockWeight;
             if (vector != null) {
                 if (centroidSum == null) {
                     centroidSum = vector.clone();
@@ -351,6 +357,7 @@ public final class MarkdownChunker {
                 chunks.add(toChunk(text, section, buffer, false));
             }
             buffer.clear();
+            weight = 0d;
         }
     }
 
@@ -744,6 +751,7 @@ public final class MarkdownChunker {
     private static List<TextChunk> chunkSection(Section section, int maxChars, int overlap) {
         List<TextChunk> chunks = new ArrayList<>();
         List<Block> current = new ArrayList<>();
+        double currentWeight = 0d;
         Block lastFlushedBlock = null;
         String lastFlushedText = null;
 
@@ -760,6 +768,7 @@ public final class MarkdownChunker {
                     lastFlushedText = text;
                     lastFlushedBlock = current.get(current.size() - 1);
                     current = new ArrayList<>();
+                    currentWeight = 0d;
                 }
                 List<String> pieces = splitOversized(block, maxChars, overlap);
                 for (String piece : pieces) {
@@ -772,13 +781,15 @@ public final class MarkdownChunker {
                 continue;
             }
 
-            if (!current.isEmpty() && textLength(current) + TextWeights.weight(separator(current.get(current.size() - 1), block))
-                    + blockLength > maxChars) {
+            if (!current.isEmpty()
+                    && currentWeight + TextWeights.weight(separator(current.get(current.size() - 1), block))
+                            + blockLength > maxChars) {
                 String text = joinBlocks(current);
                 chunks.add(toChunk(text, section, current, false));
                 lastFlushedText = text;
                 lastFlushedBlock = current.get(current.size() - 1);
                 current = new ArrayList<>();
+                currentWeight = 0d;
             }
 
             if (current.isEmpty()
@@ -796,10 +807,15 @@ public final class MarkdownChunker {
                 }
                 if (!tail.isBlank()) {
                     current.add(new Block(BlockType.PARAGRAPH, tail, 0, null));
+                    currentWeight = TextWeights.weight(tail);
                 }
             }
 
+            if (!current.isEmpty()) {
+                currentWeight += TextWeights.weight(separator(current.get(current.size() - 1), block));
+            }
             current.add(block);
+            currentWeight += blockLength;
         }
 
         if (!current.isEmpty()) {
@@ -908,35 +924,42 @@ public final class MarkdownChunker {
 
     /**
      * 把行列表按预算分组；单行超预算时按字符硬切，保证每片不超过预算。
+     *
+     * <p>用显式 {@code hasLine} 判断组内是否已有行（而非 {@code StringBuilder.isEmpty()}），
+     * 纯空行组不会被丢弃。
      */
     private static List<String> groupLines(List<String> lines, double budget) {
         List<String> groups = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         double currentWeight = 0d;
+        boolean hasLine = false;
         for (String line : lines) {
             double lineWeight = TextWeights.weight(line);
             if (lineWeight > budget) {
-                if (!current.isEmpty()) {
+                if (hasLine) {
                     groups.add(current.toString());
                     current = new StringBuilder();
                     currentWeight = 0d;
+                    hasLine = false;
                 }
-                groups.addAll(TextChunker.chunk(line, (int) budget, 0));
+                groups.addAll(TextChunker.chunk(line, Math.max(1, (int) budget), 0));
                 continue;
             }
-            if (!current.isEmpty() && currentWeight + TextWeights.NARROW + lineWeight > budget) {
+            if (hasLine && currentWeight + TextWeights.NARROW + lineWeight > budget) {
                 groups.add(current.toString());
                 current = new StringBuilder();
                 currentWeight = 0d;
+                hasLine = false;
             }
-            if (!current.isEmpty()) {
+            if (hasLine) {
                 current.append('\n');
                 currentWeight += TextWeights.NARROW;
             }
             current.append(line);
             currentWeight += lineWeight;
+            hasLine = true;
         }
-        if (!current.isEmpty()) {
+        if (hasLine) {
             groups.add(current.toString());
         }
         return groups;
@@ -972,17 +995,6 @@ public final class MarkdownChunker {
             }
         }
         return String.join(",", links);
-    }
-
-    private static double textLength(List<Block> blocks) {
-        double length = 0;
-        for (int i = 0; i < blocks.size(); i++) {
-            if (i > 0) {
-                length += TextWeights.weight(separator(blocks.get(i - 1), blocks.get(i)));
-            }
-            length += TextWeights.weight(blocks.get(i).text());
-        }
-        return length;
     }
 
     private static String joinBlocks(List<Block> blocks) {

@@ -42,14 +42,14 @@ public final class TextChunker {
         int from = 0;
         while (from < normalized.length()) {
             int to = Math.min(normalized.length(),
-                    from + Math.max(1, TextWeights.fitChars(normalized.substring(from), effectiveSize)));
+                    from + Math.max(1, TextWeights.fitChars(normalized, from, effectiveSize)));
             to = snapToWordBoundary(normalized, from, to);
             chunks.add(normalized.substring(from, to));
             if (to >= normalized.length()) {
                 break;
             }
             int step = Math.max(1, effectiveSize - effectiveOverlap);
-            int advance = Math.max(1, TextWeights.fitChars(normalized.substring(from, to), step));
+            int advance = Math.max(1, Math.min(to - from, TextWeights.fitChars(normalized, from, step)));
             from = Math.min(to, from + advance);
         }
         return chunks;

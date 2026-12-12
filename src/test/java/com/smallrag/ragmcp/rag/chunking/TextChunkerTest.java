@@ -52,4 +52,14 @@ class TextChunkerTest {
         assertThat(TextChunker.chunk("   ", 800, 100)).isEmpty();
         assertThat(TextChunker.chunk(null, 800, 100)).isEmpty();
     }
+
+    @Test
+    void fitCharsFromOffsetMatchesSubstring() {
+        String full = "abc 向量数据库 def，长文本内容";
+
+        for (double maxWeight : new double[] { 0.5d, 1d, 2.5d, 4d, 100d }) {
+            assertThat(TextWeights.fitChars(full, 3, maxWeight))
+                    .isEqualTo(TextWeights.fitChars(full.substring(3), maxWeight));
+        }
+    }
 }
