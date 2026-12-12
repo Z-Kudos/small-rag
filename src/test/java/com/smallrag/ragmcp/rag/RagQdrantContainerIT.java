@@ -103,7 +103,7 @@ class RagQdrantContainerIT {
                 qdrantProperties, () -> false,
                 new ChunkingService(properties, embeddingModel), archive,
                 new com.smallrag.ragmcp.rag.vectorstore.QdrantDocumentPointsPort(client, qdrantProperties),
-                embeddingModel);
+                embeddingModel, new IndexActivityGuard());
     }
 
     @Test

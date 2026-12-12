@@ -2,6 +2,7 @@ package com.smallrag.ragmcp.rag.eval;
 
 import com.smallrag.ragmcp.config.QdrantProperties;
 import com.smallrag.ragmcp.config.RagProperties;
+import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.QueryCircuitBreaker;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.archive.DocumentArchive;
@@ -113,7 +114,7 @@ class RagPipelineEvaluationTest {
         DocumentArchive archive = new DocumentArchive(objectMapper, properties);
         RagService service = new RagService(vectorStore, properties,
                 new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService, archive, new FakeDocumentPointsPort(), embeddingModel);
+                chunkingService, archive, new FakeDocumentPointsPort(), embeddingModel, new IndexActivityGuard());
 
         Map<String, String> docIds = new LinkedHashMap<>();
         for (Map.Entry<String, String> doc : corpus().entrySet()) {

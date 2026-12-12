@@ -37,13 +37,23 @@ public class IndexActivityGuard {
     private final AtomicReference<Holder> holder = new AtomicReference<>();
 
     /**
+     * 当前线程持有的租约。ThreadLocal 天然按线程隔离：租约被转交后，
+     * 原线程的登记仍存在，但 {@link Lease#ownerThread} 已指向新线程，
+     * 因此原线程不会再被判定为持有者。
+     */
+    private final ThreadLocal<Lease> current = new ThreadLocal<>();
+
+    /**
      * 一次获取的活动锁凭据；释放按引用比较，只有同一实例能释放。
      */
     public static final class Lease {
 
+        private final IndexActivityGuard guard;
         private final String label;
+        private volatile Thread ownerThread;
 
-        private Lease(String label) {
+        private Lease(IndexActivityGuard guard, String label) {
+            this.guard = guard;
             this.label = label;
         }
 
@@ -52,6 +62,17 @@ public class IndexActivityGuard {
          */
         public String label() {
             return label;
+        }
+
+        /**
+         * 把租约转交给当前线程（重建任务的工作线程）。
+         *
+         * <p>只更新所有者线程并登记当前线程的 ThreadLocal；原线程即使仍保留
+         * 同一租约的登记，也会因所有者线程不符而不再被判定为持有者。
+         */
+        public void transferToCurrentThread() {
+            ownerThread = Thread.currentThread();
+            guard.current.set(this);
         }
     }
 
@@ -78,11 +99,13 @@ public class IndexActivityGuard {
         if (label == null || label.isBlank()) {
             return Optional.empty();
         }
-        Lease lease = new Lease(label);
+        Lease lease = new Lease(this, label);
         if (!holder.compareAndSet(null, new Holder(label, lease))) {
             log.debug("索引活动锁已被占用: current={}, requested={}", owner().orElse(null), label);
             return Optional.empty();
         }
+        lease.ownerThread = Thread.currentThread();
+        current.set(lease);
         return Optional.of(lease);
     }
 
@@ -104,9 +127,37 @@ public class IndexActivityGuard {
                 return false;
             }
             if (holder.compareAndSet(current, null)) {
+                // ThreadLocal 按线程隔离：只清理“本线程登记且仍指向该租约”的条目
+                if (this.current.get() == lease) {
+                    this.current.remove();
+                }
                 return true;
             }
         }
+    }
+
+    /**
+     * 清除当前线程的租约登记（重建任务工作线程退出前调用）。
+     *
+     * <p>只解绑 ThreadLocal，不释放锁；锁仍由任务持有的租约按令牌释放。
+     */
+    public void clearCurrentThreadLease() {
+        current.remove();
+    }
+
+    /**
+     * 当前线程是否持有现役租约。
+     *
+     * <p>要求 ThreadLocal 指向当前持有者的租约，且租约的所有者线程就是当前线程：
+     * 租约被转交给工作线程后，提交线程即使登记未清也不再判定为持有者。
+     *
+     * @return true 表示当前线程持有活动锁
+     */
+    public boolean isHeldByCurrentThread() {
+        Lease lease = current.get();
+        Holder holderNow = holder.get();
+        return lease != null && holderNow != null && holderNow.lease() == lease
+                && lease.ownerThread == Thread.currentThread();
     }
 
     /**

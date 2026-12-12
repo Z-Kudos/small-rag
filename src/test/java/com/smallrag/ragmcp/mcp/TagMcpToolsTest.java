@@ -1,6 +1,5 @@
 package com.smallrag.ragmcp.mcp;
 
-import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.metadata.TagService;
 import org.junit.jupiter.api.Test;
@@ -12,7 +11,6 @@ import java.lang.reflect.Method;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -21,8 +19,7 @@ import static org.mockito.Mockito.when;
 class TagMcpToolsTest {
 
     private final TagService tagService = mock(TagService.class);
-    private final IndexActivityGuard activity = new IndexActivityGuard();
-    private final TagMcpTools tools = new TagMcpTools(tagService, new ObjectMapper(), activity);
+    private final TagMcpTools tools = new TagMcpTools(tagService, new ObjectMapper());
 
     @Test
     void setTagsReturnsCounts() {
@@ -57,14 +54,10 @@ class TagMcpToolsTest {
     }
 
     @Test
-    void setTagsRejectedWhileAnotherIndexActivityRuns() {
-        IndexActivityGuard.Lease lease =
-                activity.tryAcquire(IndexActivityGuard.reindex("task-9")).orElseThrow();
-        try {
-            assertThat(tools.ragSetTags("doc-1", "架构", "运维")).contains("索引活动进行中");
-            verifyNoInteractions(tagService);
-        } finally {
-            activity.release(lease);
-        }
+    void setTagsConvergesServiceGateRejection() {
+        when(tagService.setTags("doc-1", "架构", "运维")).thenThrow(
+                new IllegalStateException("索引活动进行中（reindex:task-9），请稍后重试"));
+
+        assertThat(tools.ragSetTags("doc-1", "架构", "运维")).contains("索引活动进行中");
     }
 }

@@ -1,12 +1,9 @@
 package com.smallrag.ragmcp.mcp;
 
-import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Optional;
-import java.util.function.Supplier;
 
 /**
  * MCP 工具类共享的异常收敛与文本截断助手。
@@ -51,30 +48,6 @@ final class McpToolSupport {
         }
         String message = cause.getMessage();
         return (message == null || message.isBlank()) ? cause.getClass().getSimpleName() : message;
-    }
-
-    /**
-     * 在索引活动锁内执行单篇写入；任何索引活动已持锁时快速失败。
-     *
-     * @param activity     索引活动互斥标记
-     * @param objectMapper JSON 序列化器
-     * @param kind         写入类型，用于锁标识
-     * @param body         实际写入逻辑
-     * @return 写入结果；锁被其他索引活动持有时返回错误 JSON
-     */
-    static String guardedWrite(IndexActivityGuard activity, ObjectMapper objectMapper,
-                               String kind, Supplier<String> body) {
-        String label = "mcp-write:" + kind;
-        Optional<IndexActivityGuard.Lease> lease = activity.tryAcquire(label);
-        if (lease.isEmpty()) {
-            return error(objectMapper,
-                    "索引活动进行中（" + activity.owner().orElse("unknown") + "），请稍后重试");
-        }
-        try {
-            return body.get();
-        } finally {
-            activity.release(lease.get());
-        }
     }
 
     /**

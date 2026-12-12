@@ -2,6 +2,7 @@ package com.smallrag.ragmcp.rag.edit;
 
 import com.smallrag.ragmcp.config.QdrantProperties;
 import com.smallrag.ragmcp.config.RagProperties;
+import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocument;
 import com.smallrag.ragmcp.rag.archive.DocumentArchive;
@@ -31,6 +32,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -48,6 +50,7 @@ class ChunkEditServiceTest {
     private DocumentArchive archive;
     private RagService ragService;
     private SourceSyncService sourceSyncService;
+    private IndexActivityGuard activity;
     private ChunkEditService service;
 
     @BeforeEach
@@ -61,6 +64,7 @@ class ChunkEditServiceTest {
         archive = mock(DocumentArchive.class);
         ragService = mock(RagService.class);
         sourceSyncService = mock(SourceSyncService.class);
+        activity = new IndexActivityGuard();
         ChunkCatalog catalog = docId -> List.of(
                 new ChunkSummary("p-1", "0123456789ABCDEFGHIJ", Map.of(
                         "doc_id", "doc-1",
@@ -73,7 +77,7 @@ class ChunkEditServiceTest {
                         "chunk_index", 1,
                         "chunk_count", 2)));
         service = new ChunkEditService(catalog, archive, ragService, chunkingService,
-                properties, new QdrantProperties(), new ObjectMapper(), sourceSyncService);
+                properties, new QdrantProperties(), new ObjectMapper(), sourceSyncService, activity);
     }
 
     @Test
@@ -142,7 +146,7 @@ class ChunkEditServiceTest {
                         "parent_id", "doc-1#p0",
                         "parent_index", 0)));
         ChunkEditService parentService = new ChunkEditService(parentCatalog, archive, ragService,
-                chunkingService, properties, new QdrantProperties(), new ObjectMapper(), sourceSyncService);
+                chunkingService, properties, new QdrantProperties(), new ObjectMapper(), sourceSyncService, activity);
 
         assertThatThrownBy(() -> parentService.editChunk("pp-1", "改写", null))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -158,6 +162,49 @@ class ChunkEditServiceTest {
         assertThat(json).contains("\"documentId\":\"doc-1\"");
         verify(ragService).delete("doc-1");
         verify(sourceSyncService).removeFromState("doc-1");
+    }
+
+    @Test
+    void editChunkRejectedWhileAnotherThreadHoldsActivityLease() throws Exception {
+        IndexActivityGuard.Lease lease = acquireOnAnotherThread(IndexActivityGuard.reindex("task-1"));
+        try {
+            assertThatThrownBy(() -> service.editChunk("p-2", "NEW", null))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("索引活动进行中");
+            verifyNoInteractions(archive);
+            verify(ragService, org.mockito.Mockito.never())
+                    .reindex(anyString(), anyString(), any());
+        } finally {
+            activity.release(lease);
+        }
+    }
+
+    @Test
+    void editChunkAllowedWhenCurrentThreadHoldsActivityLease() {
+        archivedWith("0123456789ABCDEFGHIJKLMNOP");
+        IndexActivityGuard.Lease lease =
+                activity.tryAcquire(IndexActivityGuard.reindex("task-1")).orElseThrow();
+        try {
+            String json = service.editChunk("p-2", "XYZ", null);
+
+            assertThat(json).contains("\"documentId\":\"doc-1\"");
+            // 嵌套调用复用外层租约，不得被内层释放
+            assertThat(activity.isHeldByCurrentThread()).isTrue();
+            verify(ragService).reindex("doc-1", "0123456789ABCDEFGHIJXYZ", Map.of());
+        } finally {
+            activity.release(lease);
+        }
+    }
+
+    private IndexActivityGuard.Lease acquireOnAnotherThread(String label) throws Exception {
+        java.util.concurrent.ExecutorService executor =
+                java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            return executor.submit(() -> activity.tryAcquire(label).orElseThrow())
+                    .get(5, java.util.concurrent.TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     private void archivedWith(String text) {

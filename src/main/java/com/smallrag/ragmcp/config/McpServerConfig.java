@@ -4,7 +4,6 @@ import com.smallrag.ragmcp.mcp.RagChatMcpTools;
 import com.smallrag.ragmcp.mcp.RagMcpTools;
 import com.smallrag.ragmcp.mcp.RetentionMcpTools;
 import com.smallrag.ragmcp.mcp.TagMcpTools;
-import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.chat.ChatService;
 import com.smallrag.ragmcp.rag.edit.ChunkEditService;
@@ -37,15 +36,14 @@ public class McpServerConfig {
             SourceSyncService sourceSyncService,
             ChunkEditService chunkEditService,
             ChunkCatalog chunkCatalog,
-            ObjectMapper objectMapper,
-            IndexActivityGuard activity) {
+            ObjectMapper objectMapper) {
         return new RagMcpTools(ragService, reindexTaskService, sourceSyncService,
-                chunkEditService, chunkCatalog, objectMapper, activity);
+                chunkEditService, chunkCatalog, objectMapper);
     }
 
     @Bean
-    public TagMcpTools tagMcpTools(TagService tagService, ObjectMapper objectMapper, IndexActivityGuard activity) {
-        return new TagMcpTools(tagService, objectMapper, activity);
+    public TagMcpTools tagMcpTools(TagService tagService, ObjectMapper objectMapper) {
+        return new TagMcpTools(tagService, objectMapper);
     }
 
     @Bean

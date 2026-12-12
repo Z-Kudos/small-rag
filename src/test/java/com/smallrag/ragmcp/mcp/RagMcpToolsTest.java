@@ -32,7 +32,7 @@ class RagMcpToolsTest {
     private final IndexActivityGuard activity = new IndexActivityGuard();
     private final RagMcpTools tools =
             new RagMcpTools(ragService, reindexTaskService, sourceSyncService,
-                    chunkEditService, chunkCatalog, new ObjectMapper(), activity);
+                    chunkEditService, chunkCatalog, new ObjectMapper());
 
     @Test
     void rebuildRequiresExplicitConfirmation() {
@@ -171,23 +171,21 @@ class RagMcpToolsTest {
     }
 
     @Test
-    void ingestRejectedWhileAnotherIndexActivityRuns() {
-        IndexActivityGuard.Lease lease =
-                activity.tryAcquire(IndexActivityGuard.reindex("task-9")).orElseThrow();
-        try {
-            assertThat(tools.ragIngest("text", Map.of("source", "faq"))).contains("索引活动进行中");
-            verifyNoInteractions(ragService);
-        } finally {
-            activity.release(lease);
-        }
+    void ingestConvergesServiceGateRejection() {
+        when(ragService.ingest("text", null)).thenThrow(
+                new IllegalStateException("索引活动进行中（reindex:task-9），请稍后重试"));
+
+        assertThat(tools.ragIngest("text", null)).contains("索引活动进行中");
     }
 
     @Test
-    void ingestRejectedWhileSameThreadHoldsGuard() {
+    void ingestProceedsWhileSameThreadHoldsActivityLease() {
         IndexActivityGuard.Lease lease = activity.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
         try {
-            assertThat(tools.ragIngest("text", null)).contains("索引活动进行中");
-            verifyNoInteractions(ragService);
+            when(ragService.ingest("text", null)).thenReturn(new RagService.IngestResult("doc-1", 2, 1));
+
+            assertThat(tools.ragIngest("text", null)).contains("\"documentId\":\"doc-1\"");
+            // MCP 边界不再获取/释放索引活动锁：同线程持有者由服务层判定放行
             assertThat(activity.isHeldBy(IndexActivityGuard.SOURCES)).isTrue();
         } finally {
             activity.release(lease);
@@ -195,7 +193,7 @@ class RagMcpToolsTest {
     }
 
     @Test
-    void ingestReleasesActivityLockAfterSuccess() {
+    void ingestDoesNotTouchActivityGuard() {
         when(ragService.ingest("text", null)).thenReturn(new RagService.IngestResult("doc-1", 2, 1));
 
         assertThat(tools.ragIngest("text", null)).contains("\"documentId\":\"doc-1\"");
@@ -203,27 +201,28 @@ class RagMcpToolsTest {
     }
 
     @Test
-    void ingestReleasesActivityLockWhenBodyThrows() {
-        when(ragService.ingest("text", null)).thenThrow(new RuntimeException("boom"));
-
-        assertThat(tools.ragIngest("text", null)).contains("入库失败");
-        assertThat(activity.owner()).isEmpty();
-    }
-
-    @Test
-    void singleReindexIsGatedButAsyncReindexIsNot() {
-        IndexActivityGuard.Lease lease =
-                activity.tryAcquire(IndexActivityGuard.reindex("task-9")).orElseThrow();
+    void ingestErrorConvergesWithoutReleasingForeignLease() {
+        IndexActivityGuard.Lease lease = activity.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
         try {
-            assertThat(tools.ragReindex("doc-1")).contains("索引活动进行中");
-            verifyNoInteractions(ragService);
+            when(ragService.ingest("text", null)).thenThrow(new RuntimeException("boom"));
 
-            when(reindexTaskService.submit("reindex", false)).thenReturn(taskView("task-2", "queued", 0));
-            assertThat(tools.ragReindex(null)).contains("\"taskId\":\"task-2\"");
-            verify(reindexTaskService).submit("reindex", false);
+            assertThat(tools.ragIngest("text", null)).contains("入库失败");
+            assertThat(activity.owner()).contains(IndexActivityGuard.SOURCES);
         } finally {
             activity.release(lease);
         }
+    }
+
+    @Test
+    void singleReindexRejectionConvergesFromServiceButAsyncReindexIsNotGated() {
+        when(ragService.reindexDocument("doc-1")).thenThrow(
+                new IllegalStateException("索引活动进行中（reindex:task-9），请稍后重试"));
+
+        assertThat(tools.ragReindex("doc-1")).contains("索引活动进行中");
+
+        when(reindexTaskService.submit("reindex", false)).thenReturn(taskView("task-2", "queued", 0));
+        assertThat(tools.ragReindex(null)).contains("\"taskId\":\"task-2\"");
+        verify(reindexTaskService).submit("reindex", false);
     }
 
     @Test

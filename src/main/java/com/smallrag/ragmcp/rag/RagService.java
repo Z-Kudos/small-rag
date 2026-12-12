@@ -64,6 +64,12 @@ public class RagService {
 
     public static final String CONTENT_FIELD = "content";
 
+    /**
+     * 向量数据有效期标记的元数据前缀（例如 {@code _retention_vectors_deleted_at}）：
+     * 只属于归档，不进入向量 payload。
+     */
+    public static final String RETENTION_MARKER_PREFIX = "_retention_";
+
     private static final int MAX_CONSECUTIVE_FAILURES = 3;
 
     /**
@@ -86,6 +92,7 @@ public class RagService {
     private final DocumentArchive documentArchive;
     private final DocumentPointsPort pointsPort;
     private final EmbeddingModel embeddingModel;
+    private final IndexActivityGuard activity;
 
     /**
      * 检索知识库并返回增强上下文（不调用生成模型）。
@@ -236,27 +243,32 @@ public class RagService {
      * @return 文档 id、写入片段数与父块数
      */
     public IngestResult ingest(String text, Map<String, String> metadata) {
-        requireText(text);
-
-        String documentId = UUID.randomUUID().toString();
-
-        // 先归档原文（签名先留空），入库失败则回滚；成功后再标记签名。
-        // 若进程在“归档后、入库前”崩溃，下次启动会因为签名为空而自动补齐索引。
-        documentArchive.save(documentId, text, metadata, null);
+        IndexActivityGuard.Lease lease = gateWrite("ingest");
         try {
-            IngestResult result = index(documentId, text, metadata);
-            markIndexedQuietly(documentId);
-            return result;
-        } catch (RuntimeException e) {
-            // 入库可能已部分写入：尽量清掉该文档的残留片段，再删除归档
+            requireText(text);
+
+            String documentId = UUID.randomUUID().toString();
+
+            // 先归档原文（签名先留空），入库失败则回滚；成功后再标记签名。
+            // 若进程在“归档后、入库前”崩溃，下次启动会因为签名为空而自动补齐索引。
+            documentArchive.save(documentId, text, metadata, null);
             try {
-                vectorStore.delete(new FilterExpressionBuilder().eq("doc_id", documentId).build());
-            } catch (Exception cleanupError) {
-                log.warn("入库失败后清理残留片段失败: docId={}, 原因={}",
-                        documentId, cleanupError.toString());
+                IngestResult result = index(documentId, text, metadata);
+                markIndexedQuietly(documentId);
+                return result;
+            } catch (RuntimeException e) {
+                // 入库可能已部分写入：尽量清掉该文档的残留片段，再删除归档
+                try {
+                    vectorStore.delete(new FilterExpressionBuilder().eq("doc_id", documentId).build());
+                } catch (Exception cleanupError) {
+                    log.warn("入库失败后清理残留片段失败: docId={}, 原因={}",
+                            documentId, cleanupError.toString());
+                }
+                documentArchive.delete(documentId);
+                throw e;
             }
-            documentArchive.delete(documentId);
-            throw e;
+        } finally {
+            releaseWrite(lease);
         }
     }
 
@@ -273,7 +285,12 @@ public class RagService {
      * @return 重切后的片段数
      */
     public IngestResult reindex(String documentId, String text, Map<String, String> metadata) {
-        return reindex(documentId, text, metadata, ReindexListener.NOOP);
+        IndexActivityGuard.Lease lease = gateWrite("reindex");
+        try {
+            return reindex(documentId, text, metadata, ReindexListener.NOOP);
+        } finally {
+            releaseWrite(lease);
+        }
     }
 
     /**
@@ -349,22 +366,27 @@ public class RagService {
      * @return 写入片段数与父块数
      */
     public IngestResult upsert(String documentId, String text, Map<String, String> metadata) {
-        requireDocumentId(documentId);
-        requireText(text);
-        requireArchiveEnabled();
+        IndexActivityGuard.Lease lease = gateWrite("upsert");
+        try {
+            requireDocumentId(documentId);
+            requireText(text);
+            requireArchiveEnabled();
 
-        ArchivedDocument existing = documentArchive.find(documentId).orElse(null);
-        Map<String, String> effectiveMetadata = metadata != null
-                ? metadata
-                : (existing == null ? Map.of() : existing.metadata());
+            ArchivedDocument existing = documentArchive.find(documentId).orElse(null);
+            Map<String, String> effectiveMetadata = metadata != null
+                    ? metadata
+                    : (existing == null ? Map.of() : existing.metadata());
 
-        // 先写归档（签名置空），重切失败时下次启动会按新原文重试
-        documentArchive.save(documentId, text, effectiveMetadata, null);
-        IngestResult result = reindex(documentId, text, effectiveMetadata);
-        markIndexedQuietly(documentId);
-        log.info("文档已写入: docId={}, chunks={}, created={}",
-                documentId, result.chunkCount(), existing == null);
-        return result;
+            // 先写归档（签名置空），重切失败时下次启动会按新原文重试
+            documentArchive.save(documentId, text, effectiveMetadata, null);
+            IngestResult result = reindex(documentId, text, effectiveMetadata);
+            markIndexedQuietly(documentId);
+            log.info("文档已写入: docId={}, chunks={}, created={}",
+                    documentId, result.chunkCount(), existing == null);
+            return result;
+        } finally {
+            releaseWrite(lease);
+        }
     }
 
     /**
@@ -376,46 +398,61 @@ public class RagService {
      * @return 更新后的片段数
      */
     public IngestResult update(String documentId, String text, Map<String, String> metadata) {
-        requireDocumentId(documentId);
-        requireText(text);
-        requireArchiveEnabled();
+        IndexActivityGuard.Lease lease = gateWrite("update");
+        try {
+            requireDocumentId(documentId);
+            requireText(text);
+            requireArchiveEnabled();
 
-        ArchivedDocument existing = documentArchive.find(documentId)
-                .orElseThrow(() -> new IllegalArgumentException("归档文档不存在: " + documentId));
-        Map<String, String> effectiveMetadata = metadata != null ? metadata : existing.metadata();
+            ArchivedDocument existing = documentArchive.find(documentId)
+                    .orElseThrow(() -> new IllegalArgumentException("归档文档不存在: " + documentId));
+            Map<String, String> effectiveMetadata = metadata != null ? metadata : existing.metadata();
 
-        // 先写归档（签名置空），重切失败时下次启动会按新原文重试
-        documentArchive.save(documentId, text, effectiveMetadata, null);
-        IngestResult result = reindex(documentId, text, effectiveMetadata);
-        markIndexedQuietly(documentId);
-        log.info("文档已更新: docId={}, chunks={}", documentId, result.chunkCount());
-        return result;
+            // 先写归档（签名置空），重切失败时下次启动会按新原文重试
+            documentArchive.save(documentId, text, effectiveMetadata, null);
+            IngestResult result = reindex(documentId, text, effectiveMetadata);
+            markIndexedQuietly(documentId);
+            log.info("文档已更新: docId={}, chunks={}", documentId, result.chunkCount());
+            return result;
+        } finally {
+            releaseWrite(lease);
+        }
     }
 
     /**
      * 删除文档的全部向量与原文归档。
      */
     public void delete(String documentId) {
-        requireDocumentId(documentId);
-        vectorStore.delete(new FilterExpressionBuilder().eq("doc_id", documentId).build());
-        if (!documentArchive.delete(documentId)) {
-            log.warn("删除文档时归档删除失败，摘要索引可能残留幽灵条目: docId={}", documentId);
+        IndexActivityGuard.Lease lease = gateWrite("delete");
+        try {
+            requireDocumentId(documentId);
+            vectorStore.delete(new FilterExpressionBuilder().eq("doc_id", documentId).build());
+            if (!documentArchive.delete(documentId)) {
+                log.warn("删除文档时归档删除失败，摘要索引可能残留幽灵条目: docId={}", documentId);
+            }
+            log.info("文档已删除: docId={}", documentId);
+        } finally {
+            releaseWrite(lease);
         }
-        log.info("文档已删除: docId={}", documentId);
     }
 
     /**
      * 手动重建单篇已归档文档的向量。
      */
     public IngestResult reindexDocument(String documentId) {
-        requireDocumentId(documentId);
-        requireArchiveEnabled();
-        ArchivedDocument document = documentArchive.find(documentId)
-                .orElseThrow(() -> new IllegalArgumentException("归档文档不存在: " + documentId));
+        IndexActivityGuard.Lease lease = gateWrite("reindex-document");
+        try {
+            requireDocumentId(documentId);
+            requireArchiveEnabled();
+            ArchivedDocument document = documentArchive.find(documentId)
+                    .orElseThrow(() -> new IllegalArgumentException("归档文档不存在: " + documentId));
 
-        IngestResult result = reindex(documentId, document.text(), document.metadata());
-        markIndexedQuietly(documentId);
-        return result;
+            IngestResult result = reindex(documentId, document.text(), document.metadata());
+            markIndexedQuietly(documentId);
+            return result;
+        } finally {
+            releaseWrite(lease);
+        }
     }
 
     /**
@@ -601,6 +638,37 @@ public class RagService {
     }
 
     /**
+     * 单篇写入门控：当前线程已持有现役租约时直接放行（嵌套写入，如目录导入
+     * 或重建任务内部回调），否则尝试获取服务层写租约。
+     *
+     * <p>返回非空租约时由调用方在 finally {@link #releaseWrite(Lease)}；
+     * 返回 null 表示复用了外层租约，不得释放。
+     *
+     * @param kind 写入类型，用于活动标识 {@code service-write:<kind>}
+     * @return 本次获取的租约；嵌套写入时为 null
+     * @throws IllegalStateException 其他索引活动持有锁时
+     */
+    private IndexActivityGuard.Lease gateWrite(String kind) {
+        if (activity.isHeldByCurrentThread()) {
+            return null;
+        }
+        return activity.tryAcquire("service-write:" + kind)
+                .orElseThrow(() -> new IllegalStateException(
+                        "索引活动进行中（" + activity.owner().orElse("unknown") + "），请稍后重试"));
+    }
+
+    /**
+     * 释放 {@link #gateWrite(String)} 获取的租约；嵌套写入（null）为空操作。
+     *
+     * @param lease 本次获取的租约，可为 null
+     */
+    private void releaseWrite(IndexActivityGuard.Lease lease) {
+        if (lease != null) {
+            activity.release(lease);
+        }
+    }
+
+    /**
      * 批量写入失败时用确定性 point id 幂等重试一次：覆盖同一批 point，
      * 避免瞬时故障留下新旧混合态（或先删后写路径下整篇消失）。
      * 重试前必须复查写栅栏：首次失败后看门狗可能已撤销写权限。
@@ -686,7 +754,12 @@ public class RagService {
             String ingestedAt) {
         Map<String, Object> result = new LinkedHashMap<>();
         if (businessMetadata != null) {
-            result.putAll(businessMetadata);
+            // 有效期标记只属于归档：写入向量 payload 会让“已删向量”的判定失真
+            businessMetadata.forEach((key, value) -> {
+                if (key == null || !key.startsWith(RETENTION_MARKER_PREFIX)) {
+                    result.put(key, value);
+                }
+            });
         }
         result.putAll(chunkMetadata);
         result.put("doc_id", documentId);

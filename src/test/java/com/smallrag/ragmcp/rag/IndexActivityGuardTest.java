@@ -3,6 +3,10 @@ package com.smallrag.ragmcp.rag;
 import com.smallrag.ragmcp.rag.IndexActivityGuard.Lease;
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 class IndexActivityGuardTest {
@@ -91,5 +95,54 @@ class IndexActivityGuardTest {
         Lease lease = guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
         assertThat(guard.isHeldBy(null)).isFalse();
         guard.release(lease);
+    }
+
+    @Test
+    void acquiredLeaseIsHeldByCurrentThreadUntilReleased() {
+        Lease lease = guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
+
+        assertThat(guard.isHeldByCurrentThread()).isTrue();
+        assertThat(guard.release(lease)).isTrue();
+        assertThat(guard.isHeldByCurrentThread()).isFalse();
+    }
+
+    @Test
+    void transferredLeaseIsOnlyHeldByTheNewThread() throws Exception {
+        Lease lease = guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
+        AtomicBoolean workerHeld = new AtomicBoolean();
+        AtomicBoolean workerHeldAfterClear = new AtomicBoolean(true);
+        AtomicBoolean mainHeldWhileWorkerOwns = new AtomicBoolean(true);
+        CountDownLatch transferred = new CountDownLatch(1);
+        CountDownLatch resumeWorker = new CountDownLatch(1);
+
+        Thread worker = new Thread(() -> {
+            lease.transferToCurrentThread();
+            workerHeld.set(guard.isHeldByCurrentThread());
+            transferred.countDown();
+            try {
+                resumeWorker.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            guard.clearCurrentThreadLease();
+            workerHeldAfterClear.set(guard.isHeldByCurrentThread());
+        }, "lease-worker");
+        worker.start();
+
+        assertThat(transferred.await(5, TimeUnit.SECONDS)).isTrue();
+        // 原线程的 ThreadLocal 仍指向同一租约，但 ownerThread 已转交，不得再判定为持有
+        mainHeldWhileWorkerOwns.set(guard.isHeldByCurrentThread());
+        resumeWorker.countDown();
+        worker.join(5000);
+
+        assertThat(workerHeld).isTrue();
+        assertThat(workerHeldAfterClear).isFalse();
+        assertThat(mainHeldWhileWorkerOwns).isFalse();
+
+        // 释放后 ThreadLocal 清空，同一个锁可被重新获取
+        assertThat(guard.release(lease)).isTrue();
+        assertThat(guard.isHeldByCurrentThread()).isFalse();
+        Lease next = guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
+        assertThat(guard.release(next)).isTrue();
     }
 }

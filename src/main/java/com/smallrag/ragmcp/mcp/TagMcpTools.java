@@ -1,6 +1,5 @@
 package com.smallrag.ragmcp.mcp;
 
-import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.metadata.TagService;
 import lombok.RequiredArgsConstructor;
@@ -26,7 +25,6 @@ public class TagMcpTools {
 
     private final TagService tagService;
     private final ObjectMapper objectMapper;
-    private final IndexActivityGuard activity;
 
     /**
      * 设置或清空一篇文档的标签与分类。标签会写入归档元数据并按当前切分签名整篇重切。
@@ -42,14 +40,12 @@ public class TagMcpTools {
             @McpToolParam(description = "逗号分隔的标签，如 '架构,部署'；传空串清空，null 表示不改动", required = false) String tags,
             @McpToolParam(description = "分类（单值），如 '运维'；传空串清空；可为 null 表示不改动", required = false) String category) {
         try {
-            return McpToolSupport.guardedWrite(activity, objectMapper, "set-tags", () -> {
-                RagService.IngestResult result = tagService.setTags(documentId, tags, category);
-                Map<String, Object> data = new LinkedHashMap<>();
-                data.put("documentId", result.documentId());
-                data.put("chunkCount", result.chunkCount());
-                data.put("parentCount", result.parentCount());
-                return objectMapper.writeValueAsString(data);
-            });
+            RagService.IngestResult result = tagService.setTags(documentId, tags, category);
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("documentId", result.documentId());
+            data.put("chunkCount", result.chunkCount());
+            data.put("parentCount", result.parentCount());
+            return objectMapper.writeValueAsString(data);
         } catch (IllegalArgumentException e) {
             return McpToolSupport.error(objectMapper, e.getMessage());
         } catch (Exception e) {

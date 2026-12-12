@@ -45,11 +45,12 @@ class ReindexTaskServiceTest {
     private final RagProperties properties = new RagProperties();
     private final QdrantProperties qdrantProperties = new QdrantProperties();
     private final InMemoryReindexStateBackend stateBackend = new InMemoryReindexStateBackend();
+    private final IndexActivityGuard guard = new IndexActivityGuard();
     private ReindexTaskService service;
 
     private ReindexTaskService newService() {
         return new ReindexTaskService(ragService, archive, properties, qdrantProperties,
-                new ReindexStateStore(stateBackend), new IndexActivityGuard());
+                new ReindexStateStore(stateBackend), guard);
     }
 
     @AfterEach
@@ -151,6 +152,27 @@ class ReindexTaskServiceTest {
         assertThatThrownBy(() -> service.cancel(initial.taskId()))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("已结束");
+    }
+
+    @Test
+    void workerThreadHoldsTransferredLeaseWhileExecuting() throws Exception {
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
+
+        AtomicBoolean workerHeldLease = new AtomicBoolean();
+        when(ragService.reindexArchived(anyBoolean(), any(), any())).thenAnswer(invocation -> {
+            workerHeldLease.set(guard.isHeldByCurrentThread());
+            return new RagService.RebuildResult(1, 1, 0, false);
+        });
+
+        service = newService();
+        String taskId = service.submit("reindex", false).taskId();
+        assertThat(awaitTerminal(taskId, 5).status()).isEqualTo("completed");
+
+        // 租约在 worker 内转交：worker 判定持有；提交线程不再持有；任务结束后锁已释放
+        assertThat(workerHeldLease).isTrue();
+        assertThat(guard.isHeldByCurrentThread()).isFalse();
+        assertThat(guard.owner()).isEmpty();
     }
 
     @Test

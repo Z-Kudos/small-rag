@@ -68,7 +68,7 @@ class RagServiceTest {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();
 
-        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> true, chunkingService(properties), mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> true, chunkingService(properties), mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
 
         assertThat(service.query("项目支持哪些向量数据库？", 3))
                 .isEqualTo(properties.getEmptyContextAnswer());
@@ -81,7 +81,7 @@ class RagServiceTest {
         RagProperties properties = new RagProperties();
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
 
-        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false, chunkingService(properties), mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false, chunkingService(properties), mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
 
         assertThat(service.query("任意问题", 3)).isEqualTo(properties.getEmptyContextAnswer());
     }
@@ -98,7 +98,7 @@ class RagServiceTest {
                 .build();
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(document));
 
-        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false, chunkingService(properties), mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false, chunkingService(properties), mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
 
         assertThat(service.query("向量库是什么？", 3))
                 .contains("[1]")
@@ -113,7 +113,7 @@ class RagServiceTest {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();
         properties.getChunking().setStrategy(ChunkingStrategy.FIXED);
-        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false, chunkingService(properties), mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false, chunkingService(properties), mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Document>> captor = ArgumentCaptor.forClass(List.class);
@@ -138,7 +138,7 @@ class RagServiceTest {
     void blankIngestTextIsRejected() {
         RagProperties properties = new RagProperties();
         RagService service = new RagService(mock(VectorStore.class), properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                chunkingService(properties), mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
 
         assertThatThrownBy(() -> service.ingest("  ", null))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -166,7 +166,7 @@ class RagServiceTest {
         qdrantClient.parents = Map.ofEntries(parent("doc-1#p0", "父块正文包含完整上下文", null));
 
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), mock(DocumentArchive.class), qdrantClient, mock(EmbeddingModel.class));
+                chunkingService(properties), mock(DocumentArchive.class), qdrantClient, mock(EmbeddingModel.class), new IndexActivityGuard());
 
         ArgumentCaptor<SearchRequest> requestCaptor = ArgumentCaptor.forClass(SearchRequest.class);
         String context = service.query("上下文是什么？", 2);
@@ -196,7 +196,7 @@ class RagServiceTest {
                 parent("doc-1#p1", "第二个父块的正文", null));
 
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), mock(DocumentArchive.class), qdrantClient, mock(EmbeddingModel.class));
+                chunkingService(properties), mock(DocumentArchive.class), qdrantClient, mock(EmbeddingModel.class), new IndexActivityGuard());
 
         String context = service.query("问题", 2);
 
@@ -219,7 +219,7 @@ class RagServiceTest {
         qdrantClient.parents = Map.ofEntries(parent("doc-1#p0", parentText, null));
 
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), mock(DocumentArchive.class), qdrantClient, mock(EmbeddingModel.class));
+                chunkingService(properties), mock(DocumentArchive.class), qdrantClient, mock(EmbeddingModel.class), new IndexActivityGuard());
 
         String context = service.query("问题", 1);
 
@@ -234,7 +234,7 @@ class RagServiceTest {
 
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
                 chunkingService(properties), mock(DocumentArchive.class), new FakeDocumentPointsPort(),
-                mock(EmbeddingModel.class));
+                mock(EmbeddingModel.class), new IndexActivityGuard());
 
         RagService.IngestResult result =
                 service.ingest("# 章节\n\n" + "内容段落。".repeat(60), Map.of("source", "handbook"));
@@ -284,7 +284,7 @@ class RagServiceTest {
                 parent("doc-1#p2", "父块丙的正文", List.of(0f, 1f)));
 
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), mock(DocumentArchive.class), qdrantClient, mock(EmbeddingModel.class));
+                chunkingService(properties), mock(DocumentArchive.class), qdrantClient, mock(EmbeddingModel.class), new IndexActivityGuard());
 
         List<Document> results = service.search("问题", 2);
 
@@ -321,7 +321,7 @@ class RagServiceTest {
         });
 
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), mock(DocumentArchive.class), new FakeDocumentPointsPort(), embeddingModel);
+                chunkingService(properties), mock(DocumentArchive.class), new FakeDocumentPointsPort(), embeddingModel, new IndexActivityGuard());
 
         List<Document> results = service.search("问题", 2);
 
@@ -340,7 +340,7 @@ class RagServiceTest {
         // 默认 parents 为空 map，即取回失败后的回退路径
 
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), mock(DocumentArchive.class), qdrantClient, mock(EmbeddingModel.class));
+                chunkingService(properties), mock(DocumentArchive.class), qdrantClient, mock(EmbeddingModel.class), new IndexActivityGuard());
 
         String context = service.query("问题", 2);
 
@@ -385,7 +385,7 @@ class RagServiceTest {
         RagProperties properties = new RagProperties();
         DocumentArchive archive = mock(DocumentArchive.class);
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
 
         RagService.IngestResult result = service.ingest("hello world", Map.of("source", "handbook"));
 
@@ -404,7 +404,7 @@ class RagServiceTest {
         RagProperties properties = new RagProperties();
         DocumentArchive archive = mock(DocumentArchive.class);
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
 
         assertThatThrownBy(() -> service.ingest("hello", null))
                 .isInstanceOf(IllegalStateException.class)
@@ -417,7 +417,7 @@ class RagServiceTest {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                chunkingService(properties), mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
         String documentId = UUID.randomUUID().toString();
 
         service.reindex(documentId, "a".repeat(2000), Map.of());
@@ -437,7 +437,7 @@ class RagServiceTest {
         RagProperties properties = new RagProperties();
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
                 chunkingService(properties), mock(DocumentArchive.class), pointsPort,
-                mock(EmbeddingModel.class));
+                mock(EmbeddingModel.class), new IndexActivityGuard());
         String documentId = UUID.randomUUID().toString();
 
         service.reindex(documentId, "a".repeat(2000), Map.of());
@@ -454,7 +454,7 @@ class RagServiceTest {
         RagProperties properties = new RagProperties();
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
                 new QdrantProperties(), () -> false, chunkingService(properties),
-                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
         String documentId = UUID.randomUUID().toString();
 
         service.reindex(documentId, "a".repeat(2000), Map.of());
@@ -477,7 +477,7 @@ class RagServiceTest {
         RagService service = new RagService(mock(VectorStore.class), properties,
                 new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
                 chunkingService(properties), mock(DocumentArchive.class), pointsPort,
-                mock(EmbeddingModel.class));
+                mock(EmbeddingModel.class), new IndexActivityGuard());
 
         CleanupResult result = service.cleanupOrphans();
 
@@ -496,7 +496,7 @@ class RagServiceTest {
         when(archive.find(documentId)).thenReturn(Optional.of(new ArchivedDocument(
                 documentId, "旧文本", Map.of("source", "handbook"), "old-signature", "t1")));
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
 
         RagService.IngestResult result = service.update(documentId, "新的完整文本", null);
 
@@ -515,7 +515,7 @@ class RagServiceTest {
         when(archive.isEnabled()).thenReturn(true);
         String documentId = UUID.randomUUID().toString();
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
 
         RagService.IngestResult result = service.upsert(
                 documentId, "目录导入的完整文本", Map.of("source", "notes/a.md"));
@@ -538,7 +538,7 @@ class RagServiceTest {
         when(archive.find(documentId)).thenReturn(Optional.of(new ArchivedDocument(
                 documentId, "旧文本", Map.of("source", "handbook"), "old-signature", "t1")));
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
 
         service.upsert(documentId, "新的完整文本", null);
 
@@ -551,7 +551,7 @@ class RagServiceTest {
         RagProperties properties = new RagProperties();
         DocumentArchive archive = mock(DocumentArchive.class);
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
         String documentId = UUID.randomUUID().toString();
 
         service.delete(documentId);
@@ -574,7 +574,7 @@ class RagServiceTest {
         stubArchive(archive, first, second);
 
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
 
         RagService.RebuildResult result = service.reindexAll();
 
@@ -600,7 +600,7 @@ class RagServiceTest {
         stubArchive(archive, first, second);
 
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
         List<ReindexProgress> events = new ArrayList<>();
 
         RagService.RebuildResult result = service.reindexArchived(true, events::add);
@@ -631,7 +631,7 @@ class RagServiceTest {
         stubArchive(archive, first, second);
 
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
         List<ReindexProgress> events = new ArrayList<>();
         boolean[] cancelled = {false};
         ReindexListener listener = new ReindexListener() {
@@ -671,7 +671,7 @@ class RagServiceTest {
         stubArchive(archive, first, second);
 
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
         boolean[] revoked = {false};
         ReindexListener listener = new ReindexListener() {
             @Override
@@ -709,7 +709,7 @@ class RagServiceTest {
         stubArchive(archive, first, second);
 
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
         List<String> finished = new ArrayList<>();
         List<ReindexProgress> events = new ArrayList<>();
         ReindexListener listener = new ReindexListener() {
@@ -743,7 +743,7 @@ class RagServiceTest {
         when(archive.listSummaries()).thenReturn(List.of());
 
         RagService service = new RagService(mock(VectorStore.class), properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
 
         assertThatThrownBy(service::rebuild)
                 .isInstanceOf(IllegalStateException.class)
@@ -767,7 +767,7 @@ class RagServiceTest {
                         thirdId, "ccc", Map.of(), "sig", "t3"))));
 
         RagService service = new RagService(mock(VectorStore.class), properties, new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                chunkingService(properties), archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
 
         RagService.DocumentPage page = service.listDocuments(2, 1);
 
@@ -787,7 +787,7 @@ class RagServiceTest {
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
                 new QdrantProperties(), () -> false, chunkingService(properties),
-                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
 
         service.search("任意问题", 4, true, List.of("rag"), "技术");
 
@@ -805,7 +805,7 @@ class RagServiceTest {
         properties.getChunking().setStrategy(ChunkingStrategy.FIXED);
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
                 new QdrantProperties(), () -> false, chunkingService(properties),
-                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
 
         service.ingest("这是一段用于测试的中文文本，内容足够长以便切分。",
                 Map.of("tags", "rag,检索", "category", "技术"));
@@ -827,7 +827,7 @@ class RagServiceTest {
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
                 new QdrantProperties(), () -> false, chunkingService(properties),
-                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
 
         service.search("任意问题", 4, true, null, "Arch");
 
@@ -848,7 +848,7 @@ class RagServiceTest {
         RagProperties properties = new RagProperties();
         RagService service = new RagService(mock(VectorStore.class), properties, breaker,
                 new QdrantProperties(), () -> false, chunkingService(properties),
-                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
 
         assertThat(service.query("任意问题", 3))
                 .isEqualTo("知识库检索暂时不可用（熔断已打开，请稍后重试）");
@@ -868,7 +868,7 @@ class RagServiceTest {
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(document));
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
                 new QdrantProperties(), () -> false, chunkingService(properties),
-                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
 
         assertThat(service.query("任意问题", 3)).isEqualTo(properties.getEmptyContextAnswer());
     }
@@ -887,7 +887,7 @@ class RagServiceTest {
                 .when(vectorStore).add(anyList());
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
                 new QdrantProperties(), () -> false, chunkingService(properties),
-                archive, pointsPort, mock(EmbeddingModel.class));
+                archive, pointsPort, mock(EmbeddingModel.class), new IndexActivityGuard());
 
         RagService.IngestResult result = service.reindexDocument(docId);
 
@@ -911,7 +911,7 @@ class RagServiceTest {
         when(listener.isWritable()).thenReturn(true, false);
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
                 new QdrantProperties(), () -> false, chunkingService(properties),
-                archive, pointsPort, mock(EmbeddingModel.class));
+                archive, pointsPort, mock(EmbeddingModel.class), new IndexActivityGuard());
 
         // 首次写入前栅栏放行、失败后看门狗撤销：重试必须撞栅栏，不得发出第二次写入
         assertThatThrownBy(() -> service.reindexArchived(false, listener))
@@ -932,11 +932,146 @@ class RagServiceTest {
                 .when(vectorStore).add(anyList());
         RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
                 new QdrantProperties(), () -> false, chunkingService(properties),
-                archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+                archive, new FakeDocumentPointsPort(), mock(EmbeddingModel.class), new IndexActivityGuard());
 
         RagService.IngestResult result = service.reindexDocument(docId);
 
         assertThat(result.documentId()).isEqualTo(docId);
         verify(vectorStore, times(2)).add(anyList());
+    }
+
+    @Test
+    void ingestRejectedWhileActivityLeaseHeldByAnotherThread() throws Exception {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        IndexActivityGuard guard = new IndexActivityGuard();
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
+                new QdrantProperties(), () -> false, chunkingService(properties),
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), guard);
+        IndexActivityGuard.Lease lease = acquireOnAnotherThread(guard, IndexActivityGuard.reindex("task-1"));
+
+        try {
+            assertThatThrownBy(() -> service.ingest("hello", null))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("索引活动进行中")
+                    .hasMessageContaining("reindex:task-1");
+            verifyNoInteractions(vectorStore);
+        } finally {
+            guard.release(lease);
+        }
+    }
+
+    @Test
+    void updateRejectedWhileActivityLeaseHeldByAnotherThread() throws Exception {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        IndexActivityGuard guard = new IndexActivityGuard();
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
+                new QdrantProperties(), () -> false, chunkingService(properties),
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), guard);
+        IndexActivityGuard.Lease lease = acquireOnAnotherThread(guard, IndexActivityGuard.reindex("task-1"));
+        String documentId = UUID.randomUUID().toString();
+
+        try {
+            assertThatThrownBy(() -> service.update(documentId, "新的完整文本", null))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("索引活动进行中");
+            verifyNoInteractions(vectorStore);
+        } finally {
+            guard.release(lease);
+        }
+    }
+
+    @Test
+    void nestedWriteAllowedWhenCurrentThreadHoldsLease() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        IndexActivityGuard guard = new IndexActivityGuard();
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
+                new QdrantProperties(), () -> false, chunkingService(properties),
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), guard);
+        IndexActivityGuard.Lease lease =
+                guard.tryAcquire(IndexActivityGuard.reindex("task-1")).orElseThrow();
+
+        try {
+            RagService.IngestResult result = service.ingest("hello world", null);
+
+            assertThat(result.chunkCount()).isPositive();
+            verify(vectorStore).add(anyList());
+            // 嵌套写入不得释放外层租约
+            assertThat(guard.isHeldByCurrentThread()).isTrue();
+            assertThat(guard.owner()).contains(IndexActivityGuard.reindex("task-1"));
+        } finally {
+            guard.release(lease);
+        }
+    }
+
+    @Test
+    void serviceWriteHoldsLeaseDuringBodyAndReleasesAfterwards() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        IndexActivityGuard guard = new IndexActivityGuard();
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
+                new QdrantProperties(), () -> false, chunkingService(properties),
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), guard);
+        java.util.concurrent.atomic.AtomicBoolean heldDuringWrite = new java.util.concurrent.atomic.AtomicBoolean();
+        org.mockito.Mockito.doAnswer(invocation -> {
+            heldDuringWrite.set(guard.isHeldByCurrentThread());
+            return null;
+        }).when(vectorStore).add(anyList());
+
+        service.ingest("hello world", null);
+
+        assertThat(heldDuringWrite).isTrue();
+        assertThat(guard.owner()).isEmpty();
+    }
+
+    @Test
+    void serviceWriteReleasesLeaseWhenBodyFails() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        IndexActivityGuard guard = new IndexActivityGuard();
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
+                new QdrantProperties(), () -> false, chunkingService(properties),
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), guard);
+        doThrow(new IllegalStateException("vector write failed")).when(vectorStore).add(anyList());
+
+        assertThatThrownBy(() -> service.ingest("hello world", null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("vector write failed");
+        assertThat(guard.owner()).isEmpty();
+    }
+
+    @Test
+    void retentionMarkerMetadataIsNotIndexed() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
+                new QdrantProperties(), () -> false, chunkingService(properties),
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class),
+                new IndexActivityGuard());
+
+        service.ingest("hello world", Map.of(
+                "_retention_vectors_deleted_at", "2026-12-12T00:00:00Z",
+                "source", "unit-test"));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Document>> captor = ArgumentCaptor.forClass(List.class);
+        verify(vectorStore).add(captor.capture());
+        assertThat(captor.getValue().get(0).getMetadata())
+                .doesNotContainKey("_retention_vectors_deleted_at")
+                .containsEntry("source", "unit-test");
+    }
+
+    private static IndexActivityGuard.Lease acquireOnAnotherThread(
+            IndexActivityGuard guard, String label) throws Exception {
+        java.util.concurrent.ExecutorService executor =
+                java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            return executor.submit(() -> guard.tryAcquire(label).orElseThrow())
+                    .get(5, java.util.concurrent.TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
     }
 }

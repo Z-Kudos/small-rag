@@ -413,6 +413,9 @@ public class ReindexTaskService {
     private void execute(Task task, boolean clearFirst) {
         try (CancellationScope scope = CancellationScope.open()) {
             task.bindScope(scope);
+            // 租约由提交/恢复线程获取，执行线程是新建的 worker：先转交所有权，
+            // 让服务层门控把本线程识别为持锁者。
+            task.transferLeaseToCurrentThread();
             try {
                 RagService.RebuildResult result =
                         ragService.reindexArchived(clearFirst, task, task.completedDocumentIds());
@@ -429,6 +432,8 @@ public class ReindexTaskService {
                 log.error("重建任务异常终止: taskId={}, 原因={}", task.taskId, t.toString());
                 task.fail(t);
                 throw t;
+            } finally {
+                activity.clearCurrentThreadLease();
             }
         } finally {
             releaseLock(task);
@@ -839,6 +844,15 @@ public class ReindexTaskService {
 
         private synchronized boolean hasLease() {
             return lease != null;
+        }
+
+        /**
+         * 把任务租约转交给当前（worker）线程；无租约时为空操作。
+         */
+        private synchronized void transferLeaseToCurrentThread() {
+            if (lease != null) {
+                lease.transferToCurrentThread();
+            }
         }
 
         private synchronized Thread workerThread() {

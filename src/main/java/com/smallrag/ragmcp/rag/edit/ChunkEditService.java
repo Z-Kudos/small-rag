@@ -2,6 +2,7 @@ package com.smallrag.ragmcp.rag.edit;
 
 import com.smallrag.ragmcp.config.QdrantProperties;
 import com.smallrag.ragmcp.config.RagProperties;
+import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocument;
 import com.smallrag.ragmcp.rag.archive.DocumentArchive;
@@ -47,6 +48,7 @@ public class ChunkEditService {
     private final QdrantProperties qdrantProperties;
     private final ObjectMapper objectMapper;
     private final SourceSyncService sourceSyncService;
+    private final IndexActivityGuard activity;
 
     /**
      * @return 单个 chunk 的视图（pointId / docId / chunkType / 正文 / metadata）
@@ -80,11 +82,16 @@ public class ChunkEditService {
      * @return 编辑回执（文档 id、新片段数、父块数、当前签名）
      */
     public String editChunk(String pointId, String newText, String expectedText) {
-        if (newText == null) {
-            throw new IllegalArgumentException("newText 不能为空");
+        IndexActivityGuard.Lease lease = gateWrite("edit-chunk");
+        try {
+            if (newText == null) {
+                throw new IllegalArgumentException("newText 不能为空");
+            }
+            EditResult result = doEdit(pointId, newText, expectedText);
+            return toJson(receipt(result, pointId, null));
+        } finally {
+            releaseWrite(lease);
         }
-        EditResult result = doEdit(pointId, newText, expectedText);
-        return toJson(receipt(result, pointId, null));
     }
 
     /**
@@ -93,11 +100,44 @@ public class ChunkEditService {
      * @param confirm `true` 才继续；否则返回错误说明
      */
     public String deleteChunk(String pointId, boolean confirm, String expectedText) {
-        if (!confirm) {
-            throw new IllegalArgumentException("删除 chunk 需要显式 confirm=true（与 rag_rebuild 一致）");
+        IndexActivityGuard.Lease lease = gateWrite("delete-chunk");
+        try {
+            if (!confirm) {
+                throw new IllegalArgumentException("删除 chunk 需要显式 confirm=true（与 rag_rebuild 一致）");
+            }
+            EditResult result = doEdit(pointId, "", expectedText);
+            return toJson(receipt(result, pointId, "deleted"));
+        } finally {
+            releaseWrite(lease);
         }
-        EditResult result = doEdit(pointId, "", expectedText);
-        return toJson(receipt(result, pointId, "deleted"));
+    }
+
+    /**
+     * 写入门控：当前线程已持有现役租约时复用（返回 null），否则获取
+     * {@code service-write:<kind>}；被其他索引活动占用时快速失败。
+     *
+     * @param kind 写入类型
+     * @return 本次获取的租约；嵌套写入时为 null
+     * @throws IllegalStateException 其他索引活动持有锁时
+     */
+    private IndexActivityGuard.Lease gateWrite(String kind) {
+        if (activity.isHeldByCurrentThread()) {
+            return null;
+        }
+        return activity.tryAcquire("service-write:" + kind)
+                .orElseThrow(() -> new IllegalStateException(
+                        "索引活动进行中（" + activity.owner().orElse("unknown") + "），请稍后重试"));
+    }
+
+    /**
+     * 释放 {@link #gateWrite(String)} 获取的租约；嵌套写入（null）为空操作。
+     *
+     * @param lease 本次获取的租约，可为 null
+     */
+    private void releaseWrite(IndexActivityGuard.Lease lease) {
+        if (lease != null) {
+            activity.release(lease);
+        }
     }
 
     private EditResult doEdit(String pointId, String replacement, String expectedText) {
