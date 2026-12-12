@@ -1,6 +1,5 @@
 package com.smallrag.ragmcp.mcp;
 
-import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.sources.SourceSyncService;
 import org.junit.jupiter.api.Test;
@@ -23,7 +22,6 @@ class RagSourceToolsTest {
 
     private final RagService ragService = mock(RagService.class);
     private final SourceSyncService sourceSyncService = mock(SourceSyncService.class);
-    private final IndexActivityGuard activity = new IndexActivityGuard();
     private final RagSourceTools tools =
             new RagSourceTools(ragService, sourceSyncService, new ObjectMapper());
 
@@ -117,40 +115,5 @@ class RagSourceToolsTest {
                 new IllegalStateException("索引活动进行中（reindex:task-9），请稍后重试"));
 
         assertThat(tools.ragIngest("text", null)).contains("索引活动进行中");
-    }
-
-    @Test
-    void ingestProceedsWhileSameThreadHoldsActivityLease() {
-        IndexActivityGuard.Lease lease = activity.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
-        try {
-            when(ragService.ingest("text", null)).thenReturn(new RagService.IngestResult("doc-1", 2, 1));
-
-            assertThat(tools.ragIngest("text", null)).contains("\"documentId\":\"doc-1\"");
-            // MCP 边界不再获取/释放索引活动锁：同线程持有者由服务层判定放行
-            assertThat(activity.isHeldBy(IndexActivityGuard.SOURCES)).isTrue();
-        } finally {
-            activity.release(lease);
-        }
-    }
-
-    @Test
-    void ingestDoesNotTouchActivityGuard() {
-        when(ragService.ingest("text", null)).thenReturn(new RagService.IngestResult("doc-1", 2, 1));
-
-        assertThat(tools.ragIngest("text", null)).contains("\"documentId\":\"doc-1\"");
-        assertThat(activity.owner()).isEmpty();
-    }
-
-    @Test
-    void ingestErrorConvergesWithoutReleasingForeignLease() {
-        IndexActivityGuard.Lease lease = activity.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
-        try {
-            when(ragService.ingest("text", null)).thenThrow(new RuntimeException("boom"));
-
-            assertThat(tools.ragIngest("text", null)).contains("入库失败");
-            assertThat(activity.owner()).contains(IndexActivityGuard.SOURCES);
-        } finally {
-            activity.release(lease);
-        }
     }
 }

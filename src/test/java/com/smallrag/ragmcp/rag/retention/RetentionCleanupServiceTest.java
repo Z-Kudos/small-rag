@@ -21,6 +21,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -86,9 +87,47 @@ class RetentionCleanupServiceTest {
 
         ArgumentCaptor<Filter.Expression> filter = ArgumentCaptor.forClass(Filter.Expression.class);
         verify(vectorStore).delete(filter.capture());
+        // 删除范围必须精确到该文档：误用其它 key / 值会删错数据
+        assertThat(filter.getValue().type()).isEqualTo(Filter.ExpressionType.EQ);
+        assertThat(((Filter.Key) filter.getValue().left()).key()).isEqualTo("doc_id");
+        assertThat(((Filter.Value) filter.getValue().right()).value()).isEqualTo("expired");
         verify(archive).delete("expired");
         verify(sourceSyncService).removeFromState("expired");
         assertThat(activity.owner()).isEmpty();
+    }
+
+    @Test
+    void maxDocumentsPerRunCapsExpiredDocumentsPerRound() {
+        properties.getRetention().setMaxDocumentsPerRun(1);
+        when(archive.listSummaries()).thenReturn(List.of(
+                summary("first", Instant.now().minus(3, ChronoUnit.HOURS)),
+                summary("second", Instant.now().minus(2, ChronoUnit.HOURS))));
+
+        RetentionCleanupService.CleanupReport report = service.cleanup(false, null);
+
+        // 额度按“过期文档”计：达到上限即停止，剩余留到下一轮
+        assertThat(report.scanned()).isEqualTo(2);
+        assertThat(report.expired()).isEqualTo(1);
+        assertThat(report.deleted()).isEqualTo(1);
+        verify(archive).delete("first");
+        verify(archive, never()).delete("second");
+        verify(vectorStore, times(1)).delete(any(Filter.Expression.class));
+    }
+
+    @Test
+    void unparseableUpdatedAtIsSkippedInsteadOfDeleted() {
+        ArchivedDocumentSummary bad = new ArchivedDocumentSummary(
+                "bad-time", Map.of(), null, "not-a-time", 10);
+        when(archive.listSummaries()).thenReturn(List.of(bad));
+
+        RetentionCleanupService.CleanupReport report = service.cleanup(false, null);
+
+        // 无法判定是否过期时必须保守跳过，不能当作已过期删除
+        assertThat(report.scanned()).isEqualTo(1);
+        assertThat(report.expired()).isZero();
+        assertThat(report.deleted()).isZero();
+        verify(vectorStore, never()).delete(any(Filter.Expression.class));
+        verify(archive, never()).delete(any());
     }
 
     @Test

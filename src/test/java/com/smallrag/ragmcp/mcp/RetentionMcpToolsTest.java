@@ -58,4 +58,27 @@ class RetentionMcpToolsTest {
         verify(cleanupService).cleanup(true, 5L);
         verify(cleanupService).cleanup(true, null);
     }
+
+    @Test
+    void retentionStatusDelegatesToService() {
+        when(cleanupService.status()).thenReturn(java.util.Map.of(
+                "enabled", true, "ttlSeconds", 3600L, "maxDocumentsPerRun", 5));
+
+        assertThat(tools.ragRetentionStatus())
+                .contains("\"enabled\":true")
+                .contains("\"ttlSeconds\":3600")
+                .contains("\"maxDocumentsPerRun\":5");
+        verify(cleanupService).status();
+    }
+
+    @Test
+    void cleanupFailureConvergesToErrorJson() {
+        when(cleanupService.cleanup(true, null))
+                .thenThrow(new RuntimeException("归档不可读", new IllegalStateException("io error")));
+
+        assertThat(tools.ragCleanupExpired(null, null, null))
+                .contains("\"error\"")
+                .contains("清理失败")
+                .contains("io error");
+    }
 }

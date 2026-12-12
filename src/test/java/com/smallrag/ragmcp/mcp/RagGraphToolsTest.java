@@ -97,10 +97,21 @@ class RagGraphToolsTest {
     }
 
     @Test
-    void ragGraphExportRespectsNodeLimit() {
-        String json = tools.ragGraphExport(3);
+    void ragGraphExportRespectsNodeLimit() throws Exception {
+        var root = new ObjectMapper().readTree(tools.ragGraphExport(3));
 
-        assertThat(json).contains("\"truncated\":true");
+        assertThat(root.path("truncated").booleanValue()).isTrue();
+        var nodes = root.path("nodes");
+        // 全图 7 个节点，limit=3 必须恰好截断为 3 个
+        assertThat(nodes.size()).isEqualTo(3);
+        var nodeIds = new java.util.HashSet<String>();
+        nodes.forEach(node -> nodeIds.add(node.path("id").stringValue()));
+        // 边必须两端都在截断后的节点集合内，不能引用被截掉的节点
+        assertThat(root.path("edges").size()).isPositive();
+        root.path("edges").forEach(edge -> {
+            assertThat(nodeIds).contains(edge.path("from").stringValue());
+            assertThat(nodeIds).contains(edge.path("to").stringValue());
+        });
     }
 
     @Test

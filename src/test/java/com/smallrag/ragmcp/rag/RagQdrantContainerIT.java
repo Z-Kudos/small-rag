@@ -62,8 +62,11 @@ class RagQdrantContainerIT {
 
     @BeforeAll
     static void startQdrant() throws Exception {
+        // 默认按 digest 钉版保证可复现；本地镜像可用 -Dsmallrag.qdrant.image 或
+        // SMALL_RAG_QDRANT_IMAGE 覆盖（如 qdrant/qdrant:latest）。
         String image = System.getProperty("smallrag.qdrant.image",
-                System.getenv().getOrDefault("SMALL_RAG_QDRANT_IMAGE", "qdrant/qdrant:latest"));
+                System.getenv().getOrDefault("SMALL_RAG_QDRANT_IMAGE",
+                        "docker.io/qdrant/qdrant@sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649"));
         qdrant = new GenericContainer<>(DockerImageName.parse(image))
                 .withExposedPorts(6333, 6334)
                 .waitingFor(Wait.forHttp("/readyz").forPort(6333)
@@ -108,15 +111,16 @@ class RagQdrantContainerIT {
 
     @Test
     void ingestThenQueryReturnsIndexedContent() {
+        // 唯一 token 只出现在入库文本里：命中错误片段或空上下文都无法通过断言
+        String token = "unique-token-" + UUID.randomUUID();
         String text = "Qdrant 是一个向量数据库，负责保存文本片段的向量。"
-                + "small-rag 通过 Embedding 模型把查询转换成向量，再在 Qdrant 中做相似度检索。";
+                + "small-rag 通过 Embedding 模型把查询转换成向量，再在 Qdrant 中做相似度检索。"
+                + "本段落的唯一标记是 " + token + "。";
         ragService.ingest(text, Map.of("source", "container-it"));
 
         String answer = ragService.query("Qdrant 向量数据库如何做相似度检索？", 3);
 
-        assertThat(answer)
-                .contains("Qdrant")
-                .contains("向量");
+        assertThat(answer).contains(token);
     }
 
     @Test

@@ -148,6 +148,15 @@ class RagRetrievalToolsTest {
     }
 
     @Test
+    void ragQueryReturnsServiceContextVerbatim() {
+        when(ragService.query("q", 2, List.of("rag"), "运维")).thenReturn("[1] 来源: handbook\n正文");
+
+        // 委托：工具不得改写、截断或重新编号服务层拼装的上下文
+        assertThat(tools.ragQuery("q", 2, List.of("rag"), "运维"))
+                .isEqualTo("[1] 来源: handbook\n正文");
+    }
+
+    @Test
     void queryConvergesContextFailureToPlainText() {
         when(ragService.query("q", null, null, null)).thenThrow(
                 new RuntimeException("上下文拼装失败", new IllegalStateException("metadata 为空")));

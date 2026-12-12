@@ -34,17 +34,26 @@ class TagMcpToolsTest {
     }
 
     @Test
-    void setTagsNullTagsMeansUnchangedSoParamMustBeOptional() throws Exception {
-        // 服务层已支持 tags=null 表示不改动（仅改 category），工具参数须与之对齐
+    void tagsParamIsOptionalSoNullMeansUnchanged() throws Exception {
+        // 服务层支持 tags=null 表示不改动（仅改 category），工具参数必须与之对齐
         Method method = TagMcpTools.class.getMethod("ragSetTags", String.class, String.class, String.class);
-        McpToolParam tagsParam = method.getParameterAnnotations()[1][0] instanceof McpToolParam p ? p : null;
+        McpToolParam tagsParam = java.util.Arrays.stream(method.getParameterAnnotations()[1])
+                .filter(McpToolParam.class::isInstance)
+                .map(McpToolParam.class::cast)
+                .findFirst()
+                .orElse(null);
 
         assertThat(tagsParam).isNotNull();
         assertThat(tagsParam.required()).isFalse();
-        verify(tagService, org.mockito.Mockito.never()).setTags(
-                org.mockito.ArgumentMatchers.anyString(),
-                org.mockito.ArgumentMatchers.anyString(),
-                org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void nullTagsWithCategoryDelegatesUnchangedTags() {
+        when(tagService.setTags("doc-1", null, "运维"))
+                .thenReturn(new RagService.IngestResult("doc-1", 2, 1));
+
+        assertThat(tools.ragSetTags("doc-1", null, "运维")).contains("\"documentId\":\"doc-1\"");
+        verify(tagService).setTags("doc-1", null, "运维");
     }
 
     @Test

@@ -1,7 +1,12 @@
 package com.smallrag.ragmcp;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+import java.nio.file.Path;
 
 /**
  * SQLite 后端的应用上下文冒烟测试：rag.vector-store.type=sqlite 时
@@ -11,11 +16,19 @@ import org.springframework.boot.test.context.SpringBootTest;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "rag.vector-store.type=sqlite",
-        "rag.vector-store.sqlite.path=${java.io.tmpdir}/smallrag-context-test.sqlite",
-        "rag.vector-store.sqlite.dimension=8",
-        "rag.archive-dir=${java.io.tmpdir}/small-rag-context-test-sqlite"
+        "rag.vector-store.sqlite.dimension=8"
 })
 class SmallRagApplicationSqliteTest {
+
+    @TempDir
+    static Path tempDir;
+
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry registry) {
+        registry.add("rag.vector-store.sqlite.path",
+                () -> tempDir.resolve("smallrag.sqlite").toString());
+        registry.add("rag.archive-dir", () -> tempDir.resolve("archive").toString());
+    }
 
     @Test
     void contextLoads() {

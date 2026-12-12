@@ -33,7 +33,7 @@ class RagTaskToolsTest {
 
     @Test
     void rebuildSubmitsAsyncTask() {
-        when(reindexTaskService.submit("rebuild", true)).thenReturn(taskView("task-1", "queued", 0));
+        when(reindexTaskService.submit("rebuild", true)).thenReturn(taskView("task-1", "rebuild", "queued", 0));
 
         assertThat(tools.ragRebuild(true))
                 .contains("\"taskId\":\"task-1\"")
@@ -43,9 +43,11 @@ class RagTaskToolsTest {
 
     @Test
     void reindexWithoutDocumentIdSubmitsAsyncTask() {
-        when(reindexTaskService.submit("reindex", false)).thenReturn(taskView("task-2", "queued", 0));
+        when(reindexTaskService.submit("reindex", false)).thenReturn(taskView("task-2", "reindex", "queued", 0));
 
-        assertThat(tools.ragReindex(null)).contains("\"taskId\":\"task-2\"");
+        assertThat(tools.ragReindex(null))
+                .contains("\"taskId\":\"task-2\"")
+                .contains("\"mode\":\"reindex\"");
         verify(reindexTaskService).submit("reindex", false);
         verifyNoInteractions(ragService);
     }
@@ -61,7 +63,7 @@ class RagTaskToolsTest {
 
     @Test
     void taskStatusReturnsLatestTask() {
-        when(reindexTaskService.status(null)).thenReturn(Optional.of(taskView("task-3", "reindexing", 50)));
+        when(reindexTaskService.status(null)).thenReturn(Optional.of(taskView("task-3", "reindex", "reindexing", 50)));
 
         assertThat(tools.ragTaskStatus(null))
                 .contains("\"taskId\":\"task-3\"")
@@ -91,7 +93,7 @@ class RagTaskToolsTest {
     @Test
     void taskResumeDelegates() {
         when(reindexTaskService.resume("task-5")).thenReturn(
-                taskView("task-5", "reindexing", 50));
+                taskView("task-5", "reindex", "reindexing", 50));
 
         assertThat(tools.ragTaskResume("task-5"))
                 .contains("\"taskId\":\"task-5\"")
@@ -111,13 +113,14 @@ class RagTaskToolsTest {
 
         assertThat(tools.ragReindex("doc-1")).contains("索引活动进行中");
 
-        when(reindexTaskService.submit("reindex", false)).thenReturn(taskView("task-2", "queued", 0));
+        when(reindexTaskService.submit("reindex", false)).thenReturn(taskView("task-2", "reindex", "queued", 0));
         assertThat(tools.ragReindex(null)).contains("\"taskId\":\"task-2\"");
         verify(reindexTaskService).submit("reindex", false);
     }
 
-    private static ReindexTaskService.ReindexTaskView taskView(String taskId, String status, int percent) {
-        return new ReindexTaskService.ReindexTaskView(taskId, "rebuild", status, 4, 2, 2, 0,
+    private static ReindexTaskService.ReindexTaskView taskView(
+            String taskId, String mode, String status, int percent) {
+        return new ReindexTaskService.ReindexTaskView(taskId, mode, status, 4, 2, 2, 0,
                 percent, "doc-1", "2026-11-06T12:00:00Z", false, false,
                 "2026-11-06T11:59:00Z", null, false, null, false, null);
     }

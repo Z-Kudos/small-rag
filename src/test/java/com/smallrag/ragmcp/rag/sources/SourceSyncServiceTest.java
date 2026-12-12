@@ -109,6 +109,22 @@ class SourceSyncServiceTest {
     }
 
     @Test
+    void excludeRulesSkipMatchingFilesAndDirectories() throws Exception {
+        properties.getSources().setExclude("drafts/**,**/generated/**");
+        write(notes, "keep.md", "K");
+        write(notes, "drafts/drop.md", "D");
+        write(notes, "sub/generated/drop.md", "G");
+
+        SourceSyncService.Summary summary = service.sync(false);
+
+        assertThat(summary.discovered()).isEqualTo(1);
+        assertThat(summary.indexed()).isEqualTo(1);
+        verify(ragService, times(1)).upsert(anyString(), anyString(), anyMap());
+        verify(ragService).upsert(
+                eq(SourceSyncService.documentIdFor("notes", "keep.md")), eq("K"), anyMap());
+    }
+
+    @Test
     void incrementalRunSkipsUnchangedAndReindexesChangedFiles() throws Exception {
         Path file = write(notes, "a.md", "AAA");
         assertThat(service.sync(false).indexed()).isEqualTo(1);
@@ -164,6 +180,23 @@ class SourceSyncServiceTest {
     }
 
     @Test
+    void partialRootScanDoesNotDeleteMissingFiles() throws Exception {
+        write(notes, "a.md", "AAA");
+        assertThat(service.sync(false).indexed()).isEqualTo(1);
+        properties.getSources().setDeleteMissing(true);
+        properties.getSources().setFollowSymlinks(true);
+        // 符号链接成环：walk 在 visitFileFailed 报告，根目录因此是“部分扫描”
+        Files.createSymbolicLink(notes.resolve("loop"), notes);
+        Files.delete(notes.resolve("a.md"));
+
+        SourceSyncService.Summary summary = service.sync(false);
+
+        // 扫描不完整时删除检测必须整体跳过，否则会把没扫到的文件误删
+        assertThat(summary.deleted()).isZero();
+        verify(ragService, never()).delete(anyString());
+    }
+
+    @Test
     void blankedIndexedFileRemovesOldDocument() throws Exception {
         Path file = write(notes, "a.md", "AAA");
         assertThat(service.sync(false).indexed()).isEqualTo(1);
@@ -183,6 +216,27 @@ class SourceSyncServiceTest {
         assertThat(next.updated()).isZero();
         verify(ragService, times(1)).upsert(anyString(), anyString(), anyMap());
         verify(ragService, times(1)).delete(anyString());
+    }
+
+    @Test
+    void blankTombstonedFileKeepsTombstoneInsteadOfReimport() throws Exception {
+        Path file = write(notes, "a.md", "AAA");
+        assertThat(service.sync(false).indexed()).isEqualTo(1);
+        String documentId = SourceSyncService.documentIdFor("notes", "a.md");
+        service.removeFromState(documentId);
+
+        Files.writeString(file, " \n\t", StandardCharsets.UTF_8);
+        Files.setLastModifiedTime(file, FileTime.fromMillis(
+                Files.getLastModifiedTime(file).toMillis() + 2_000));
+        SourceSyncService.Summary summary = service.sync(false);
+
+        // 先判空白再摘墓碑：墓碑文件变空不得丢失墓碑（否则恢复内容会被当成新文件重导）
+        assertThat(summary.indexed()).isZero();
+        assertThat(summary.updated()).isZero();
+        assertThat(summary.skipped()).isEqualTo(1);
+        verify(ragService, times(1)).upsert(anyString(), anyString(), anyMap());
+        assertThat(new SourceStateStore(objectMapper, properties).load().state().ignored())
+                .containsKey("notes::a.md");
     }
 
     @Test
@@ -207,6 +261,23 @@ class SourceSyncServiceTest {
         assertThat(summary.indexed()).isZero();
         assertThat(summary.skipped()).isEqualTo(1);
         verify(ragService, never()).upsert(anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void maxFileBytesAllowsExactlyTheLimit() throws Exception {
+        properties.getSources().setMaxFileBytes(4);
+        write(notes, "at-limit.md", "1234");
+        write(notes, "over-limit.md", "12345");
+
+        SourceSyncService.Summary summary = service.sync(false);
+
+        // 边界是“超过才跳过”：恰好等于上限必须导入，多 1 字节才跳过
+        assertThat(summary.indexed()).isEqualTo(1);
+        assertThat(summary.skipped()).isEqualTo(1);
+        verify(ragService).upsert(
+                eq(SourceSyncService.documentIdFor("notes", "at-limit.md")), eq("1234"), anyMap());
+        verify(ragService, never()).upsert(
+                eq(SourceSyncService.documentIdFor("notes", "over-limit.md")), anyString(), anyMap());
     }
 
     @Test
@@ -244,31 +315,63 @@ class SourceSyncServiceTest {
     }
 
     @Test
+    void duplicateRootLabelsAreRejected() {
+        properties.getSources().setDirectories("dup=" + notes + ",dup=" + wiki);
+
+        assertThatThrownBy(() -> service.sync(false))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("label 重复");
+        verify(ragService, never()).upsert(anyString(), anyString(), anyMap());
+    }
+
+    @Test
     void rebuildsIncrementalStateFromArchiveWhenStateFileIsMissing() throws Exception {
-        Path file = write(notes, "a.md", "AAA");
-        long size = Files.size(file);
-        long modified = Files.getLastModifiedTime(file).toMillis();
-        String sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                .digest("AAA".getBytes(StandardCharsets.UTF_8)));
-        String root = "notes";
-        String rootPath = notes.toString();
-        String key = root + "::a.md";
-        String documentId = SourceSyncService.documentIdFor(root, "a.md");
-        Map<String, String> metadata = Map.of(
-                SourceSyncService.META_SOURCE_KEY, key,
-                SourceSyncService.META_SOURCE_ROOT, root,
-                SourceSyncService.META_SOURCE_ROOT_PATH, rootPath,
-                SourceSyncService.META_SOURCE_FILE, "a.md",
-                SourceSyncService.META_SOURCE_SIZE, Long.toString(size),
-                SourceSyncService.META_SOURCE_MTIME, Long.toString(modified),
-                SourceSyncService.META_SOURCE_SHA256, sha256);
-        new DocumentArchive(objectMapper, properties).save(documentId, "AAA", metadata, null);
+        write(notes, "a.md", "AAA");
+        archiveSourceFile(notes, "notes", "a.md", "AAA");
 
         SourceSyncService.Summary summary = service.sync(false);
 
         assertThat(summary.skipped()).isEqualTo(1);
         assertThat(summary.indexed()).isZero();
         verify(ragService, never()).upsert(anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void corruptedStateFileRebuildsFromArchiveInsteadOfDuplicating() throws Exception {
+        write(notes, "a.md", "AAA");
+        archiveSourceFile(notes, "notes", "a.md", "AAA");
+        Path stateFile = new SourceStateStore(objectMapper, properties).path();
+        Files.createDirectories(stateFile.getParent());
+        Files.writeString(stateFile, "{not-json", StandardCharsets.UTF_8);
+
+        SourceSyncService.Summary summary = service.sync(false);
+
+        // 损坏状态按缺失处理：从归档元数据重建指纹后跳过未变更文件，而不是重复切分
+        assertThat(summary.indexed()).isZero();
+        assertThat(summary.skipped()).isEqualTo(1);
+        verify(ragService, never()).upsert(anyString(), anyString(), anyMap());
+        assertThat(new SourceStateStore(objectMapper, properties).load().present()).isTrue();
+    }
+
+    /** 按目录导入写入归档时的同一套 source_* 元数据归档一篇源文件（模拟上一轮成功导入）。 */
+    private String archiveSourceFile(Path root, String label, String relative, String content)
+            throws Exception {
+        Path file = root.resolve(relative);
+        long size = Files.size(file);
+        long modified = Files.getLastModifiedTime(file).toMillis();
+        String sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(content.getBytes(StandardCharsets.UTF_8)));
+        String documentId = SourceSyncService.documentIdFor(label, relative);
+        Map<String, String> metadata = Map.of(
+                SourceSyncService.META_SOURCE_KEY, label + "::" + relative,
+                SourceSyncService.META_SOURCE_ROOT, label,
+                SourceSyncService.META_SOURCE_ROOT_PATH, root.toString(),
+                SourceSyncService.META_SOURCE_FILE, relative,
+                SourceSyncService.META_SOURCE_SIZE, Long.toString(size),
+                SourceSyncService.META_SOURCE_MTIME, Long.toString(modified),
+                SourceSyncService.META_SOURCE_SHA256, sha256);
+        new DocumentArchive(objectMapper, properties).save(documentId, content, metadata, null);
+        return documentId;
     }
 
     @Test
