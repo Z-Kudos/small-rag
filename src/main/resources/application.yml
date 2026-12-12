@@ -19,7 +19,7 @@ spring:
     # 与 rag.vector-store.type 保持一致：sqlite 模式下关闭 Spring AI Qdrant 自动装配
     vectorstore:
       type: ${VECTOR_STORE_TYPE:qdrant}
-    # 仅使用向量（Embedding）模型，不装配 Chat / 生成模型
+    # 默认只用向量（Embedding）模型；可选 Chat 不走自动装配，由 ChatConfig 在 rag.chat.enabled=true 时显式构建
     model:
       chat: none
       embedding: openai
@@ -96,6 +96,15 @@ rag:
     connect-timeout-ms: ${EMBEDDING_CONNECT_TIMEOUT_MS:10000}
     # 读取/写入超时（毫秒）；单次请求总超时 = read + connect；本地 llama.cpp 大批量可能较慢
     read-timeout-ms: ${EMBEDDING_READ_TIMEOUT_MS:120000}
+  # 可选 Chat 对话（rag_chat 工具）：默认关闭，独立于 Embedding 端点与密钥，无回退
+  chat:
+    enabled: ${CHAT_ENABLED:false}
+    # OpenAI 兼容 Chat 端点，通常以 /v1 结尾；启用时必填
+    base-url: ${CHAT_BASE_URL:}
+    # 仅经环境变量注入，不写明文；启用时必填
+    api-key: ${CHAT_API_KEY:}
+    model: ${CHAT_MODEL:}
+    temperature: ${CHAT_TEMPERATURE:0.3}
   # 检索熔断（仅 rag_search / rag_query）：Embedding/Qdrant 连续失败时快速失败
   query-breaker:
     enabled: ${RAG_QUERY_BREAKER_ENABLED:true}
