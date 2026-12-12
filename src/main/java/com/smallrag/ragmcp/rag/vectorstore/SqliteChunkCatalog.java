@@ -89,7 +89,7 @@ public class SqliteChunkCatalog implements ChunkCatalog {
                         result.add(new ChunkSummary(
                                 rows.getString("id"),
                                 rows.getString("content"),
-                                parseMetadata(rows.getString("metadata"))));
+                                SqliteSupport.parseMetadata(objectMapper, rows.getString("metadata"))));
                     }
                 }
             }
@@ -102,19 +102,5 @@ public class SqliteChunkCatalog implements ChunkCatalog {
     @FunctionalInterface
     private interface StatementBinder {
         void bind(PreparedStatement statement) throws SQLException;
-    }
-
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> parseMetadata(String json) {
-        if (json == null || json.isBlank()) {
-            return Map.of();
-        }
-        try {
-            Map<String, Object> metadata = objectMapper.readValue(json, Map.class);
-            return metadata == null ? Map.of() : metadata;
-        } catch (Exception e) {
-            log.warn("解析 SQLite chunk metadata 失败，按空对象处理: {}", e.toString());
-            return Map.of();
-        }
     }
 }

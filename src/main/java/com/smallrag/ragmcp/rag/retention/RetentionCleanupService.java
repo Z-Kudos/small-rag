@@ -109,6 +109,9 @@ public class RetentionCleanupService {
                 log.info("定时清理完成: {}", report);
             }
         } catch (Exception e) {
+            // cleanup 已在异常路径写入失败报告；这里兜底处理清理之外（如报告构造）的异常
+            lastReport.set(new CleanupReport(null, 0, 0, 0, 0, false, false,
+                    "清理失败: " + e.getMessage()));
             log.warn("定时清理异常: {}", e.toString());
         }
     }
@@ -187,6 +190,11 @@ public class RetentionCleanupService {
                     dryRun ? "预演完成，未实际删除" : "清理完成");
             lastReport.set(report);
             return report;
+        } catch (RuntimeException e) {
+            // 异常也要更新 lastReport：否则 rag_retention_status 一直显示上一轮成功报告
+            lastReport.set(new CleanupReport(cutoff, 0, 0, 0, 0, dryRun, false,
+                    "清理失败: " + e.getMessage()));
+            throw e;
         } finally {
             activity.release(lease.get());
         }

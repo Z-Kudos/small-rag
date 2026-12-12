@@ -86,7 +86,12 @@ public final class DocumentTags {
         }
         if (value instanceof Collection<?> collection) {
             for (Object item : collection) {
-                add(out, item);
+                // 集合元素也可能是逗号串（如 MCP 数组与 frontmatter 混用），统一拆分
+                if (item instanceof String text) {
+                    out.addAll(parseTags(text));
+                } else {
+                    add(out, item);
+                }
             }
         } else if (value instanceof String text) {
             // 业务 metadata 里的 tags / frontmatter_tags 都是逗号拼接字符串，需拆分
@@ -106,6 +111,10 @@ public final class DocumentTags {
         }
     }
 
+    /**
+     * 单值字段规范化：集合只取第一个元素（多值 category 无定义，其余元素丢弃），
+     * 字符串走 {@link #canonicalCategory(String)}。
+     */
     private static String single(Object value) {
         if (value == null) {
             return "";
@@ -121,7 +130,12 @@ public final class DocumentTags {
         return category == null ? "" : category.trim().toLowerCase(Locale.ROOT);
     }
 
-    /** 给外部构造过滤条件时用的不可变副本。 */
+    /**
+     * 给外部构造过滤条件时用的不可变副本。
+     *
+     * <p>标签<b>大小写敏感</b>（只 trim 不去大小写）：{@code "RAG"} 与 {@code "rag"} 是不同标签，
+     * 写入与过滤两端保持一致。category 则统一小写（{@link #canonicalCategory}）。
+     */
     public static List<String> copyOf(Collection<String> tags) {
         if (tags == null || tags.isEmpty()) {
             return List.of();

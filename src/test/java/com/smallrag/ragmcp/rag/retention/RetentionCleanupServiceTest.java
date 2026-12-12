@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -252,5 +253,21 @@ class RetentionCleanupServiceTest {
     @Test
     void statusIncludesStartupDelaySeconds() {
         assertThat(service.status()).containsEntry("startupDelaySeconds", 120L);
+    }
+
+    @Test
+    void failureIsVisibleInLastReport() {
+        when(archive.listSummaries()).thenThrow(new IllegalStateException("archive down"));
+
+        assertThatThrownBy(() -> service.cleanup(false, null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("archive down");
+
+        // 不得继续显示上一轮成功报告（这里从未成功过，也必须是失败报告）
+        assertThat(service.status().get("lastRun").toString())
+                .contains("清理失败")
+                .contains("archive down");
+        // 异常路径必须释放活动锁
+        assertThat(activity.owner()).isEmpty();
     }
 }

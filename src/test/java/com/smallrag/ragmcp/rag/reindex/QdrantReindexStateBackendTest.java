@@ -39,11 +39,12 @@ class QdrantReindexStateBackendTest {
     private static final String COLLECTION = "small_rag_text_reindex_state";
 
     private final Map<String, PointStruct> points = new ConcurrentHashMap<>();
+    private QdrantClient client;
     private QdrantReindexStateBackend backend;
 
     @BeforeEach
     void setUp() throws Exception {
-        QdrantClient client = mock(QdrantClient.class);
+        client = mock(QdrantClient.class);
         when(client.collectionExistsAsync(COLLECTION)).thenReturn(Futures.immediateFuture(false));
         when(client.createCollectionAsync(eq(COLLECTION), any(VectorParams.class)))
                 .thenReturn(Futures.immediateFuture(CollectionOperationResponse.getDefaultInstance()));
@@ -57,8 +58,7 @@ class QdrantReindexStateBackendTest {
             ids.forEach(id -> points.remove(id.getUuid()));
             return Futures.immediateFuture(UpdateResult.getDefaultInstance());
         });
-        when(client.scrollAsync(any(ScrollPoints.class))).thenAnswer(invocation -> {
-            List<RetrievedPoint> results = points.values().stream()
+        when(client.scrollAsync(any(ScrollPoints.class))).thenAnswer(invocation -> {            List<RetrievedPoint> results = points.values().stream()
                     .filter(point -> "task".equals(
                             point.getPayloadMap().get("kind").getStringValue()))
                     .map(this::toRetrieved)
@@ -101,6 +101,34 @@ class QdrantReindexStateBackendTest {
 
         backend.delete("task-1");
         assertThat(backend.loadAll()).isEmpty();
+    }
+
+    @Test
+    void loadAllConsumesAllPagesAndPassesOffset() throws Exception {
+        backend.save(new ReindexStateStore.PersistedTask(view("task-1"), false, Set.of()));
+        backend.save(new ReindexStateStore.PersistedTask(view("task-2"), false, Set.of()));
+        List<RetrievedPoint> all = points.values().stream().map(this::toRetrieved).toList();
+        assertThat(all).hasSize(2);
+        PointId pageOffset = PointId.newBuilder()
+                .setUuid(java.util.UUID.randomUUID().toString()).build();
+        when(client.scrollAsync(any(ScrollPoints.class))).thenAnswer(invocation -> {
+            ScrollPoints request = invocation.getArgument(0);
+            if (request.hasOffset() && request.getOffset().equals(pageOffset)) {
+                return Futures.immediateFuture(
+                        ScrollResponse.newBuilder().addResult(all.get(1)).build());
+            }
+            return Futures.immediateFuture(ScrollResponse.newBuilder()
+                    .addResult(all.get(0))
+                    .setNextPageOffset(pageOffset)
+                    .build());
+        });
+
+        assertThat(backend.loadAll()).hasSize(2);
+        org.mockito.ArgumentCaptor<ScrollPoints> requests =
+                org.mockito.ArgumentCaptor.forClass(ScrollPoints.class);
+        org.mockito.Mockito.verify(client, org.mockito.Mockito.times(2))
+                .scrollAsync(requests.capture());
+        assertThat(requests.getAllValues().get(1).getOffset()).isEqualTo(pageOffset);
     }
 
     @Test

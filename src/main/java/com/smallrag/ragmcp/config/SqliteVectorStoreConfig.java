@@ -78,8 +78,9 @@ public class SqliteVectorStoreConfig {
      */
     @Bean
     public ReindexStateBackend sqliteReindexStateBackend(ObjectMapper objectMapper,
-            RagProperties properties) {
-        return new SqliteReindexStateBackend(objectMapper, properties.getVectorStore().getSqlite().getPath());
+            RagProperties properties, ReentrantLock sqliteWriteLock) {
+        return new SqliteReindexStateBackend(objectMapper,
+                properties.getVectorStore().getSqlite().getPath(), sqliteWriteLock);
     }
 
     /**

@@ -114,7 +114,9 @@ public class QdrantChunkCatalog implements ChunkCatalog {
 
     private List<ChunkSummary> scroll(Filter filter) throws IllegalStateException {
         long timeout = Math.max(1L, properties.getRequestTimeoutMs());
-        List<ChunkSummary> result = new ArrayList<>();
+        // 按 pointId 去重：重复 offset 时 Qdrant 可能再次返回同一页，
+        // 不能把同一 chunk 消费两次（后续 trim 只保证终止，不保证不重复）
+        Map<String, ChunkSummary> result = new java.util.LinkedHashMap<>();
         PointId offset = null;
         try {
             do {
@@ -133,7 +135,7 @@ public class QdrantChunkCatalog implements ChunkCatalog {
                 for (RetrievedPoint point : response.getResultList()) {
                     ChunkSummary summary = toSummary(point);
                     if (summary != null) {
-                        result.add(summary);
+                        result.putIfAbsent(summary.pointId(), summary);
                     }
                 }
                 PointId next = response.hasNextPageOffset() ? response.getNextPageOffset() : null;
@@ -152,7 +154,7 @@ public class QdrantChunkCatalog implements ChunkCatalog {
             throw new IllegalStateException("Qdrant 枚举 chunk 失败: 集合=" + properties.getCollectionName()
                     + "，原因=" + e.getMessage(), e);
         }
-        return result;
+        return new ArrayList<>(result.values());
     }
 
     private ChunkSummary toSummary(RetrievedPoint point) {

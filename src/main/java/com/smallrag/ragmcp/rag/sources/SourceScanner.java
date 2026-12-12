@@ -176,6 +176,13 @@ final class SourceScanner {
                     String key = key(root.key(), file);
                     seenKeys.add(key);
                     Path absolute = path.toAbsolutePath().normalize();
+                    try {
+                        // follow-symlinks 下同一物理文件可能经真实路径与链接路径各出现一次：
+                        // 解析真实路径去重，避免同一内容入两份向量/归档
+                        absolute = path.toRealPath();
+                    } catch (IOException e) {
+                        // 文件不可访问时保留规范化绝对路径（后续读取会失败并记入 partial root）
+                    }
                     if (seenPaths.add(absolute)) {
                         candidates.add(new Candidate(
                                 root.key(), rootPath, absolute, file, key));

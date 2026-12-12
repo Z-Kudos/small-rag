@@ -28,13 +28,13 @@ public final class TestEmbeddingModels {
      * 返回固定向量（仅用于验证维度校验等不关心语义的场景）。
      */
     public static EmbeddingModel fixed(float[] vector) {
-        return new fixedVectorEmbeddingModel(vector);
+        return new FixedVectorEmbeddingModel(vector);
     }
 
-    private static final class fixedVectorEmbeddingModel implements EmbeddingModel {
+    private static final class FixedVectorEmbeddingModel implements EmbeddingModel {
         private final float[] vector;
 
-        private fixedVectorEmbeddingModel(float[] vector) {
+        private FixedVectorEmbeddingModel(float[] vector) {
             this.vector = vector;
         }
 
@@ -95,8 +95,8 @@ public final class TestEmbeddingModels {
             if (text == null || text.isBlank()) {
                 return vector;
             }
-            for (String token : text.toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}]+")) {
-                if (token.length() < 2) {
+            for (String token : tokenize(text)) {
+                if (token.length() < 2 && !isCjk(token.codePointAt(0))) {
                     continue;
                 }
                 int hash = token.hashCode();
@@ -115,6 +115,45 @@ public final class TestEmbeddingModels {
                 }
             }
             return vector;
+        }
+
+        /**
+         * 拉丁词按整词、CJK 按单字切分：中文没有空格，整段当作一个 token 会让
+         * 查询与文档几乎不共享 token，排序断言退化为噪声。
+         */
+        private static List<String> tokenize(String text) {
+            String lower = text.toLowerCase(Locale.ROOT);
+            List<String> tokens = new ArrayList<>();
+            StringBuilder latin = new StringBuilder();
+            for (int i = 0; i < lower.length(); ) {
+                int codePoint = lower.codePointAt(i);
+                if (isCjk(codePoint)) {
+                    flush(tokens, latin);
+                    tokens.add(new String(Character.toChars(codePoint)));
+                } else if (Character.isLetterOrDigit(codePoint)) {
+                    latin.appendCodePoint(codePoint);
+                } else {
+                    flush(tokens, latin);
+                }
+                i += Character.charCount(codePoint);
+            }
+            flush(tokens, latin);
+            return tokens;
+        }
+
+        private static void flush(List<String> tokens, StringBuilder latin) {
+            if (latin.length() > 0) {
+                tokens.add(latin.toString());
+                latin.setLength(0);
+            }
+        }
+
+        private static boolean isCjk(int codePoint) {
+            Character.UnicodeScript script = Character.UnicodeScript.of(codePoint);
+            return script == Character.UnicodeScript.HAN
+                    || script == Character.UnicodeScript.HIRAGANA
+                    || script == Character.UnicodeScript.KATAKANA
+                    || script == Character.UnicodeScript.HANGUL;
         }
     }
 }

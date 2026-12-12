@@ -3,6 +3,8 @@ package com.smallrag.ragmcp.rag.metadata;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocument;
 import com.smallrag.ragmcp.rag.archive.DocumentArchive;
+import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
+import com.smallrag.ragmcp.rag.vectorstore.ChunkSummary;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -21,6 +23,8 @@ import java.util.TreeMap;
  *
  * <p>标签写入归档元数据后按当前切分签名整篇重切，因此新标签会立即生效于
  * {@code rag_search} / {@code rag_query} 的 {@code tags} 与 {@code category} 过滤。
+ * 标签大小写敏感（只 trim）；分类统一小写。清空业务标签只删除 {@code tags} 键，
+ * Markdown frontmatter 的 {@code frontmatter_tags} 属于原文，仍会被合并进检索 payload。
  *
  * @author zjk
  */
@@ -31,6 +35,7 @@ public class TagService {
 
     private final RagService ragService;
     private final DocumentArchive documentArchive;
+    private final ChunkCatalog chunkCatalog;
 
     /**
      * 设置（或清空）一篇文档的标签与分类。
@@ -45,19 +50,55 @@ public class TagService {
                 .orElseThrow(() -> new IllegalArgumentException("归档文档不存在: " + documentId));
 
         Map<String, String> metadata = new LinkedHashMap<>(archived.metadata());
+        boolean changed = false;
         if (tags != null) {
-            metadata.put(DocumentTags.FIELD_TAGS, String.join(",", DocumentTags.parseTags(tags)));
+            List<String> parsed = DocumentTags.parseTags(tags);
+            if (parsed.isEmpty()) {
+                // 与 category 一致：清空即删键，不在归档里留空串
+                changed |= metadata.remove(DocumentTags.FIELD_TAGS) != null;
+            } else {
+                String value = String.join(",", parsed);
+                changed |= !value.equals(metadata.put(DocumentTags.FIELD_TAGS, value));
+            }
         }
         if (category != null) {
             String value = category.trim();
             if (value.isEmpty()) {
-                metadata.remove(DocumentTags.FIELD_CATEGORY);
+                changed |= metadata.remove(DocumentTags.FIELD_CATEGORY) != null;
             } else {
-                metadata.put(DocumentTags.FIELD_CATEGORY, value);
+                changed |= !value.equals(metadata.put(DocumentTags.FIELD_CATEGORY, value));
             }
         }
-        log.info("更新文档标签: docId={}, tags={}, category={}", documentId, tags, category);
+        log.info("更新文档标签: docId={}, tags={}, category={}, changed={}",
+                documentId, tags, category, changed);
+        if (!changed) {
+            // 无变化不重切：避免无意义的归档重写与全量 Embedding
+            return currentCounts(documentId, archived, metadata);
+        }
         return ragService.update(documentId, archived.text(), metadata);
+    }
+
+    /**
+     * 无变化时的只读统计：从 chunk 目录按类型计数，不触发重切。
+     * 目录不可用时退回重切（保持旧行为，不因统计失败拒绝一次合法更新）。
+     */
+    private RagService.IngestResult currentCounts(String documentId, ArchivedDocument archived,
+            Map<String, String> metadata) {
+        try {
+            int chunkCount = 0;
+            int parentCount = 0;
+            for (ChunkSummary summary : chunkCatalog.listChunks(documentId)) {
+                if ("parent".equals(String.valueOf(summary.metadata().get("chunk_type")))) {
+                    parentCount++;
+                } else {
+                    chunkCount++;
+                }
+            }
+            return new RagService.IngestResult(documentId, chunkCount, parentCount);
+        } catch (Exception e) {
+            log.warn("读取 chunk 统计失败，退回重切: docId={}, 原因={}", documentId, e.toString());
+            return ragService.update(documentId, archived.text(), metadata);
+        }
     }
 
     /**
@@ -70,9 +111,6 @@ public class TagService {
         Map<String, Integer> categoryCounts = new TreeMap<>();
         for (var summary : documentArchive.listSummaries()) {
             Map<String, String> metadata = summary.metadata();
-            if (metadata == null) {
-                continue;
-            }
             Set<String> tags = new LinkedHashSet<>(DocumentTags.parseTags(metadata.get(DocumentTags.FIELD_TAGS)));
             tags.addAll(DocumentTags.parseTags(metadata.get(DocumentTags.FIELD_FRONTMATTER_TAGS)));
             for (String tag : tags) {

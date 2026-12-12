@@ -100,7 +100,8 @@ class BreakpointPercentileCalibration {
             assertThat(weights).as("percentile=%s 应至少切出 10 块", percentile).hasSizeGreaterThanOrEqualTo(10);
             double mean = weights.stream().mapToInt(Integer::intValue).average().orElse(0);
             int median = weights.isEmpty() ? 0 : weights.get(weights.size() / 2);
-            int p90 = weights.isEmpty() ? 0 : weights.get((int) Math.min(weights.size() - 1, weights.size() * 0.9));
+            int p90 = weights.isEmpty() ? 0 : weights.get((int) Math.max(0,
+                    Math.min(weights.size() - 1, Math.ceil(0.9 * weights.size()) - 1)));
             int max = weights.isEmpty() ? 0 : weights.get(weights.size() - 1);
             System.out.printf("%-14s %8d %10.0f %10d %10d %10d %12d%n",
                     percentile == 0d ? "0(绝对0.75)" : percentile,

@@ -81,6 +81,27 @@ class SourceScannerTest {
                 .hasMessageContaining("label 重复");
     }
 
+    @Test
+    void followSymlinksDoesNotImportSamePhysicalFileTwice() throws Exception {
+        Path root = Files.createDirectories(tempDir.resolve("notes"));
+        write(root, "a.md", "A");
+        try {
+            Files.createSymbolicLink(root.resolve("link.md"), root.resolve("a.md"));
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.assumeTrue(false, "平台不支持符号链接: " + e);
+        }
+
+        RagProperties.Sources sources = new RagProperties.Sources();
+        sources.setDirectories(root.toString());
+        sources.setFollowSymlinks(true);
+
+        SourceScanner.ScanResult result = SourceScanner.scan(
+                SourceScanner.resolveRoots(sources), sources);
+
+        // 区分度：不解析真实路径时同一物理文件会以 a.md / link.md 两个候选各入一份
+        assertThat(result.candidates()).hasSize(1);
+    }
+
     private static void write(Path root, String relative, String content) throws IOException {
         Path file = root.resolve(relative);
         Files.createDirectories(file.getParent());

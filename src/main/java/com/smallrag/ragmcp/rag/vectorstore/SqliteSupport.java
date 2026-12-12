@@ -1,5 +1,8 @@
 package com.smallrag.ragmcp.rag.vectorstore;
 
+import lombok.extern.slf4j.Slf4j;
+import tools.jackson.databind.ObjectMapper;
+
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -9,21 +12,19 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * SQLite 支持工具：连接（WAL + busy_timeout）、schema 创建与向量编解码。
+ * SQLite 支持工具：连接（WAL + busy_timeout）、schema 创建、metadata 解析与向量编解码。
  *
  * @author zjk
  */
+@Slf4j
 public final class SqliteSupport {
 
-    static final String CHUNKS_TABLE = "small_rag_chunks";
-    static final String STATE_TABLE = "reindex_state";
-    static final String META_TABLE = "backend_meta";
-
-    static final String META_KEY_BACKEND = "backend_type";
     static final String META_KEY_DIMENSION = "dimension";
 
     /**
@@ -42,7 +43,8 @@ public final class SqliteSupport {
      * 打开一个 SQLite 连接：配置 PRAGMA（WAL / busy_timeout 等）并确保 schema 已创建
      * （同一路径在本进程内只执行一次 DDL）。
      *
-     * @param path 数据库文件路径（{@code :memory:} 可用，但每连接私有库，仅适合探活）
+     * @param path 数据库文件路径（{@code :memory:} 只适合单连接探活：每连接私有库；
+     *             {@link SqliteVectorStore} 会拒绝该配置）
      * @return 已配置的连接
      * @throws IllegalStateException 无法打开或初始化失败时
      */
@@ -129,6 +131,7 @@ public final class SqliteSupport {
 
     private static void createSchema(Connection connection) throws SQLException {
         try (Statement statement = connection.createStatement()) {
+            // dimension / created_at 目前只写不读：保留用于诊断与未来按时间排序，避免破坏既有库
             statement.execute("""
                     CREATE TABLE IF NOT EXISTS small_rag_chunks (
                       id          TEXT PRIMARY KEY,
@@ -161,8 +164,30 @@ public final class SqliteSupport {
         }
     }
 
-    public static byte[] encodeVector(float[] vector) {
-        ByteBuffer buffer = ByteBuffer.allocate(vector.length * Float.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+    /**
+     * 解析行内 metadata JSON：null / 空白返回空 Map；损坏 JSON 只告警并返回空 Map。
+     *
+     * <p>两个调用方（chunk 目录与向量库）共用同一实现，避免容错策略与日志格式分叉。
+     *
+     * @param mapper ObjectMapper（Jackson 3）
+     * @param json   行内 JSON 文本
+     * @return 可变的 metadata Map（永不返回 null）
+     */
+    static Map<String, Object> parseMetadata(ObjectMapper mapper, String json) {
+        if (json == null || json.isBlank()) {
+            return new HashMap<>();
+        }
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> metadata = mapper.readValue(json, Map.class);
+            return metadata == null ? new HashMap<>() : metadata;
+        } catch (Exception e) {
+            log.warn("解析 SQLite 行 metadata 失败，按空对象处理: {}", e.toString());
+            return new HashMap<>();
+        }
+    }
+
+    public static byte[] encodeVector(float[] vector) {        ByteBuffer buffer = ByteBuffer.allocate(vector.length * Float.BYTES).order(ByteOrder.LITTLE_ENDIAN);
         for (float value : vector) {
             buffer.putFloat(value);
         }

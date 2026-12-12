@@ -465,7 +465,7 @@ class RagServiceTest {
     @Test
     void cleanupOrphansDelegatesToPointsPort() throws Exception {
         FakeDocumentPointsPort pointsPort = new FakeDocumentPointsPort();
-        pointsPort.cleanupResult = new CleanupResult(2, 1);
+        pointsPort.cleanupResult = new CleanupResult(2, 1, 0);
         RagProperties properties = new RagProperties();
         RagService service = newService(mock(VectorStore.class), properties).pointsPort(pointsPort).build();
 

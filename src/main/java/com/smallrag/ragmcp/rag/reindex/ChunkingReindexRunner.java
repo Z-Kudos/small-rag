@@ -60,8 +60,16 @@ public class ChunkingReindexRunner implements ApplicationRunner {
             return;
         }
 
-        String signature = ChunkingSignature.of(properties, IndexNamespaces.of(properties, qdrantProperties));
-        List<ArchivedDocumentSummary> documents = documentArchive.listSummaries();
+        String signature;
+        List<ArchivedDocumentSummary> documents;
+        try {
+            signature = ChunkingSignature.of(properties, IndexNamespaces.of(properties, qdrantProperties));
+            documents = documentArchive.listSummaries();
+        } catch (Exception e) {
+            // 预检（签名计算 / 归档索引）失败同样不能阻断启动：留给下次启动重试
+            log.warn("启动自动重切预检失败，跳过本次，不阻断启动: {}", e.toString());
+            return;
+        }
         List<ArchivedDocumentSummary> pending = documents.stream()
                 .filter(document -> !signature.equals(document.chunkSignature()))
                 .toList();

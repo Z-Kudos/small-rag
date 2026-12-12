@@ -330,8 +330,38 @@ class ChunkCatalogTest {
         List<ChunkSummary> result = assertTimeoutPreemptively(Duration.ofSeconds(5),
                 () -> catalog.findByParentId("doc-1#p0"));
 
-        // 重复 offset 必须中止枚举，不得死循环
-        assertThat(result).isNotEmpty();
+        // 重复 offset 必须中止且不得把同一页消费两次（同一 point 只出现一次）
+        assertThat(result).extracting(ChunkSummary::pointId).containsExactly(pointId.toString());
+    }
+
+    @Test
+    void qdrantCatalogConsumesAllPagesAndPassesOffset() {
+        QdrantClient client = mock(QdrantClient.class);
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        io.qdrant.client.grpc.Common.PointId pageOffset = PointIdFactory.id(first);
+        when(client.scrollAsync(any(ScrollPoints.class))).thenAnswer(invocation -> {
+            ScrollPoints request = invocation.getArgument(0);
+            if (request.hasOffset() && request.getOffset().equals(pageOffset)) {
+                return Futures.immediateFuture(ScrollResponse.newBuilder()
+                        .addResult(qdrantPoint(second, "doc-1", "doc-1#p1", null))
+                        .build());
+            }
+            return Futures.immediateFuture(ScrollResponse.newBuilder()
+                    .addResult(qdrantPoint(first, "doc-1", "doc-1#p0", null))
+                    .setNextPageOffset(pageOffset)
+                    .build());
+        });
+        QdrantChunkCatalog catalog = new QdrantChunkCatalog(client, new QdrantProperties());
+
+        List<ChunkSummary> result = catalog.findByParentId("doc-1#p0");
+
+        assertThat(result).extracting(ChunkSummary::pointId)
+                .containsExactly(first.toString(), second.toString());
+        ArgumentCaptor<ScrollPoints> requests = ArgumentCaptor.forClass(ScrollPoints.class);
+        verify(client, times(2)).scrollAsync(requests.capture());
+        assertThat(requests.getAllValues().get(0).hasOffset()).isFalse();
+        assertThat(requests.getAllValues().get(1).getOffset()).isEqualTo(pageOffset);
     }
 
     private static RetrievedPoint qdrantPoint(UUID id, String docId, String parentId, String headingPath) {

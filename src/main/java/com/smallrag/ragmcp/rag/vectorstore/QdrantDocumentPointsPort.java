@@ -41,6 +41,9 @@ import java.util.concurrent.TimeUnit;
 @Slf4j
 public class QdrantDocumentPointsPort implements DocumentPointsPort {
 
+    /** 单次 gRPC 请求的 id 数上限：与 SQLite 实现的批大小对齐，避免超大文档超过消息上限。 */
+    private static final int BATCH_SIZE = 500;
+
     private final QdrantClient qdrantClient;
     private final QdrantProperties properties;
 
@@ -106,8 +109,11 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
             List<PointId> ids = pointIds.stream()
                     .map(id -> PointIdFactory.id(UUID.fromString(id)))
                     .toList();
-            qdrantClient.deleteAsync(properties.getCollectionName(), ids)
-                    .get(timeout, TimeUnit.MILLISECONDS);
+            for (int from = 0; from < ids.size(); from += BATCH_SIZE) {
+                List<PointId> batch = ids.subList(from, Math.min(ids.size(), from + BATCH_SIZE));
+                qdrantClient.deleteAsync(properties.getCollectionName(), batch)
+                        .get(timeout, TimeUnit.MILLISECONDS);
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("删除旧片段被中断: " + pointIds.size(), e);
@@ -131,6 +137,7 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                         io.qdrant.client.grpc.Common.IsEmptyCondition.newBuilder()
                                 .setKey("doc_id")))
                 .build();
+        int legacyPoints = countPoints(collection, legacy, timeout);
         try {
             qdrantClient.deleteAsync(collection, legacy).get(timeout, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
@@ -183,7 +190,13 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                 String type = valueOf(payload.get(ChunkingService.FIELD_CHUNK_TYPE));
                 String parentId = valueOf(payload.get(ChunkingService.FIELD_PARENT_ID));
                 if (ChunkingService.CHUNK_TYPE_PARENT.equals(type)) {
-                    parents.put(UUID.fromString(point.getId().getUuid()), parentId);
+                    String uuid = point.getId().getUuid();
+                    try {
+                        parents.put(UUID.fromString(uuid), parentId);
+                    } catch (IllegalArgumentException e) {
+                        // 旧数据/numeric point id：跳过而非以非契约异常中断清理
+                        log.warn("跳过非 UUID 父块 point id，无法参与孤儿判定: {}", uuid);
+                    }
                 } else if (parentId != null) {
                     liveParentIds.add(parentId);
                 }
@@ -214,9 +227,9 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                 throw new IllegalStateException("删除孤儿父块失败: " + orphans.size(), e);
             }
         }
-        log.info("孤儿片段清理完成: legacyFilter=true, parents={}, orphanParents={}",
-                parents.size(), orphans.size());
-        return new CleanupResult(parents.size(), orphans.size());
+        log.info("孤儿片段清理完成: legacyPoints={}, parents={}, orphanParents={}",
+                legacyPoints, parents.size(), orphans.size());
+        return new CleanupResult(parents.size(), orphans.size(), legacyPoints);
     }
 
     /** {@inheritDoc} */
@@ -233,22 +246,14 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
             pointIds.add(PointIdFactory.id(uuid));
         }
         try {
-            List<RetrievedPoint> points = qdrantClient
-                    .retrieveAsync(properties.getCollectionName(), pointIds, true, true, null)
-                    .get(Math.max(1L, properties.getRequestTimeoutMs()), TimeUnit.MILLISECONDS);
             Map<String, ParentPoint> result = new HashMap<>();
-            for (RetrievedPoint point : points) {
-                UUID uuid = UUID.fromString(point.getId().getUuid());
-                String parentId = uuidToParent.get(uuid);
-                if (parentId == null) {
-                    continue;
-                }
-                Value content = point.getPayloadMap().get(RagService.CONTENT_FIELD);
-                if (content == null || content.getStringValue().isBlank()) {
-                    continue;
-                }
-                result.put(parentId, new ParentPoint(parentId, point.getId().getUuid(),
-                        content.getStringValue(), extractVector(point.getVectors())));
+            for (int from = 0; from < pointIds.size(); from += BATCH_SIZE) {
+                List<PointId> batch = pointIds.subList(from,
+                        Math.min(pointIds.size(), from + BATCH_SIZE));
+                List<RetrievedPoint> points = qdrantClient
+                        .retrieveAsync(properties.getCollectionName(), batch, true, true, null)
+                        .get(Math.max(1L, properties.getRequestTimeoutMs()), TimeUnit.MILLISECONDS);
+                collectParents(points, uuidToParent, result);
             }
             return result;
         } catch (InterruptedException e) {
@@ -259,6 +264,67 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
             log.warn("父块独立 point 取回失败，回退为子块结果: {}", e.toString());
             return Map.of();
         }
+    }
+
+    private static void collectParents(List<RetrievedPoint> points, Map<UUID, String> uuidToParent,
+            Map<String, ParentPoint> result) {
+        for (RetrievedPoint point : points) {
+            UUID uuid;
+            try {
+                uuid = UUID.fromString(point.getId().getUuid());
+            } catch (IllegalArgumentException e) {
+                log.warn("跳过非 UUID 父块 point id: {}", point.getId().getUuid());
+                continue;
+            }
+            String parentId = uuidToParent.get(uuid);
+            if (parentId == null) {
+                continue;
+            }
+            Value content = point.getPayloadMap().get(RagService.CONTENT_FIELD);
+            if (content == null || content.getStringValue().isBlank()) {
+                continue;
+            }
+            result.put(parentId, new ParentPoint(parentId, point.getId().getUuid(),
+                    content.getStringValue(), extractVector(point.getVectors())));
+        }
+    }
+
+    /**
+     * 用 scroll 统计过滤器命中的 point 数（只取 id，不取 payload）。
+     */
+    private int countPoints(String collection, Filter filter, long timeout)
+            throws IllegalStateException {
+        int count = 0;
+        PointId offset = null;
+        try {
+            do {
+                ScrollPoints.Builder request = ScrollPoints.newBuilder()
+                        .setCollectionName(collection)
+                        .setFilter(filter)
+                        .setLimit(256)
+                        .setWithPayload(WithPayloadSelector.newBuilder().setEnable(false).build());
+                if (offset != null) {
+                    request.setOffset(offset);
+                }
+                ScrollResponse response = qdrantClient.scrollAsync(request.build())
+                        .get(timeout, TimeUnit.MILLISECONDS);
+                count += response.getResultCount();
+                PointId next = response.hasNextPageOffset() ? response.getNextPageOffset() : null;
+                if (next != null && next.equals(offset)) {
+                    throw new IllegalStateException("scroll offset 重复，中止孤儿清理避免误删: 集合="
+                            + collection);
+                }
+                offset = next;
+            } while (offset != null);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("统计旧版本片段被中断: " + collection, e);
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("统计旧版本片段失败: " + collection, e);
+        }
+        return count;
     }
 
     private static String valueOf(Value value) {

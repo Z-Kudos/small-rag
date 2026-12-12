@@ -257,6 +257,82 @@ class ChatServiceTest {
     }
 
     @Test
+    void emptyHitsDoNotWriteHistory() {
+        stubSearch();
+        service.chat("session-empty", "QUESTION-EMPTY", 3, null, null);
+
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        stubChat("ANSWER");
+        service.chat("session-empty", "QUESTION-NEXT", 3, null, null);
+
+        // 未命中检索不产生模型调用，也不写入历史
+        assertThat(promptText(capturedPrompts(1).getFirst()))
+                .doesNotContain("QUESTION-EMPTY")
+                .contains("QUESTION-NEXT");
+    }
+
+    @Test
+    void nullModelResponseYieldsEmptyAnswerButRecordsTurn() {
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        when(chatModel.call(any(Prompt.class))).thenReturn(null, response("SECOND"));
+
+        ChatService.ChatResult result = service.chat("session-null", "QUESTION-NULL", 3, null, null);
+        assertThat(result.answer()).isEmpty();
+
+        service.chat("session-null", "QUESTION-AFTER", 3, null, null);
+        assertThat(promptText(capturedPrompts(2).get(1)))
+                .contains("QUESTION-NULL")
+                .contains("QUESTION-AFTER");
+    }
+
+    @Test
+    void sameSessionCallsAreSerialized() throws Exception {
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        CountDownLatch firstEntered = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger concurrent = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger maxConcurrent =
+                new java.util.concurrent.atomic.AtomicInteger();
+        when(chatModel.call(any(Prompt.class))).thenAnswer(invocation -> {
+            int now = concurrent.incrementAndGet();
+            maxConcurrent.accumulateAndGet(now, Math::max);
+            try {
+                if (firstEntered.getCount() > 0) {
+                    firstEntered.countDown();
+                    releaseFirst.await(5, TimeUnit.SECONDS);
+                }
+                return response("ANSWER");
+            } finally {
+                concurrent.decrementAndGet();
+            }
+        });
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<ChatService.ChatResult> first = pool.submit(
+                    () -> service.chat("same-session", "Q-FIRST", 3, null, null));
+            assertThat(firstEntered.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<ChatService.ChatResult> second = pool.submit(
+                    () -> service.chat("same-session", "Q-SECOND", 3, null, null));
+
+            // 同会话整轮互斥：第二次调用不得在第一次返回前进入模型
+            TimeUnit.MILLISECONDS.sleep(200);
+            assertThat(maxConcurrent.get()).isEqualTo(1);
+
+            releaseFirst.countDown();
+            first.get(5, TimeUnit.SECONDS);
+            second.get(5, TimeUnit.SECONDS);
+        } finally {
+            releaseFirst.countDown();
+            pool.shutdownNow();
+        }
+        assertThat(maxConcurrent.get()).isEqualTo(1);
+    }
+
+    @Test
     void inUseSessionIsNotEvictedByLru() throws Exception {
         stubSearch(document("doc-1", "片段"));
         when(ragService.buildContext(any())).thenReturn("CTX");

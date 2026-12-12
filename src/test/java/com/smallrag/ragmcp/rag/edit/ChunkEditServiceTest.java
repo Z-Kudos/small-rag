@@ -9,6 +9,7 @@ import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import com.smallrag.ragmcp.rag.chunking.ChunkingService;
 import com.smallrag.ragmcp.rag.chunking.ChunkingSignature;
 import com.smallrag.ragmcp.rag.chunking.ChunkingStrategy;
+import com.smallrag.ragmcp.rag.chunking.TextChunk;
 import com.smallrag.ragmcp.rag.sources.SourceSyncService;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkSummary;
@@ -37,7 +38,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * {@link ChunkEditService} 的单元测试：pointId 读取、matchText 校验、编辑与删除回写。
+ * {@link ChunkEditService} 的单元测试：pointId 读取、expectedText 校验、编辑与删除回写。
  *
  * @author zjk
  */
@@ -176,6 +177,47 @@ class ChunkEditServiceTest {
         assertThat(json).contains("\"documentId\":\"doc-1\"");
         verify(ragService).delete("doc-1");
         verify(sourceSyncService).removeFromState("doc-1");
+    }
+
+    @Test
+    void editFallsBackToWhitespaceNormalizedSpan() {
+        ChunkingService normalized = mock(ChunkingService.class);
+        when(normalized.chunk("ab   cd", "doc-1")).thenReturn(new ChunkingService.ChunkingResult(
+                List.of(new TextChunk("ab cd", Map.of("chunk_type", "chunk"))),
+                List.of(), 0));
+        ChunkCatalog catalog = catalogOf(List.of(new ChunkSummary("p-1", "ab cd", Map.of(
+                "doc_id", "doc-1", "chunk_type", "chunk"))));
+        ChunkEditService editService = new ChunkEditService(catalog, archive, ragService, normalized,
+                properties, new QdrantProperties(), new ObjectMapper(), sourceSyncService, activity);
+        when(archive.find("doc-1")).thenReturn(Optional.of(
+                new ArchivedDocument("doc-1", "ab   cd", Map.of(), "v0.0.5", null)));
+        when(ragService.reindex(anyString(), anyString(), any()))
+                .thenReturn(new RagService.IngestResult("doc-1", 1, 0));
+
+        editService.editChunk("p-1", "XY", null);
+
+        ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
+        verify(archive).save(anyString(), text.capture(), anyMap(), any());
+        // 重切结果折叠了空白（"ab cd"），原文是 "ab   cd"：正则回退定位并整体替换
+        assertThat(text.getValue()).isEqualTo("XY");
+    }
+
+    @Test
+    void editRejectsAmbiguousChunkLocation() {
+        properties.setChunkSize(5);
+        ChunkingService five = new ChunkingService(properties, mock(EmbeddingModel.class));
+        ChunkCatalog catalog = catalogOf(List.of(new ChunkSummary("p-1", "AAAAA", Map.of(
+                "doc_id", "doc-1", "chunk_type", "chunk"))));
+        ChunkEditService editService = new ChunkEditService(catalog, archive, ragService, five,
+                properties, new QdrantProperties(), new ObjectMapper(), sourceSyncService, activity);
+        when(archive.find("doc-1")).thenReturn(Optional.of(
+                new ArchivedDocument("doc-1", "AAAAAAAAAA", Map.of(), "v0.0.5", null)));
+
+        // 重切结果里有两处相同片段：拒绝编辑而不是猜一个
+        assertThatThrownBy(() -> editService.editChunk("p-1", "X", null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("无法定位");
+        verifyNoInteractions(ragService);
     }
 
     @Test

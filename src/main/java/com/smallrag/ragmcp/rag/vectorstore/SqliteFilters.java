@@ -44,7 +44,7 @@ final class SqliteFilters {
     }
 
     /**
-     * @return 参数个数（每条 Eq 一个 "?"）
+     * @return WHERE 片段（列名来自白名单，值由调用方按顺序绑定，每条 Eq 一个 "?"）
      */
     static String pushdownWhere(List<Eq> pushdown) {
         StringBuilder where = new StringBuilder();
@@ -109,10 +109,14 @@ final class SqliteFilters {
         return switch (type) {
             case EQ -> equalsValue(metadata, keyOf(expression.left()), rightValue(expression.right()));
             case NE -> !equalsValue(metadata, keyOf(expression.left()), rightValue(expression.right()));
-            case GT -> compare(metadata, keyOf(expression.left()), rightValue(expression.right())) > 0;
-            case GTE -> compare(metadata, keyOf(expression.left()), rightValue(expression.right())) >= 0;
-            case LT -> compare(metadata, keyOf(expression.left()), rightValue(expression.right())) < 0;
-            case LTE -> compare(metadata, keyOf(expression.left()), rightValue(expression.right())) <= 0;
+            case GT -> rangeMatches(metadata, keyOf(expression.left()), rightValue(expression.right()),
+                    comparison -> comparison > 0);
+            case GTE -> rangeMatches(metadata, keyOf(expression.left()), rightValue(expression.right()),
+                    comparison -> comparison >= 0);
+            case LT -> rangeMatches(metadata, keyOf(expression.left()), rightValue(expression.right()),
+                    comparison -> comparison < 0);
+            case LTE -> rangeMatches(metadata, keyOf(expression.left()), rightValue(expression.right()),
+                    comparison -> comparison <= 0);
             case IN, NIN -> {
                 Object raw = rightValue(expression.right());
                 String key = keyOf(expression.left());
@@ -178,15 +182,43 @@ final class SqliteFilters {
     }
 
     private static boolean isNull(Map<String, Object> metadata, String key) {
-        Object value = metadata.get(key);
-        return value == null || String.valueOf(value).isBlank();
+        // 与 Qdrant 的 IsNull 对齐：只认缺失 / null，空白字符串是普通值
+        return metadata.get(key) == null;
+    }
+
+    /**
+     * 范围比较：缺失字段不参与（返回 false，与 Qdrant range 语义一致）；
+     * 数组字段任一元素满足即匹配。
+     */
+    private static boolean rangeMatches(Map<String, Object> metadata, String key, Object expected,
+            java.util.function.IntPredicate test) {
+        if (expected == null) {
+            // 范围比较没有有意义的 null 语义：不命中，避免 GT(null) 命中任意非空值
+            return false;
+        }
+        Object actual = metadata.get(key);
+        if (actual == null) {
+            return false;
+        }
+        if (actual instanceof Collection<?> collection) {
+            return collection.stream().filter(java.util.Objects::nonNull)
+                    .anyMatch(item -> test.test(compareValues(item, expected)));
+        }
+        if (actual instanceof Object[] array) {
+            return java.util.Arrays.stream(array).filter(java.util.Objects::nonNull)
+                    .anyMatch(item -> test.test(compareValues(item, expected)));
+        }
+        return test.test(compareValues(actual, expected));
     }
 
     /**
      * @return -1/0/1；null 值视为最小；数值按数字比较，其余按字符串比较
      */
     private static int compare(Map<String, Object> metadata, String key, Object expected) {
-        Object actual = metadata.get(key);
+        return compareValues(metadata.get(key), expected);
+    }
+
+    private static int compareValues(Object actual, Object expected) {
         if (actual == null || expected == null) {
             if (actual == null && expected == null) {
                 return 0;

@@ -52,4 +52,70 @@ class SqliteFiltersTest {
 
         assertThat(SqliteFilters.matches(expression, Map.of("tags", List.of("null")))).isFalse();
     }
+
+    @Test
+    void pushdownExtractsWhitelistedTopLevelAndEq() {
+        Filter.Expression expression = new Filter.Expression(Filter.ExpressionType.AND,
+                new Filter.Expression(Filter.ExpressionType.EQ,
+                        new Filter.Key("doc_id"), new Filter.Value("doc-1")),
+                new Filter.Group(new Filter.Expression(Filter.ExpressionType.AND,
+                        new Filter.Expression(Filter.ExpressionType.EQ,
+                                new Filter.Key("chunk_type"), new Filter.Value("child")),
+                        new Filter.Expression(Filter.ExpressionType.EQ,
+                                new Filter.Key("parent_id"), new Filter.Value("doc-1#p0")))));
+
+        List<SqliteFilters.Eq> pushdown = SqliteFilters.extractPushdown(expression);
+
+        assertThat(pushdown).containsExactly(
+                new SqliteFilters.Eq("doc_id", "doc-1"),
+                new SqliteFilters.Eq("chunk_type", "child"),
+                new SqliteFilters.Eq("parent_id", "doc-1#p0"));
+        assertThat(SqliteFilters.pushdownWhere(pushdown))
+                .isEqualTo("doc_id = ? AND chunk_type = ? AND parent_id = ?");
+    }
+
+    @Test
+    void pushdownRejectsNonWhitelistedColumnsAndOrShapes() {
+        Filter.Expression nonWhitelisted = new Filter.Expression(Filter.ExpressionType.EQ,
+                new Filter.Key("tags"), new Filter.Value("rag"));
+        Filter.Expression or = new Filter.Expression(Filter.ExpressionType.OR,
+                new Filter.Expression(Filter.ExpressionType.EQ,
+                        new Filter.Key("doc_id"), new Filter.Value("a")),
+                new Filter.Expression(Filter.ExpressionType.EQ,
+                        new Filter.Key("doc_id"), new Filter.Value("b")));
+
+        assertThat(SqliteFilters.extractPushdown(nonWhitelisted)).isNull();
+        assertThat(SqliteFilters.extractPushdown(or)).isNull();
+    }
+
+    @Test
+    void rangeOnMissingFieldDoesNotMatch() {
+        Filter.Expression lessThan = new Filter.Expression(Filter.ExpressionType.LT,
+                new Filter.Key("score"), new Filter.Value(5));
+
+        // 区分度：旧实现把缺失字段当最小值，LT 会错误命中
+        assertThat(SqliteFilters.matches(lessThan, Map.of())).isFalse();
+        assertThat(SqliteFilters.matches(lessThan, Map.of("score", 3))).isTrue();
+        assertThat(SqliteFilters.matches(lessThan, Map.of("score", 7))).isFalse();
+    }
+
+    @Test
+    void rangeOnArrayFieldMatchesAnyElement() {
+        Filter.Expression greaterThan = new Filter.Expression(Filter.ExpressionType.GT,
+                new Filter.Key("score"), new Filter.Value(1));
+
+        assertThat(SqliteFilters.matches(greaterThan, Map.of("score", List.of(-1, 2)))).isTrue();
+        assertThat(SqliteFilters.matches(greaterThan, Map.of("score", List.of(-1, 0)))).isFalse();
+    }
+
+    @Test
+    void isNullOnlyMatchesMissingOrNullLikeQdrant() {
+        Filter.Expression isNull = new Filter.Expression(Filter.ExpressionType.ISNULL,
+                new Filter.Key("tags"), null);
+
+        assertThat(SqliteFilters.matches(isNull, Map.of())).isTrue();
+        // 空白字符串是普通值：Qdrant IsNull 不会命中
+        assertThat(SqliteFilters.matches(isNull, Map.of("tags", " "))).isFalse();
+        assertThat(SqliteFilters.matches(isNull, Map.of("tags", "rag"))).isFalse();
+    }
 }

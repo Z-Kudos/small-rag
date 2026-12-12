@@ -115,4 +115,21 @@ class CancellationScopeTest {
             outer.close();
         }
     }
+
+    @Test
+    void nestedCloseRestoresOuterScopeBinding() throws Exception {
+        Interceptor.Chain chain = mock(Interceptor.Chain.class);
+        when(chain.request()).thenReturn(REQUEST);
+        try (CancellationScope outer = CancellationScope.open()) {
+            try (CancellationScope inner = CancellationScope.open()) {
+                assertThat(inner.isCancelled()).isFalse();
+            }
+            // 内层 close 后必须恢复外层绑定：外层已被取消，拦截器应拒绝新调用，
+            // 而不是因绑定丢失“无作用域直接放行”
+            assertThatThrownBy(() -> CancellationScope.interceptor().intercept(chain))
+                    .isInstanceOf(IOException.class)
+                    .hasMessageContaining("撤销");
+            verify(chain, never()).proceed(any());
+        }
+    }
 }

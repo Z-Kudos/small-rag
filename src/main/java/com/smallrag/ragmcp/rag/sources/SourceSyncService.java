@@ -53,7 +53,8 @@ import java.util.concurrent.TimeUnit;
  *   <li>定时扫描（{@code scan-interval-seconds}，{@code <= 0} 关闭）；</li>
  *   <li>文件系统 watcher（{@code watch-enabled}，带防抖）；</li>
  *   <li>MCP {@code rag_sync_sources} 异步触发，{@code rag_sync_status} 轮询；</li>
- *   <li>{@code max-files-per-scan} / {@code max-file-bytes} 限制单轮工作量。</li>
+ *   <li>{@code max-files-per-scan} 限制单轮工作量（{@code force=true} 的手动全量同步不受该限制，
+ *       只影响指纹判断）；{@code max-file-bytes} 始终生效。</li>
  * </ul>
  *
  * <p>增量判断：先比 mtime + size，再比 SHA-256；只有内容变化才重新切分。
@@ -179,6 +180,9 @@ public class SourceSyncService {
     /**
      * 异步触发一次增量扫描，立即返回；用 {@link #status()} 查询进度与结果。
      *
+     * <p>{@code force=true} 时忽略文件指纹，且<b>绕过 {@code max-files-per-scan}</b>
+     * （该上限只约束自动/增量扫描），全量重切时长不可控，期间持有索引活动锁。
+     *
      * @param force true 时忽略文件指纹
      * @return 受理结果；已有扫描运行/排队时 {@code accepted=false}
      */
@@ -209,34 +213,38 @@ public class SourceSyncService {
             return;
         }
         try {
-            SourceStateStore.Snapshot snapshot = stateStore.load();
-            if (!snapshot.present()) {
-                // 状态文件丢失时从归档重建会丢掉墓碑：直接扫描源目录反查文件指纹
-                removeFromStateWithoutState(documentId);
-                return;
-            }
-            Map<String, SourceStateStore.FileState> files =
-                    new LinkedHashMap<>(snapshot.state().files());
-            Map<String, SourceStateStore.IgnoredFile> ignored =
-                    new LinkedHashMap<>(snapshot.state().ignored());
-            String matchedKey = null;
-            SourceStateStore.FileState matched = null;
-            for (Map.Entry<String, SourceStateStore.FileState> entry : files.entrySet()) {
-                if (documentId.equals(entry.getValue().documentId())) {
-                    matchedKey = entry.getKey();
-                    matched = entry.getValue();
-                    break;
+            // 与状态缺失分支一致：复查、合并与保存在 stateStore 监视器内完成，
+            // 避免并发同步用更早快照覆盖墓碑（其方法均以实例为监视器）
+            synchronized (stateStore) {
+                SourceStateStore.Snapshot snapshot = stateStore.load();
+                if (!snapshot.present()) {
+                    // 状态文件丢失时从归档重建会丢掉墓碑：直接扫描源目录反查文件指纹
+                    removeFromStateWithoutState(documentId);
+                    return;
                 }
+                Map<String, SourceStateStore.FileState> files =
+                        new LinkedHashMap<>(snapshot.state().files());
+                Map<String, SourceStateStore.IgnoredFile> ignored =
+                        new LinkedHashMap<>(snapshot.state().ignored());
+                String matchedKey = null;
+                SourceStateStore.FileState matched = null;
+                for (Map.Entry<String, SourceStateStore.FileState> entry : files.entrySet()) {
+                    if (documentId.equals(entry.getValue().documentId())) {
+                        matchedKey = entry.getKey();
+                        matched = entry.getValue();
+                        break;
+                    }
+                }
+                if (matched == null) {
+                    return;
+                }
+                files.remove(matchedKey);
+                ignored.put(matchedKey, new SourceStateStore.IgnoredFile(
+                        matched.documentId(), matched.root(), matched.rootPath(), matched.file(),
+                        matched.size(), matched.modifiedMillis(), matched.sha256()));
+                stateStore.save(new SourceStateStore.State(files, ignored));
             }
-            if (matched == null) {
-                return;
-            }
-            files.remove(matchedKey);
-            ignored.put(matchedKey, new SourceStateStore.IgnoredFile(
-                    matched.documentId(), matched.root(), matched.rootPath(), matched.file(),
-                    matched.size(), matched.modifiedMillis(), matched.sha256()));
-            stateStore.save(new SourceStateStore.State(files, ignored));
-            log.info("已为手动删除的导入文档留下墓碑: docId={}, file={}", documentId, matched.file());
+            log.info("已为手动删除的导入文档留下墓碑: docId={}", documentId);
         } catch (Exception e) {
             log.warn("从目录导入状态移除文档失败: docId={}, 原因={}", documentId, e.toString());
         }

@@ -5,6 +5,7 @@ import com.smallrag.ragmcp.config.RagProperties;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * @author zjk
@@ -36,6 +37,33 @@ class IndexNamespacesTest {
         qdrant.setCollectionName("my_coll");
 
         assertThat(IndexNamespaces.of(properties, qdrant)).isEqualTo("localhost:6334/my_coll");
+    }
+
+    @Test
+    void sqliteNamespaceIsNormalizedAndPrefixed() {
+        QdrantProperties qdrant = new QdrantProperties();
+        qdrant.setCollectionName("sqlite");
+
+        String namespace = IndexNamespaces.of(sqlite("/tmp/a/smallrag.sqlite"), qdrant);
+
+        // 区分度：不规范化时 /tmp/a/../a 不等于 /tmp/a；缺前缀时与集合名相同
+        assertThat(namespace).startsWith(IndexNamespaces.SQLITE_NAMESPACE + ":");
+        assertThat(IndexNamespaces.of(sqlite("/tmp/a/../a/smallrag.sqlite"), qdrant))
+                .isEqualTo(namespace);
+        assertThat(namespace).isNotEqualTo("sqlite");
+        assertThat(namespace).isNotEqualTo(qdrant.getCollectionName());
+    }
+
+    @Test
+    void sqliteNamespaceRejectsBlankPath() {
+        QdrantProperties qdrant = new QdrantProperties();
+
+        assertThatThrownBy(() -> IndexNamespaces.of(sqlite(" "), qdrant))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("rag.vector-store.sqlite.path");
+        assertThatThrownBy(() -> IndexNamespaces.of(sqlite(null), qdrant))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("rag.vector-store.sqlite.path");
     }
 
     @Test

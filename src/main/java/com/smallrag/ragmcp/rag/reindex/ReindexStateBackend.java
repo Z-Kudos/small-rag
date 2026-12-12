@@ -5,7 +5,7 @@ import java.util.List;
 /**
  * 重建任务状态（快照 + 检查点）的底层存储。
  *
- * <p>重建任务状态的底层存储（单机不含任何锁状态，互斥由进程内活动锁完成）。
+ * <p>单机实现不保存任何锁状态，互斥由进程内活动锁完成。
  * 生产实现：{@link QdrantReindexStateBackend}（独立状态集合）、
  * {@link SqliteReindexStateBackend}（同文件独立表）。测试可注入内存实现。
  *

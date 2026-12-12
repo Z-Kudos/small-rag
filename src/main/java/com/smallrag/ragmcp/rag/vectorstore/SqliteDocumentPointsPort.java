@@ -79,19 +79,33 @@ public class SqliteDocumentPointsPort implements DocumentPointsPort {
         }
         writeLock.lock();
         try (Connection connection = SqliteSupport.open(path)) {
-            List<String> allIds = new ArrayList<>(pointIds);
-            for (int from = 0; from < allIds.size(); from += DELETE_BATCH_SIZE) {
-                List<String> chunk = allIds.subList(from,
-                        Math.min(allIds.size(), from + DELETE_BATCH_SIZE));
-                String placeholders = String.join(",", chunk.stream().map(id -> "?").toList());
-                try (PreparedStatement delete = connection.prepareStatement(
-                        "DELETE FROM small_rag_chunks WHERE id IN (" + placeholders + ")")) {
-                    int index = 1;
-                    for (String id : chunk) {
-                        delete.setString(index++, id);
+            connection.setAutoCommit(false);
+            try {
+                List<String> allIds = new ArrayList<>(pointIds);
+                for (int from = 0; from < allIds.size(); from += DELETE_BATCH_SIZE) {
+                    List<String> chunk = allIds.subList(from,
+                            Math.min(allIds.size(), from + DELETE_BATCH_SIZE));
+                    String placeholders = String.join(",", chunk.stream().map(id -> "?").toList());
+                    try (PreparedStatement delete = connection.prepareStatement(
+                            "DELETE FROM small_rag_chunks WHERE id IN (" + placeholders + ")")) {
+                        int index = 1;
+                        for (String id : chunk) {
+                            delete.setString(index++, id);
+                        }
+                        delete.executeUpdate();
                     }
-                    delete.executeUpdate();
                 }
+                // 多批删除同一事务：中途失败整体回滚，不留下部分删除
+                connection.commit();
+            } catch (Exception e) {
+                try {
+                    connection.rollback();
+                } catch (Exception ignored) {
+                    // 回滚失败不掩盖原始失败
+                }
+                throw e;
+            } finally {
+                connection.setAutoCommit(true);
             }
         } catch (Exception e) {
             throw new IllegalStateException("SQLite 删除旧片段失败: " + pointIds.size() + "，原因=" + e.getMessage(), e);
@@ -112,72 +126,69 @@ public class SqliteDocumentPointsPort implements DocumentPointsPort {
     }
 
     private CleanupResult cleanupOrphansLocked() {
-        Connection connection = SqliteSupport.open(path);
-        try {
+        try (Connection connection = SqliteSupport.open(path)) {
             connection.setAutoCommit(false);
-            try (PreparedStatement legacy = connection.prepareStatement("""
-                    DELETE FROM small_rag_chunks
-                    WHERE (chunk_type IS NULL OR chunk_type = '')
-                      AND doc_id IS NOT NULL AND doc_id <> ''
-                    """)) {
-                legacy.executeUpdate();
-            }
-            Map<String, String> parents = new HashMap<>();
-            try (PreparedStatement selectParents = connection.prepareStatement(
-                    "SELECT id, parent_id FROM small_rag_chunks WHERE chunk_type = 'parent'");
-                 ResultSet rows = selectParents.executeQuery()) {
-                while (rows.next()) {
-                    parents.put(rows.getString("id"), rows.getString("parent_id"));
+            try {
+                int legacyPoints;
+                try (PreparedStatement legacy = connection.prepareStatement("""
+                        DELETE FROM small_rag_chunks
+                        WHERE (chunk_type IS NULL OR chunk_type = '')
+                          AND doc_id IS NOT NULL AND doc_id <> ''
+                        """)) {
+                    legacyPoints = legacy.executeUpdate();
                 }
-            }
-            Set<String> liveParentIds = new HashSet<>();
-            try (PreparedStatement selectLive = connection.prepareStatement("""
-                    SELECT DISTINCT parent_id FROM small_rag_chunks
-                    WHERE chunk_type IN ('child', 'chunk')
-                      AND parent_id IS NOT NULL AND parent_id <> ''
-                    """);
-                 ResultSet rows = selectLive.executeQuery()) {
-                while (rows.next()) {
-                    liveParentIds.add(rows.getString("parent_id"));
-                }
-            }
-            List<String> orphans = new ArrayList<>();
-            for (Map.Entry<String, String> entry : parents.entrySet()) {
-                String parentId = entry.getValue();
-                if (parentId == null || parentId.isBlank() || !liveParentIds.contains(parentId)) {
-                    orphans.add(entry.getKey());
-                }
-            }
-            for (int from = 0; from < orphans.size(); from += DELETE_BATCH_SIZE) {
-                List<String> chunk = orphans.subList(from,
-                        Math.min(orphans.size(), from + DELETE_BATCH_SIZE));
-                String placeholders = String.join(",", chunk.stream().map(id -> "?").toList());
-                try (PreparedStatement delete = connection.prepareStatement(
-                        "DELETE FROM small_rag_chunks WHERE id IN (" + placeholders + ")")) {
-                    for (int i = 0; i < chunk.size(); i++) {
-                        delete.setString(i + 1, chunk.get(i));
+                Map<String, String> parents = new HashMap<>();
+                try (PreparedStatement selectParents = connection.prepareStatement(
+                        "SELECT id, parent_id FROM small_rag_chunks WHERE chunk_type = 'parent'");
+                     ResultSet rows = selectParents.executeQuery()) {
+                    while (rows.next()) {
+                        parents.put(rows.getString("id"), rows.getString("parent_id"));
                     }
-                    delete.executeUpdate();
                 }
+                Set<String> liveParentIds = new HashSet<>();
+                try (PreparedStatement selectLive = connection.prepareStatement("""
+                        SELECT DISTINCT parent_id FROM small_rag_chunks
+                        WHERE chunk_type IN ('child', 'chunk')
+                          AND parent_id IS NOT NULL AND TRIM(parent_id) <> ''
+                        """);
+                     ResultSet rows = selectLive.executeQuery()) {
+                    while (rows.next()) {
+                        liveParentIds.add(rows.getString("parent_id"));
+                    }
+                }
+                List<String> orphans = new ArrayList<>();
+                for (Map.Entry<String, String> entry : parents.entrySet()) {
+                    String parentId = entry.getValue();
+                    if (parentId == null || parentId.isBlank() || !liveParentIds.contains(parentId)) {
+                        orphans.add(entry.getKey());
+                    }
+                }
+                for (int from = 0; from < orphans.size(); from += DELETE_BATCH_SIZE) {
+                    List<String> chunk = orphans.subList(from,
+                            Math.min(orphans.size(), from + DELETE_BATCH_SIZE));
+                    String placeholders = String.join(",", chunk.stream().map(id -> "?").toList());
+                    try (PreparedStatement delete = connection.prepareStatement(
+                            "DELETE FROM small_rag_chunks WHERE id IN (" + placeholders + ")")) {
+                        for (int i = 0; i < chunk.size(); i++) {
+                            delete.setString(i + 1, chunk.get(i));
+                        }
+                        delete.executeUpdate();
+                    }
+                }
+                connection.commit();
+                log.info("SQLite 孤儿片段清理完成: legacyPoints={}, parents={}, orphanParents={}",
+                        legacyPoints, parents.size(), orphans.size());
+                return new CleanupResult(parents.size(), orphans.size(), legacyPoints);
+            } catch (Exception e) {
+                try {
+                    connection.rollback();
+                } catch (Exception ignored) {
+                    // 回滚失败不掩盖原始清理失败
+                }
+                throw e;
             }
-            connection.commit();
-            log.info("SQLite 孤儿片段清理完成: parents={}, orphanParents={}",
-                    parents.size(), orphans.size());
-            return new CleanupResult(parents.size(), orphans.size());
         } catch (Exception e) {
-            try {
-                connection.rollback();
-            } catch (Exception ignored) {
-                // 回滚失败不掩盖原始清理失败
-            }
             throw new IllegalStateException("SQLite 孤儿片段清理失败: " + path + "，原因=" + e.getMessage(), e);
-        } finally {
-            try {
-                connection.close();
-            } catch (Exception ignored) {
-                // 关连接失败仅记录在调试日志层级，不影响清理结论
-                log.debug("关闭 SQLite 连接失败: path={}", path, ignored);
-            }
         }
     }
 
@@ -193,26 +204,33 @@ public class SqliteDocumentPointsPort implements DocumentPointsPort {
             for (String parentId : parentIds) {
                 pointIds.put(PointIds.parentPointUuid(parentId).toString(), parentId);
             }
-            String idPlaceholders = String.join(",", pointIds.keySet().stream().map(id -> "?").toList());
-            try (PreparedStatement select = connection.prepareStatement(
-                    "SELECT id, content, embedding FROM small_rag_chunks WHERE id IN (" + idPlaceholders + ")")) {
-                int index = 1;
-                for (String pointId : pointIds.keySet()) {
-                    select.setString(index++, pointId);
-                }
-                try (ResultSet rows = select.executeQuery()) {
-                    while (rows.next()) {
-                        String parentId = pointIds.get(rows.getString("id"));
-                        if (parentId == null) {
-                            continue;
+            List<String> allIds = new ArrayList<>(pointIds.keySet());
+            // 与删除路径一致分批：避免超大父块集合触达 SQLite 变量上限
+            for (int from = 0; from < allIds.size(); from += DELETE_BATCH_SIZE) {
+                List<String> batch = allIds.subList(from,
+                        Math.min(allIds.size(), from + DELETE_BATCH_SIZE));
+                String idPlaceholders = String.join(",", batch.stream().map(id -> "?").toList());
+                try (PreparedStatement select = connection.prepareStatement(
+                        "SELECT id, content, embedding FROM small_rag_chunks WHERE id IN ("
+                                + idPlaceholders + ")")) {
+                    int index = 1;
+                    for (String pointId : batch) {
+                        select.setString(index++, pointId);
+                    }
+                    try (ResultSet rows = select.executeQuery()) {
+                        while (rows.next()) {
+                            String parentId = pointIds.get(rows.getString("id"));
+                            if (parentId == null) {
+                                continue;
+                            }
+                            String content = rows.getString("content");
+                            if (content == null || content.isBlank()) {
+                                continue;
+                            }
+                            float[] vector = SqliteSupport.decodeVector(rows.getBytes("embedding"));
+                            result.put(parentId, new ParentPoint(parentId, rows.getString("id"),
+                                    content, vector.length == 0 ? null : vector));
                         }
-                        String content = rows.getString("content");
-                        if (content == null || content.isBlank()) {
-                            continue;
-                        }
-                        float[] vector = SqliteSupport.decodeVector(rows.getBytes("embedding"));
-                        result.put(parentId, new ParentPoint(parentId, rows.getString("id"),
-                                content, vector.length == 0 ? null : vector));
                     }
                 }
             }

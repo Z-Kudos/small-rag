@@ -95,7 +95,47 @@ class ChunkingReindexRunnerTest {
         RagProperties properties = new RagProperties();
         when(archive.isEnabled()).thenReturn(false);
 
-        new ChunkingReindexRunner(archive, ragService, properties, new QdrantProperties(), new IndexActivityGuard(), taskService).run(mock(ApplicationArguments.class));
+        new ChunkingReindexRunner(archive, ragService, properties, new QdrantProperties(), new IndexActivityGuard(), taskService)
+                .run(mock(ApplicationArguments.class));
+
+        verifyNoInteractions(ragService);
+    }
+
+    @Test
+    void precheckFailureDoesNotAbortStartup() {
+        DocumentArchive archive = mock(DocumentArchive.class);
+        RagService ragService = mock(RagService.class);
+        ReindexTaskService taskService = mock(ReindexTaskService.class);
+        RagProperties properties = new RagProperties();
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.listSummaries()).thenThrow(new IllegalStateException("archive index corrupted"));
+
+        // 预检失败只告警：ApplicationRunner 不得把异常抛给 Spring Boot
+        org.assertj.core.api.Assertions.assertThatCode(() ->
+                new ChunkingReindexRunner(archive, ragService, properties, new QdrantProperties(),
+                        new IndexActivityGuard(), taskService).run(mock(ApplicationArguments.class)))
+                .doesNotThrowAnyException();
+        verifyNoInteractions(ragService);
+    }
+
+    @Test
+    void skipsWhenAnotherIndexActivityHoldsTheLock() {
+        DocumentArchive archive = mock(DocumentArchive.class);
+        RagService ragService = mock(RagService.class);
+        ReindexTaskService taskService = mock(ReindexTaskService.class);
+        RagProperties properties = new RagProperties();
+        QdrantProperties qdrantProperties = new QdrantProperties();
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.listSummaries()).thenReturn(List.of(new ArchivedDocumentSummary(
+                UUID.randomUUID().toString(), Map.of(), null, "t", 3)));
+        IndexActivityGuard guard = new IndexActivityGuard();
+        IndexActivityGuard.Lease lease = guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
+        try {
+            new ChunkingReindexRunner(archive, ragService, properties, qdrantProperties, guard,
+                    taskService).run(mock(ApplicationArguments.class));
+        } finally {
+            guard.release(lease);
+        }
 
         verifyNoInteractions(ragService);
     }

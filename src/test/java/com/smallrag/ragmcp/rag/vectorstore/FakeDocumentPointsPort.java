@@ -31,7 +31,7 @@ public final class FakeDocumentPointsPort implements DocumentPointsPort {
     public Map<String, ParentPoint> parents = Map.of();
 
     /** cleanupOrphans 的结果。 */
-    public CleanupResult cleanupResult = new CleanupResult(0, 0);
+    public CleanupResult cleanupResult = new CleanupResult(0, 0, 0);
 
     /** 非 null 时 deletePoints 抛出该异常。 */
     public IllegalStateException deleteFailure;

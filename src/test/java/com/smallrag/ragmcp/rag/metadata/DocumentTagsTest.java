@@ -52,4 +52,38 @@ class DocumentTagsTest {
         assertThat(metadata.get(DocumentTags.FIELD_CATEGORY)).isEqualTo("ops");
     }
 
+    @Test
+    void collectionElementsAreSplitLikeStrings() {
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put(DocumentTags.FIELD_TAGS, List.of("rag,检索", "运维"));
+
+        DocumentTags.normalize(metadata);
+
+        // 集合元素里的逗号串也要拆分，与字符串来源保持一致
+        assertThat(metadata.get(DocumentTags.FIELD_TAGS))
+                .isEqualTo(List.of("rag", "检索", "运维"));
+    }
+
+    @Test
+    void multiValueCategoryTakesFirstElement() {
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put(DocumentTags.FIELD_CATEGORY, List.of("Ops", "Other"));
+
+        DocumentTags.normalize(metadata);
+
+        // 单值字段的既定规则：集合只取第一个（Javadoc 已写明）
+        assertThat(metadata.get(DocumentTags.FIELD_CATEGORY)).isEqualTo("ops");
+    }
+
+    @Test
+    void copyOfTrimsDeduplicatesAndKeepsCase() {
+        assertThat(DocumentTags.copyOf(List.of(" RAG ", "rag", "", " RAG ")))
+                .containsExactly("RAG", "rag");
+        assertThat(DocumentTags.copyOf(null)).isEmpty();
+    }
+
+    @Test
+    void normalizeNullMetadataIsNoOp() {
+        DocumentTags.normalize(null);
+    }
 }

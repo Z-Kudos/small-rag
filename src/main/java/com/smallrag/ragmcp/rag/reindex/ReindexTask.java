@@ -80,6 +80,11 @@ final class ReindexTask implements ReindexListener {
     private long lastSavedSequence;
     /** 落盘串行化锁：与任务监视器分离，慢 IO 不阻塞进度更新与看门狗。 */
     private final Object saveMonitor = new Object();
+    /**
+     * 已被保留窗口摘除：置位后不再落盘，且删除持久化记录与置位在同一
+     * {@link #saveMonitor} 内协调，避免在途快照把已删除任务写回。
+     */
+    private boolean trimmed;
 
     ReindexTask(String taskId, String mode, int total, IndexActivityGuard activity,
             ReindexStateStore stateStore, Consumer<ReindexTask> onTerminal) {
@@ -141,7 +146,13 @@ final class ReindexTask implements ReindexListener {
                 case REINDEXING -> status = "reindexing";
                 case COMPLETED -> snapshot = markTerminal(
                         hardTimeoutTriggered ? "failed" : "completed");
-                case ABORTED -> snapshot = markTerminal("aborted");
+                case ABORTED -> {
+                    if (!progress.aborted()) {
+                        // aborted 字段与 Stage.ABORTED 语义重复：以 stage 为准，只做一致性告警
+                        log.warn("ABORTED 阶段的 aborted 标志为 false，按阶段处理: taskId={}", taskId);
+                    }
+                    snapshot = markTerminal("aborted");
+                }
                 case CANCELLED -> snapshot = markTerminal(
                         hardTimeoutTriggered ? "failed" : "cancelled");
             }
@@ -364,6 +375,10 @@ final class ReindexTask implements ReindexListener {
     SequencedSnapshot beginResume() {
         synchronized (this) {
             if (terminal || !STATUS_INTERRUPTED.equals(status)) {
+                return null;
+            }
+            // 关停挂起时 worker 可能仍存活：不得为同一任务再启动第二个 worker
+            if (workerThread != null && workerThread.isAlive()) {
                 return null;
             }
             status = "queued";
@@ -604,6 +619,10 @@ final class ReindexTask implements ReindexListener {
             return;
         }
         synchronized (saveMonitor) {
+            if (trimmed) {
+                // 已被保留窗口摘除：不能再把任务写回状态后端
+                return;
+            }
             if (snapshot.sequence() < lastSavedSequence) {
                 log.debug("丢弃过期重建任务快照: taskId={}, sequence={}, saved={}",
                         taskId, snapshot.sequence(), lastSavedSequence);
@@ -617,6 +636,36 @@ final class ReindexTask implements ReindexListener {
             }
         }
         releaseTerminalMemory();
+    }
+
+    /**
+     * 标记任务已被保留窗口摘除：之后的快照一律不再落盘。
+     */
+    void markTrimmed() {
+        synchronized (saveMonitor) {
+            trimmed = true;
+        }
+    }
+
+    /**
+     * 撤销摘除标记（后端删除失败、任务保留到下轮重试时）。
+     */
+    void unmarkTrimmed() {
+        synchronized (saveMonitor) {
+            trimmed = false;
+        }
+    }
+
+    /**
+     * 在 {@link #saveMonitor} 内删除持久化记录：与在途快照落盘原子化，
+     * 不会出现“删除后又写回”的复活窗口。
+     *
+     * @return true 表示删除成功
+     */
+    boolean deletePersisted() {
+        synchronized (saveMonitor) {
+            return stateStore.delete(taskId);
+        }
     }
 
     private static long parseMillis(String instant) {

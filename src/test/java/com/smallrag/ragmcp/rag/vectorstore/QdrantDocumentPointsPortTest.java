@@ -59,25 +59,46 @@ class QdrantDocumentPointsPortTest {
                 .thenReturn(Futures.immediateFuture(Points.UpdateResult.getDefaultInstance()));
         UUID liveParent = UUID.randomUUID();
         UUID orphanParent = UUID.randomUUID();
-        when(client.scrollAsync(any(Points.ScrollPoints.class)))
-                .thenReturn(Futures.immediateFuture(Points.ScrollResponse.newBuilder()
-                        .addResult(point(liveParent, "parent", "doc-1#p0"))
-                        .addResult(point(orphanParent, "parent", "doc-1#p1"))
-                        .addResult(point(UUID.randomUUID(), "child", "doc-1#p0"))
-                        .addResult(point(UUID.randomUUID(), "chunk", null))
-                        .build()));
+        when(client.scrollAsync(any(Points.ScrollPoints.class))).thenAnswer(invocation -> {
+            Points.ScrollPoints request = invocation.getArgument(0);
+            boolean legacyQuery = request.hasFilter()
+                    && !request.getFilter().getMustList().isEmpty()
+                    && request.getFilter().getMust(0).hasIsEmpty();
+            if (legacyQuery) {
+                return Futures.immediateFuture(Points.ScrollResponse.newBuilder()
+                        .addResult(point(UUID.randomUUID(), "", null))
+                        .addResult(point(UUID.randomUUID(), "", null))
+                        .build());
+            }
+            return Futures.immediateFuture(Points.ScrollResponse.newBuilder()
+                    .addResult(point(liveParent, "parent", "doc-1#p0"))
+                    .addResult(point(orphanParent, "parent", "doc-1#p1"))
+                    .addResult(point(UUID.randomUUID(), "child", "doc-1#p0"))
+                    .addResult(point(UUID.randomUUID(), "chunk", null))
+                    .build());
+        });
         QdrantDocumentPointsPort port = new QdrantDocumentPointsPort(client, properties);
 
         CleanupResult result = port.cleanupOrphans();
 
         assertThat(result.parentPoints()).isEqualTo(2);
         assertThat(result.orphanParents()).isEqualTo(1);
+        assertThat(result.legacyPoints()).isEqualTo(2);
         @SuppressWarnings({"unchecked", "rawtypes"})
         ArgumentCaptor<List<PointId>> deleted = ArgumentCaptor.forClass((Class) List.class);
         verify(client).deleteAsync(eq(properties.getCollectionName()), deleted.capture());
         assertThat(deleted.getValue())
                 .extracting(PointId::getUuid)
                 .containsExactly(orphanParent.toString());
+        // legacy 过滤器方向：must IsEmpty(chunk_type) + mustNot IsEmpty(doc_id)，写反会误删
+        ArgumentCaptor<Filter> legacy = ArgumentCaptor.forClass(Filter.class);
+        verify(client).deleteAsync(eq(properties.getCollectionName()), legacy.capture());
+        assertThat(legacy.getValue().getMustList()).singleElement()
+                .satisfies(condition -> assertThat(condition.getIsEmpty().getKey())
+                        .isEqualTo("chunk_type"));
+        assertThat(legacy.getValue().getMustNotList()).singleElement()
+                .satisfies(condition -> assertThat(condition.getIsEmpty().getKey())
+                        .isEqualTo("doc_id"));
     }
 
     @Test
@@ -139,6 +160,36 @@ class QdrantDocumentPointsPortTest {
 
         assertThat(result).containsKey("doc-1#p0");
         assertThat(result.get("doc-1#p0").text()).isEqualTo("父块正文");
+    }
+
+    @Test
+    void findPointIdsConsumesAllPagesAndPassesOffset() throws Exception {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        PointId pageOffset = PointIdFactory.id(first);
+        when(client.scrollAsync(any(Points.ScrollPoints.class))).thenAnswer(invocation -> {
+            Points.ScrollPoints request = invocation.getArgument(0);
+            if (request.hasOffset() && request.getOffset().equals(pageOffset)) {
+                return Futures.immediateFuture(Points.ScrollResponse.newBuilder()
+                        .addResult(RetrievedPoint.newBuilder().setId(PointIdFactory.id(second)).build())
+                        .build());
+            }
+            return Futures.immediateFuture(Points.ScrollResponse.newBuilder()
+                    .addResult(RetrievedPoint.newBuilder().setId(PointIdFactory.id(first)).build())
+                    .setNextPageOffset(pageOffset)
+                    .build());
+        });
+        QdrantDocumentPointsPort port = new QdrantDocumentPointsPort(client, properties);
+
+        Optional<Set<String>> result = port.findPointIds("doc-1");
+
+        assertThat(result).contains(Set.of(first.toString(), second.toString()));
+        ArgumentCaptor<Points.ScrollPoints> requests =
+                ArgumentCaptor.forClass(Points.ScrollPoints.class);
+        verify(client, org.mockito.Mockito.times(2)).scrollAsync(requests.capture());
+        assertThat(requests.getAllValues().get(1).getOffset()).isEqualTo(pageOffset);
     }
 
     @Test

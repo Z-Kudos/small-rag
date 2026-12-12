@@ -9,7 +9,13 @@ import com.smallrag.ragmcp.rag.ResilientCallBreaker;
  * <p>只包住 {@code chatModel.call}：连续失败或慢调用达到阈值后打开熔断，后续对话请求快速失败，
  * 避免请求线程被慢调用占满；配置关闭时退化为直接调用。熔断打开时抛
  * {@link ChatUnavailableException}。慢调用阈值由 {@code rag.chat.breaker.slow-call-duration-threshold}
- * 单独配置（默认 60s，对话生成天然比检索慢）。
+ * 配置：类内默认沿用检索熔断器的 10s（{@code RagProperties.QueryBreaker}），
+ * 仓库自带的 {@code application.yml} 为对话覆盖为 60s（对话生成天然比检索慢）。
+ * 自定义配置需显式设置该项，否则长回答可能被记为慢调用。
+ *
+ * <p>实例由 {@link ChatService} 在构造时创建（可选对话功能不进入 Spring Bean 图）；
+ * 继承自 {@link ResilientCallBreaker} 的 {@code isOpen()} / {@code state()} 保留，
+ * 与检索熔断器对称，供诊断与测试使用。
  *
  * @author zjk
  */

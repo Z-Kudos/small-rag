@@ -262,7 +262,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `rag_task_status` | 查询重建任务进度；无任务返回 `IDLE` |
 | `rag_task_resume` | 续接重启时中断的任务 |
 | `rag_task_cancel` | 取消/放弃重建任务 |
-| `rag_sync_sources` | 异步扫描源目录 |
+| `rag_sync_sources` | 异步扫描源目录（`force=true` 忽略指纹并绕过单轮文件数上限） |
 | `rag_sync_status` | 查询目录导入状态 |
 | `rag_search` | 相似度检索，返回命中分块 |
 | `rag_query` | 返回带来源与相似度的增强上下文 |
@@ -340,6 +340,7 @@ npx @modelcontextprotocol/inspector
 - 文档 id = 稳定 label + 相对路径，目录移动时 label 不变即可续用 id。
 - 增量判断：`mtime + size` → SHA-256，只有内容变化才重新切分。
 - 触发：启动扫描、定时扫描、文件 watcher、MCP `rag_sync_sources`（异步）。
+- `force=true` 忽略文件指纹并绕过 `max-files-per-scan`（该上限只约束自动/增量扫描）。
 - `delete-missing` 只删除“当前仍配置且本轮成功扫描”的根目录下消失文件。
 - 手动 `rag_delete` 会留下墓碑，源文件内容不变时不会再次导入。
 

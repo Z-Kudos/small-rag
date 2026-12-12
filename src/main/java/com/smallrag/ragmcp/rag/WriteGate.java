@@ -30,12 +30,7 @@ class WriteGate {
      * @throws IllegalStateException 其他索引活动持有锁时
      */
     IndexActivityGuard.Lease acquire(String kind) {
-        if (activity.isHeldByCurrentThread()) {
-            return null;
-        }
-        return activity.tryAcquire("service-write:" + kind)
-                .orElseThrow(() -> new IllegalStateException(
-                        "索引活动进行中（" + activity.owner().orElse("unknown") + "），请稍后重试"));
+        return activity.acquireServiceWrite(kind);
     }
 
     /**
@@ -44,8 +39,6 @@ class WriteGate {
      * @param lease 本次获取的租约，可为 null
      */
     void release(IndexActivityGuard.Lease lease) {
-        if (lease != null) {
-            activity.release(lease);
-        }
+        activity.releaseServiceWrite(lease);
     }
 }

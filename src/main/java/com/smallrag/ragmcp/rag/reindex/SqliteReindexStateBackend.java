@@ -25,10 +25,25 @@ public final class SqliteReindexStateBackend implements ReindexStateBackend {
 
     private final ObjectMapper objectMapper;
     private final String path;
+    private final java.util.concurrent.locks.ReentrantLock writeLock;
 
+    /**
+     * 独立使用（测试 / 单组件）时自带私有写锁。
+     */
     public SqliteReindexStateBackend(ObjectMapper objectMapper, String path) {
+        this(objectMapper, path, new java.util.concurrent.locks.ReentrantLock());
+    }
+
+    /**
+     * @param writeLock 与 {@link SqliteVectorStore} / {@link SqliteDocumentPointsPort}
+     *                  共享的写锁，由 {@code SqliteVectorStoreConfig} 注入：
+     *                  同一 SQLite 文件的进程内写操作全部串行化，不只依赖 busy_timeout
+     */
+    public SqliteReindexStateBackend(ObjectMapper objectMapper, String path,
+            java.util.concurrent.locks.ReentrantLock writeLock) {
         this.objectMapper = objectMapper;
         this.path = path;
+        this.writeLock = writeLock;
     }
 
     @Override
@@ -53,7 +68,9 @@ public final class SqliteReindexStateBackend implements ReindexStateBackend {
         } catch (Exception e) {
             throw new IllegalStateException("读取重建任务状态失败: " + location(), e);
         }
-        tasks.sort(Comparator.comparing(task -> String.valueOf(task.view().startedAt())));
+        tasks.sort(Comparator.comparing(
+                (ReindexStateStore.PersistedTask task) -> parseInstant(task.view().startedAt()),
+                Comparator.nullsLast(Comparator.naturalOrder())));
         return tasks;
     }
 
@@ -65,6 +82,7 @@ public final class SqliteReindexStateBackend implements ReindexStateBackend {
         } catch (Exception e) {
             throw new IllegalStateException("序列化重建任务状态失败: " + task.view().taskId(), e);
         }
+        writeLock.lock();
         try (Connection connection = SqliteSupport.open(path)) {
             try (PreparedStatement upsert = connection.prepareStatement("""
                     INSERT OR REPLACE INTO reindex_state(task_id, payload, updated_at)
@@ -77,11 +95,14 @@ public final class SqliteReindexStateBackend implements ReindexStateBackend {
             }
         } catch (Exception e) {
             throw new IllegalStateException("写入重建任务状态失败: " + location(), e);
+        } finally {
+            writeLock.unlock();
         }
     }
 
     @Override
     public void delete(String taskId) {
+        writeLock.lock();
         try (Connection connection = SqliteSupport.open(path)) {
             try (PreparedStatement delete = connection.prepareStatement(
                     "DELETE FROM reindex_state WHERE task_id = ?")) {
@@ -90,6 +111,8 @@ public final class SqliteReindexStateBackend implements ReindexStateBackend {
             }
         } catch (Exception e) {
             throw new IllegalStateException("删除重建任务状态失败: " + taskId, e);
+        } finally {
+            writeLock.unlock();
         }
     }
 
@@ -101,12 +124,25 @@ public final class SqliteReindexStateBackend implements ReindexStateBackend {
             ReindexStateStore.PersistedTask task =
                     objectMapper.readValue(payload, ReindexStateStore.PersistedTask.class);
             if (task.view() == null || task.view().taskId() == null) {
-                log.warn("跳过不完整的重建任务状态: payload={}", payload);
+                // 完整 payload 可能含数万条已完成 id：只记长度，避免一条坏记录占满日志
+                log.warn("跳过不完整的重建任务状态: payloadLength={}",
+                        payload == null ? 0 : payload.length());
                 return null;
             }
             return task;
         } catch (Exception e) {
             log.warn("跳过损坏的重建任务状态: 原因={}", e.toString());
+            return null;
+        }
+    }
+
+    private static Instant parseInstant(String instant) {
+        if (instant == null || instant.isBlank()) {
+            return null;
+        }
+        try {
+            return Instant.parse(instant);
+        } catch (RuntimeException e) {
             return null;
         }
     }

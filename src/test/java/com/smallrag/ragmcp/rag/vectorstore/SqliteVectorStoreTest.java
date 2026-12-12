@@ -10,6 +10,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.vectorstore.SearchRequest;
+import org.springframework.ai.vectorstore.filter.Filter;
 import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
 
 import java.lang.reflect.Proxy;
@@ -137,6 +138,49 @@ class SqliteVectorStoreTest {
     }
 
     @Test
+    void tagsInSearchAndOrDeleteUseJavaFallback() {
+        EmbeddingModel model = TestEmbeddingModels.hashing(32);
+        SqliteVectorStore store = new SqliteVectorStore(properties(32), model);
+        store.ensureReady();
+        store.add(List.of(
+                Document.builder().id(UUID.randomUUID().toString()).text("标签检索甲")
+                        .metadata(Map.of("doc_id", "d1", "tags", List.of("rag", "检索"))).build(),
+                Document.builder().id(UUID.randomUUID().toString()).text("标签检索乙")
+                        .metadata(Map.of("doc_id", "d2", "tags", List.of("运维"))).build(),
+                Document.builder().id(UUID.randomUUID().toString()).text("标签检索丙")
+                        .metadata(Map.of("doc_id", "d3", "tags", List.of("其他"))).build()));
+
+        // tags IN 不是可下推形态：走 Java 兜底过滤
+        List<Document> hits = store.similaritySearch(SearchRequest.builder()
+                .query("标签检索")
+                .topK(10)
+                .similarityThreshold(0.0)
+                .filterExpression(new FilterExpressionBuilder().in("tags", "rag", "运维").build())
+                .build());
+        assertThat(hits).extracting(document -> document.getMetadata().get("doc_id"))
+                .containsExactlyInAnyOrder("d1", "d2");
+
+        // OR 同样不可下推：删除必须走 Java 兜底
+        store.delete(new Filter.Expression(Filter.ExpressionType.OR,
+                new Filter.Expression(Filter.ExpressionType.EQ,
+                        new Filter.Key("doc_id"), new Filter.Value("d1")),
+                new Filter.Expression(Filter.ExpressionType.EQ,
+                        new Filter.Key("doc_id"), new Filter.Value("d3"))));
+        assertThat(store.countChunks()).isEqualTo(1);
+    }
+
+    @Test
+    void inMemoryDatabasePathIsRejected() {
+        RagProperties memory = properties(32);
+        memory.getVectorStore().getSqlite().setPath(":memory:");
+
+        // 每个操作新开连接：内存库写完即丢，必须 fail-fast 而不是静默空库
+        assertThatThrownBy(() -> new SqliteVectorStore(memory, TestEmbeddingModels.hashing(32)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("内存库");
+    }
+
+    @Test
     void deleteByIdListRemovesDocuments() {
         EmbeddingModel model = TestEmbeddingModels.hashing(32);
         SqliteVectorStore store = new SqliteVectorStore(properties(32), model);
@@ -175,6 +219,8 @@ class SqliteVectorStoreTest {
         assertThatThrownBy(() -> store.add(List.of(document("d1", "child", "p1", "任意文本"))))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("维度");
+        // 维度检查在批量写入前：失败不得留下部分写入
+        assertThat(store.countChunks()).isZero();
     }
 
     @Test
@@ -208,6 +254,26 @@ class SqliteVectorStoreTest {
 
         backend.delete("task-1");
         assertThat(backend.loadAll()).isEmpty();
+    }
+
+    @Test
+    void reindexStateOrdersByInstantNotString() {
+        SqliteReindexStateBackend backend =
+                new SqliteReindexStateBackend(new tools.jackson.databind.ObjectMapper(), dbPath);
+        backend.save(persistedTask("early", "2026-01-01T00:00:00Z"));
+        backend.save(persistedTask("later", "2026-01-01T00:00:00.500Z"));
+
+        // 字典序会因 '.' < 'Z' 把 .500Z 排在 00Z 之前
+        assertThat(backend.loadAll())
+                .extracting(task -> task.view().taskId())
+                .containsExactly("early", "later");
+    }
+
+    private static ReindexStateStore.PersistedTask persistedTask(String taskId, String startedAt) {
+        ReindexTaskService.ReindexTaskView view = new ReindexTaskService.ReindexTaskView(
+                taskId, "reindex", "interrupted", 1, 0, 0, 0, 0,
+                null, startedAt, false, false, startedAt, null, false, null, false, null);
+        return new ReindexStateStore.PersistedTask(view, false, Set.of());
     }
 
     @Test

@@ -25,6 +25,7 @@ import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -110,7 +111,9 @@ public final class QdrantReindexStateBackend implements ReindexStateBackend {
             invalidate();
             throw new IllegalStateException("读取重建任务状态失败: " + collection, e);
         }
-        tasks.sort(Comparator.comparing(task -> String.valueOf(task.view().startedAt())));
+        tasks.sort(Comparator.comparing(
+                (ReindexStateStore.PersistedTask task) -> parseInstant(task.view().startedAt()),
+                Comparator.nullsLast(Comparator.naturalOrder())));
         return tasks;
     }
 
@@ -261,6 +264,20 @@ public final class QdrantReindexStateBackend implements ReindexStateBackend {
 
     private static UUID taskPointId(String taskId) {
         return UUID.nameUUIDFromBytes((TASK_ID_PREFIX + taskId).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * 排序键：解析为 Instant（null/损坏放最后），避免 ISO-8601 变长小数位按字符串排错。
+     */
+    private static Instant parseInstant(String instant) {
+        if (instant == null || instant.isBlank()) {
+            return null;
+        }
+        try {
+            return Instant.parse(instant);
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /**

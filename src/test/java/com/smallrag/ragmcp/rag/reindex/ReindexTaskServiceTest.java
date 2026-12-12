@@ -183,6 +183,80 @@ class ReindexTaskServiceTest {
     }
 
     @Test
+    void submitUnbindsCallerThreadLeaseAfterHandingOffToWorker() throws Exception {
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.listSummaries()).thenReturn(
+                List.of(ArchivedDocumentSummary.of(document("doc-1"))));
+        List<String> clearedBy = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        IndexActivityGuard recording = new IndexActivityGuard() {
+            @Override
+            public void clearCurrentThreadLease() {
+                clearedBy.add(Thread.currentThread().getName());
+                super.clearCurrentThreadLease();
+            }
+        };
+        service = new ReindexTaskService(ragService, archive, properties, qdrantProperties,
+                new ReindexStateStore(stateBackend), recording);
+
+        String taskId = service.submit("reindex", false).taskId();
+        assertThat(awaitTerminal(taskId, 5).status()).isEqualTo("completed");
+
+        // 区分度：不清理调用线程登记时，只有 worker 会调用 clear，测试线程名不会出现
+        assertThat(clearedBy).contains(Thread.currentThread().getName());
+    }
+
+    @Test
+    void resumeRejectedWhileSuspendedWorkerStillAlive() throws Exception {
+        ReindexTask task = new ReindexTask("task-suspended", "reindex", 0, guard,
+                new ReindexStateStore(stateBackend), ignored -> {
+                });
+        CountDownLatch workerRunning = new CountDownLatch(1);
+        CountDownLatch stop = new CountDownLatch(1);
+        Thread worker = new Thread(() -> {
+            workerRunning.countDown();
+            // 故意忽略中断：模拟关停时卡在 IO、暂时无法退出的 worker
+            while (stop.getCount() > 0) {
+                try {
+                    stop.await();
+                } catch (InterruptedException e) {
+                    // 忽略，继续存活
+                }
+            }
+        });
+        worker.start();
+        try {
+            assertThat(workerRunning.await(5, TimeUnit.SECONDS)).isTrue();
+            task.bindWorker(worker);
+            task.suspendForRestart();
+
+            // shutdown 挂起后 worker 仍存活：不得为同一任务再启动第二个 worker
+            assertThat(task.beginResume()).isNull();
+        } finally {
+            stop.countDown();
+            worker.join(5_000);
+        }
+    }
+
+    @Test
+    void shutdownDoesNotWaitForInterruptedTaskWithoutWorker() {
+        String taskId = UUID.randomUUID().toString();
+        stateBackend.save(new ReindexStateStore.PersistedTask(
+                view(taskId, "reindex", "reindexing", 2, 1, 1, 0, "doc-1", null),
+                false, Set.of("doc-1")));
+        when(archive.isEnabled()).thenReturn(true);
+        service = newService();
+        assertThat(service.hasRecoveredTask()).isTrue();
+
+        long started = System.nanoTime();
+        service.shutdown();
+        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+        // 无 worker 的 interrupted 任务不应空等 awaitTerminal 的 2 秒
+        assertThat(elapsedMillis).isLessThan(1_000);
+        service = null;
+    }
+
+    @Test
     void workerThreadHoldsTransferredLeaseWhileExecuting() throws Exception {
         when(archive.isEnabled()).thenReturn(true);
         when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
@@ -304,7 +378,7 @@ class ReindexTaskServiceTest {
         // 锁已释放：仍可在同一实例上提交新任务
         doReturn(new RagService.RebuildResult(0, 0, 0, false))
                 .when(ragService).reindexArchived(anyBoolean(), any(), any());
-        ReindexTaskService.ReindexTaskView second = service.submit("reindex", false);
+        ReindexTaskService.ReindexTaskView second = submitEventually(10);
         assertThat(awaitTerminal(second.taskId(), 5).status()).isEqualTo("completed");
     }
 
@@ -607,7 +681,7 @@ class ReindexTaskServiceTest {
     }
 
     @Test
-    void restoreDoesNotClaimRecoveredTaskWhenActivityLockHeldByOthers() throws Exception {
+    void restoreExposesRecoveredTaskEvenWhenActivityLockHeldByOthers() throws Exception {
         String taskId = UUID.randomUUID().toString();
         stateBackend.save(new ReindexStateStore.PersistedTask(
                 view(taskId, "reindex", "reindexing", 2, 1, 1, 0, "doc-1", null),
@@ -622,8 +696,9 @@ class ReindexTaskServiceTest {
             service = new ReindexTaskService(ragService, archive, properties, qdrantProperties,
                     new ReindexStateStore(stateBackend), guard);
 
-            // 锁被目录导入占用时不得自称持有恢复任务，但状态仍落盘为 interrupted 可续接
-            assertThat(service.hasRecoveredTask()).isFalse();
+            // 锁被目录导入占用：不占 runningTaskId / 不自称持锁，但任务必须对启动流程可见
+            // （否则启动自动重切不会跳过，自动续接也没有重试入口）
+            assertThat(service.hasRecoveredTask()).isTrue();
             assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("interrupted");
         } finally {
             guard.release(lease);
@@ -1030,14 +1105,5 @@ class ReindexTaskServiceTest {
         return new ReindexTaskService.ReindexTaskView(taskId, mode, status, total, processed,
                 succeeded, failed, percent, currentDocumentId, now, false, false, now, finishedAt,
                 false, null, false, null);
-    }
-
-    private static ReindexTaskService.ReindexTaskView viewAt(String taskId, String status,
-            int total, int processed, int succeeded, int failed, String currentDocumentId,
-            String startedAt) {
-        int percent = total <= 0 ? 0 : (int) Math.round(processed * 100.0 / total);
-        return new ReindexTaskService.ReindexTaskView(taskId, "reindex", status, total, processed,
-                succeeded, failed, percent, currentDocumentId, startedAt, false, false, startedAt,
-                null, false, null, false, null);
     }
 }

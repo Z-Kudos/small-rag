@@ -24,7 +24,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 异步重建任务：提交后立即返回 taskId，由后台线程执行，进度快照持久化到 Qdrant。
+ * 异步重建任务：提交后立即返回 taskId，由后台线程执行，进度快照持久化到向量库后端。
  *
  * <p>同一时刻只允许一个重建任务（{@code rag_reindex} 全量 / {@code rag_rebuild}），
  * 重复提交会返回错误。任务状态机：
@@ -36,9 +36,10 @@ import java.util.concurrent.TimeUnit;
  * 串行化，不再有跨副本租约或 fencing token。每次 Qdrant 写入前仍校验活动锁，
  * 被看门狗撤销后立即停止写入。
  *
- * <p>持久化（{@link ReindexStateStore}）：任务快照写入 Qdrant 的独立集合
- * {@code <rag.qdrant.collection-name>_reindex_state}，跟随 Qdrant 的持久化，
- * 不依赖应用容器的文件系统；快照保留最近 {@value ReindexTaskRegistry#MAX_RETAINED_TASKS} 个。
+ * <p>持久化（{@link ReindexStateStore}）：任务快照写入向量库后端的独立命名空间
+ * （Qdrant 为 {@code <rag.qdrant.collection-name>_reindex_state} 集合，SQLite 为同文件
+ * {@code reindex_state} 表），跟随该后端的持久化策略，不依赖应用容器的文件系统；
+ * 快照保留最近 {@value ReindexTaskRegistry#MAX_RETAINED_TASKS} 个。
  *
  * <p>看门狗（{@code rag.reindex.*}）：
  * <ul>
@@ -72,6 +73,13 @@ public class ReindexTaskService {
      * 重启后恢复出来的未完成任务；由 {@link #onApplicationReady()} 处分。
      */
     private volatile ReindexTask recoveredTask;
+
+    /**
+     * 重启后有未完成任务待处理（即使活动锁暂时被其他活动占用）。
+     * 与 {@link #recoveredTask} 分离：拿不到锁时任务仍需对启动流程可见，
+     * 否则自动重切不会跳过、自动续接也没有重试入口。
+     */
+    private volatile ReindexTask pendingRecoveredTask;
 
     public ReindexTaskService(RagService ragService, DocumentArchive documentArchive,
             RagProperties properties, QdrantProperties qdrantProperties, ReindexStateStore stateStore,
@@ -125,6 +133,8 @@ public class ReindexTaskService {
             return;
         }
         candidate.markInterrupted();
+        // 先把“有待恢复任务”暴露给启动流程，再尝试取锁：锁被占用时任务也不能隐身
+        pendingRecoveredTask = candidate;
         Optional<IndexActivityGuard.Lease> lease = activity.tryAcquire(activityLabel(candidate.taskId));
         if (lease.isEmpty()) {
             // 锁被他者占用：快照已落盘为 interrupted，但不自称持锁、不占 runningTaskId，
@@ -134,6 +144,8 @@ public class ReindexTaskService {
             return;
         }
         candidate.bindLease(lease.get());
+        // 租约已绑定到任务：构造线程的 ThreadLocal 登记不再需要（由 worker 转交所有权）
+        activity.clearCurrentThreadLease();
         registry.restoreRunning(candidate.taskId);
         recoveredTask = candidate;
         ReindexTaskView view = candidate.snapshot();
@@ -150,13 +162,16 @@ public class ReindexTaskService {
         if (recoveredTask == task) {
             recoveredTask = null;
         }
+        if (pendingRecoveredTask == task) {
+            pendingRecoveredTask = null;
+        }
     }
 
     /**
-     * @return 是否存在重启时恢复出来、等待续接的重建任务
+     * @return 是否存在重启时恢复出来、等待续接的重建任务（不要求活动锁已到手）
      */
     public boolean hasRecoveredTask() {
-        return recoveredTask != null;
+        return pendingRecoveredTask != null || recoveredTask != null;
     }
 
     /**
@@ -165,13 +180,14 @@ public class ReindexTaskService {
     @EventListener(ApplicationReadyEvent.class)
     @Order(0)
     public void onApplicationReady() {
-        ReindexTask task = recoveredTask;
+        ReindexTask task = pendingRecoveredTask != null ? pendingRecoveredTask : recoveredTask;
         if (task == null) {
             return;
         }
         if (!properties.getReindex().isResumeOnStartup()) {
-            log.warn("重启前未完成的重建任务已保留（status=interrupted, 持有任务锁），"
-                    + "可调用 rag_task_resume 继续或 rag_task_cancel 放弃: taskId={}", task.taskId);
+            log.warn("重启前未完成的重建任务已保留（status=interrupted{}），"
+                    + "可调用 rag_task_resume 继续或 rag_task_cancel 放弃: taskId={}",
+                    task.hasLease() ? "，持有任务锁" : "，活动锁暂由其他活动占用", task.taskId);
             return;
         }
         try {
@@ -218,6 +234,9 @@ public class ReindexTaskService {
         task.persist();
 
         startWorker(task, clearFirst);
+        // 所有权已交给 worker：调用线程不再自认持有者，避免同一线程的后续写请求
+        // 被 gateWrite 当作“嵌套写入”放行（只解绑 ThreadLocal，不释放锁）
+        activity.clearCurrentThreadLease();
         return task.snapshot();
     }
 
@@ -267,12 +286,17 @@ public class ReindexTaskService {
             if (recoveredTask == task) {
                 recoveredTask = null;
             }
+            if (pendingRecoveredTask == task) {
+                pendingRecoveredTask = null;
+            }
         }
         task.savePersisted(resumed);
         boolean clearFirst = "rebuild".equals(task.mode) && !task.isCleared();
         log.info("续接重建任务: taskId={}, mode={}, 跳过已完成 {} 篇, clearFirst={}",
                 task.taskId, task.mode, task.completedCount(), clearFirst);
         startWorker(task, clearFirst);
+        // 所有权已交给 worker：调用线程不再自认持有者（只解绑 ThreadLocal，不释放锁）
+        activity.clearCurrentThreadLease();
         return task.snapshot();
     }
 
@@ -580,13 +604,19 @@ public class ReindexTaskService {
             return;
         }
         task.suspendForRestart();
-        try {
-            task.awaitTerminal(TimeUnit.SECONDS.toMillis(2));
-        } catch (Exception e) {
-            log.debug("等待重建线程退出失败: taskId={}, 原因={}", task.taskId, e.toString());
+        if (task.workerThread() != null) {
+            // 无 worker 的 interrupted 任务（重启恢复后尚未续接）等待终态必然超时
+            try {
+                task.awaitTerminal(TimeUnit.SECONDS.toMillis(2));
+            } catch (Exception e) {
+                log.debug("等待重建线程退出失败: taskId={}, 原因={}", task.taskId, e.toString());
+            }
         }
         // 工作线程可能已写入终态：以“中断待续接”状态覆盖
         task.persist();
+        // 关停后本实例不再代表该任务持有活动锁：清掉运行标记，否则热重启/测试中永远 busy
+        registry.releaseRunning(task.taskId);
+        task.markLockReleased();
         releaseLease(task);
         log.warn("服务关闭：重建任务已保存为 interrupted，重启后自动续接: taskId={}",
                 task.taskId);

@@ -172,6 +172,24 @@ class ChunkGraphTest {
     }
 
     @Test
+    void expandFromCatalogKeepsFrontierLinksToEdgesAtDepthOne() {
+        List<ChunkSummary> chunks = List.of(
+                chunk("a1", "docA", "chunk", null, null, "0", "A 篇",
+                        "/data/notes/a.md", List.of("a.md")));
+        ChunkGraph.BuildResult full = ChunkGraph.build(chunks);
+
+        ChunkGraph.BuildResult fromFull = ChunkGraph.expand(full, "doc:docA", 1, 100).orElseThrow();
+        ChunkGraph.BuildResult fromCatalog =
+                ChunkGraph.expandFromCatalog(catalogOf(chunks), "doc:docA", 1, 100).orElseThrow();
+
+        // a1 在 depth=1 是 frontier 不再展开，但链接两端（a1 与 document:docA）都已访问：
+        // 诱导子图有的 links_to 边，按需路径也必须补上
+        assertThat(edgesOf(fromFull, "links_to")).hasSize(1);
+        assertThat(edgesOf(fromCatalog, "links_to"))
+                .containsExactlyInAnyOrderElementsOf(edgesOf(fromFull, "links_to"));
+    }
+
+    @Test
     void linksAmbiguousWarningIsIdenticalForBuildAndCatalogExpansion() {
         List<ChunkSummary> chunks = List.of(
                 chunk("a1", "docA", "chunk", null, null, "0", "A 篇", "/data/a.md", List.of("same.md")),

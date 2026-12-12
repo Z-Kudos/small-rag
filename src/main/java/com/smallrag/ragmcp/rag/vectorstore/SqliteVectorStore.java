@@ -66,6 +66,14 @@ public class SqliteVectorStore implements VectorStore {
         this.dimension = properties.getVectorStore().getSqlite().getDimension();
         this.embeddingModel = embeddingModel;
         this.writeLock = writeLock;
+        if (path == null || path.isBlank()) {
+            throw new IllegalStateException("rag.vector-store.sqlite.path 不能为空");
+        }
+        if (path.startsWith(":memory:") || path.contains("mode=memory")) {
+            // 每个操作都新开连接：内存库写完即丢，表现为“永远空库”，配置错误必须在启动时暴露
+            throw new IllegalStateException(
+                    "rag.vector-store.sqlite.path 不支持内存库（每个连接独立，数据无法跨操作保留）: " + path);
+        }
     }
 
     /**
@@ -244,10 +252,13 @@ public class SqliteVectorStore implements VectorStore {
         Filter.Expression filter = request.hasFilterExpression() ? request.getFilterExpression() : null;
         List<SqliteFilters.Eq> pushdown = filter == null ? null : SqliteFilters.extractPushdown(filter);
 
-        StringBuilder sql = new StringBuilder("SELECT id, content, metadata, embedding FROM small_rag_chunks");
+        StringBuilder sql = new StringBuilder(
+                "SELECT id, content, metadata, embedding FROM small_rag_chunks");
         if (pushdown != null && !pushdown.isEmpty()) {
             sql.append(" WHERE ").append(SqliteFilters.pushdownWhere(pushdown));
         }
+        // 显式 rowid 顺序：并列分数的 tie-break 依赖扫描顺序，SQL 不保证未排序查询的顺序
+        sql.append(" ORDER BY rowid");
         // 容量 topK 的最小堆：堆顶是“最差”候选（分数最低；并列时序号最大）。
         // 出堆顺序为最差→最好，反转后即分数降序、并列按插入序号升序（与旧稳定排序一致）。
         Comparator<ScoredDocument> worstFirst = Comparator
@@ -333,9 +344,6 @@ public class SqliteVectorStore implements VectorStore {
         }
         try (PreparedStatement insert = connection.prepareStatement(
                 "INSERT OR IGNORE INTO backend_meta(key, value) VALUES (?, ?)")) {
-            insert.setString(1, SqliteSupport.META_KEY_BACKEND);
-            insert.setString(2, "sqlite");
-            insert.executeUpdate();
             insert.setString(1, SqliteSupport.META_KEY_DIMENSION);
             insert.setString(2, String.valueOf(dimension));
             insert.executeUpdate();
@@ -349,17 +357,7 @@ public class SqliteVectorStore implements VectorStore {
     }
 
     private Map<String, Object> parseMetadata(String json) {
-        if (json == null || json.isBlank()) {
-            return new HashMap<>();
-        }
-        try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> metadata = objectMapper.readValue(json, Map.class);
-            return metadata == null ? new HashMap<>() : metadata;
-        } catch (Exception e) {
-            log.warn("解析 SQLite 行 metadata 失败，按空对象处理: {}", e.toString());
-            return new HashMap<>();
-        }
+        return SqliteSupport.parseMetadata(objectMapper, json);
     }
 
     private static String stringValue(Object value) {
@@ -390,11 +388,11 @@ public class SqliteVectorStore implements VectorStore {
                  ResultSet rows = statement.executeQuery("""
                          SELECT COUNT(*) FROM small_rag_chunks p
                          WHERE p.chunk_type = 'parent'
-                           AND (p.parent_id IS NULL OR p.parent_id = ''
+                           AND (p.parent_id IS NULL OR TRIM(p.parent_id) = ''
                              OR p.parent_id NOT IN (
                                  SELECT DISTINCT c.parent_id FROM small_rag_chunks c
                                  WHERE c.chunk_type IN ('child', 'chunk')
-                                   AND c.parent_id IS NOT NULL AND c.parent_id <> ''))
+                                   AND c.parent_id IS NOT NULL AND TRIM(c.parent_id) <> ''))
                          """)) {
                 return rows.next() ? rows.getLong(1) : 0L;
             }

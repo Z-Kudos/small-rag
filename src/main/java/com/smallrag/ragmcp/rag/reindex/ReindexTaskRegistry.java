@@ -143,11 +143,18 @@ final class ReindexTaskRegistry {
             }
         }
         for (String taskId : stale) {
-            if (!stateStore.delete(taskId)) {
+            ReindexTask task = tasks.get(taskId);
+            if (task != null) {
+                // 摘除标记与持久化删除在同一保存锁内协调：在途终态快照不会把任务写回复活
+                task.markTrimmed();
+                if (!task.deletePersisted()) {
+                    task.unmarkTrimmed();
+                    return;
+                }
+            } else if (!stateStore.delete(taskId)) {
                 return;
             }
             synchronized (this) {
-                ReindexTask task = tasks.get(taskId);
                 taskOrder.remove(taskId);
                 if (task != null) {
                     tasks.remove(taskId, task);

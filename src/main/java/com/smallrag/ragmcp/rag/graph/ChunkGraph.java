@@ -325,7 +325,7 @@ public final class ChunkGraph {
             }
         }
         // 与 expand() 的诱导子图对齐：补齐已访问节点之间未在 BFS 中走过的边
-        addFrontierEdges(edges, nodes, summaries);
+        addFrontierEdges(edges, nodes, summaries, pathsByDocId, warnings);
         List<GraphEdge> keptEdges = edges.stream()
                 .filter(edge -> nodes.containsKey(edge.from()) && nodes.containsKey(edge.to()))
                 .toList();
@@ -495,7 +495,8 @@ public final class ChunkGraph {
      * 只从已缓存的 chunk 摘要推导 document/section/parent 边，不再发起目录查询。
      */
     private static void addFrontierEdges(Set<GraphEdge> edges, Map<String, GraphNode> nodes,
-            Map<String, ChunkSummary> summaries) {
+            Map<String, ChunkSummary> summaries, java.util.function.Supplier<Map<String, String>> pathsByDocId,
+            List<String> warnings) {
         for (Map.Entry<String, ChunkSummary> entry : summaries.entrySet()) {
             String pointId = entry.getKey();
             GraphNode node = nodes.get(pointId);
@@ -520,6 +521,17 @@ public final class ChunkGraph {
                 String parentPointId = PointIds.parentPointUuid(parentId).toString();
                 if (!parentPointId.equals(pointId) && nodes.containsKey(parentPointId)) {
                     edges.add(new GraphEdge(parentPointId, pointId, "parent_of"));
+                }
+            }
+            // links_to 前沿边：两端都已访问、但源 chunk 因 maxNodes/深度未展开时补齐
+            List<String> links = linksMeta(metadata);
+            if (!links.isEmpty()) {
+                String currentSource = stringField(metadata, "source_path");
+                for (ResolvedLink link : resolveLinks(pointId, currentSource, links,
+                        pathsByDocId.get(), warnings)) {
+                    if (nodes.containsKey(link.edge().to())) {
+                        edges.add(link.edge());
+                    }
                 }
             }
         }

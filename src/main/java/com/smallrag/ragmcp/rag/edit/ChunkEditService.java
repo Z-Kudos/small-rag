@@ -79,6 +79,9 @@ public class ChunkEditService {
     /**
      * 替换 chunk 正文；{@code expectedText} 非空时必须与当前内容一致。
      *
+     * <p>{@code newText} 为空串表示清空该片段；若清空后整篇文档为空，则整篇删除
+     * （与 {@code rag_delete} 等价，不再要求 confirm）。null 直接拒绝。
+     *
      * @return 编辑回执（文档 id、新片段数、父块数、当前签名）
      */
     public String editChunk(String pointId, String newText, String expectedText) {
@@ -115,20 +118,15 @@ public class ChunkEditService {
     }
 
     /**
-     * 写入门控：当前线程已持有现役租约时复用（返回 null），否则获取
-     * {@code service-write:<kind>}；被其他索引活动占用时快速失败。
+     * 写入门控：委托 {@link IndexActivityGuard#acquireServiceWrite(String)}，
+     * 与 RagService 的 WriteGate 共用同一协议。
      *
      * @param kind 写入类型
      * @return 本次获取的租约；嵌套写入时为 null
      * @throws IllegalStateException 其他索引活动持有锁时
      */
     private IndexActivityGuard.Lease gateWrite(String kind) {
-        if (activity.isHeldByCurrentThread()) {
-            return null;
-        }
-        return activity.tryAcquire("service-write:" + kind)
-                .orElseThrow(() -> new IllegalStateException(
-                        "索引活动进行中（" + activity.owner().orElse("unknown") + "），请稍后重试"));
+        return activity.acquireServiceWrite(kind);
     }
 
     /**
@@ -137,9 +135,7 @@ public class ChunkEditService {
      * @param lease 本次获取的租约，可为 null
      */
     private void releaseWrite(IndexActivityGuard.Lease lease) {
-        if (lease != null) {
-            activity.release(lease);
-        }
+        activity.releaseServiceWrite(lease);
     }
 
     private EditResult doEdit(String pointId, String replacement, String expectedText) {
@@ -165,11 +161,10 @@ public class ChunkEditService {
 
         String archivedText = archived.text();
         String targetHeadingPath = stringField(target.metadata(), "heading_path");
-        String body = stripHeadingPrefix(target.text(), targetHeadingPath);
 
         // 按当前签名重切，定位目标 chunk：tuple(type, parent_index, chunk_index, body) 精确匹配
         List<TextChunk> reChunked = chunkingService.chunk(archivedText, docId).chunks();
-        int targetIndex = locate(reChunked, target, docId, targetHeadingPath);
+        int targetIndex = locate(reChunked, target, targetHeadingPath);
         if (targetIndex < 0) {
             throw new IllegalStateException(
                     "无法定位 chunk（归档与重切结果不一致），请先 rag_update 全量更新该文档: docId=" + docId);
@@ -177,7 +172,10 @@ public class ChunkEditService {
 
         // 顺序游标扫描：chunk 出现顺序在原文中的位置单调递增。
         // chunker 会折叠空行/压缩空白，先尝试精确匹配，失败时回退到按 \s+ 折叠的正则定位。
+        // 优先从上一片段结束处继续；只有找不到时才回退到上一片段起点+1 的重叠区，
+        // 避免短尾/模板化片段被定位到前一片段内部而改错归档。
         int cursor = 0;
+        int overlapCursor = 0;
         int spanStart = -1;
         int spanLength = 0;
         for (int i = 0; i < reChunked.size(); i++) {
@@ -185,6 +183,9 @@ public class ChunkEditService {
             String headingPath = stringField(chunk.metadata(), "heading_path");
             String current = stripHeadingPrefix(chunk.text(), headingPath);
             int[] span = findSpan(archivedText, current, cursor);
+            if (span == null && cursor > overlapCursor) {
+                span = findSpan(archivedText, current, overlapCursor);
+            }
             if (span == null) {
                 throw new IllegalStateException(
                         "定位 chunk 失败（归档内容与重切结果不一致），请先 rag_update 该文档: docId=" + docId);
@@ -194,13 +195,14 @@ public class ChunkEditService {
                 spanLength = span[1] - span[0];
                 break;
             }
-            cursor = span[0] + 1;
+            overlapCursor = span[0] + 1;
+            cursor = span[1];
         }
 
         String rebuilt = archivedText.substring(0, spanStart) + replacement
                 + archivedText.substring(spanStart + spanLength);
 
-        if (rebuilt == null || rebuilt.isBlank()) {
+        if (rebuilt.isBlank()) {
             // 删空后文档不再有任何 chunk：直接整篇删除，保持与 rag_delete 一致（含导入墓碑）
             ragService.delete(docId);
             sourceSyncService.removeFromState(docId);
@@ -242,7 +244,7 @@ public class ChunkEditService {
      * 精确定位 target 在重切列表中的下标：tuple(type, parent_index, chunk_index, body)
      * 精确匹配；多于一个匹配返回 -1（视为不一致）。
      */
-    private int locate(List<TextChunk> reChunked, ChunkSummary target, String docId,
+    private int locate(List<TextChunk> reChunked, ChunkSummary target,
             String targetHeadingPath) {
         String body = stripHeadingPrefix(target.text(), targetHeadingPath);
         String targetType = stringField(target.metadata(), "chunk_type");
@@ -330,8 +332,6 @@ public class ChunkEditService {
         receipt.put("parentCount", result.parentCount());
         if (result.signature() != null) {
             receipt.put("chunkingSignature", result.signature());
-        } else {
-            receipt.put("note", "删除后文档为空，已整篇删除（等价于 rag_delete）");
         }
         receipt.put("note", result.signature() != null
                 ? "chunk 已回写归档并整篇重切；可用 rag_search 验证"
@@ -348,8 +348,23 @@ public class ChunkEditService {
         if (text == null) {
             return "";
         }
-        String head = text.length() <= 240 ? text : text.substring(0, 240);
+        String head = truncateAtCodePoint(text, 240);
         String cleaned = head.replaceAll("\\s+", " ").strip();
-        return cleaned.length() <= 120 ? cleaned : cleaned.substring(0, 120) + "…";
+        return cleaned.length() <= 120 ? cleaned : truncateAtCodePoint(cleaned, 120) + "…";
+    }
+
+    /**
+     * 按码点边界截断：不在代理对中间切开（避免输出未配对代理，MCP JSON 序列化失败）。
+     */
+    private static String truncateAtCodePoint(String text, int max) {
+        if (text.length() <= max) {
+            return text;
+        }
+        int end = max;
+        if (Character.isLowSurrogate(text.charAt(end))
+                && Character.isHighSurrogate(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(0, end);
     }
 }

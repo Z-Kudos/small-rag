@@ -14,7 +14,8 @@ import com.smallrag.ragmcp.rag.RagService;
  * @param succeeded         成功数
  * @param failed            失败数
  * @param currentDocumentId 当前/最近处理的文档 id，可为 null
- * @param aborted           是否因连续失败而中止
+ * @param aborted           是否因连续失败而中止；与 {@link Stage#ABORTED} 冗余，
+ *                          监听器应以 stage 为准（字段仅为兼容保留）
  *
  * @author zjk
  */

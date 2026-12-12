@@ -262,7 +262,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `rag_task_status` | Query reindex task progress; returns `IDLE` when none |
 | `rag_task_resume` | Resume a task interrupted by restart |
 | `rag_task_cancel` | Cancel / abandon a reindex task |
-| `rag_sync_sources` | Asynchronously scan source directories |
+| `rag_sync_sources` | Asynchronously scan source directories (`force=true` ignores fingerprints and bypasses the per-run file limit) |
 | `rag_sync_status` | Query directory-import status |
 | `rag_search` | Similarity search returning matching fragments |
 | `rag_query` | Return augmented context with sources and scores |
@@ -340,6 +340,7 @@ Changing strategy or sizes changes `ChunkingSignature`, so archived documents ar
 - Document id = stable label + relative path; moving a directory is safe as long as the label is unchanged.
 - Incremental check: `mtime + size` → SHA-256; content must change to trigger re-chunking.
 - Triggers: startup scan, scheduled scan, filesystem watcher, MCP `rag_sync_sources` (async).
+- `force=true` ignores fingerprints and bypasses `max-files-per-scan` (the limit only applies to automatic/incremental scans).
 - `delete-missing` only removes files that disappeared under roots still configured and successfully scanned.
 - Manual `rag_delete` leaves a tombstone; unchanged source content is not re-imported.
 

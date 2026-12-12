@@ -107,9 +107,9 @@ public class RagSourceTools {
      * @param force true 时忽略文件指纹，重新切分所有源文件；默认 false
      * @return 受理结果（accepted/runId/message）
      */
-    @McpTool(name = "rag_sync_sources", description = "异步扫描配置的多个 Markdown 源目录：按文件指纹增量解析、切分并建立索引；force=true 忽略指纹重新切分全部文件；立即返回，用 rag_sync_status 查询进度")
+    @McpTool(name = "rag_sync_sources", description = "异步扫描配置的多个 Markdown 源目录：按文件指纹增量解析、切分并建立索引；force=true 忽略指纹并绕过 max-files-per-scan 重新切分全部文件；立即返回，用 rag_sync_status 查询进度")
     public String ragSyncSources(
-            @McpToolParam(description = "true 时忽略文件指纹强制重新切分；默认 false（仅处理新增/变更文件）", required = false) Boolean force) {
+            @McpToolParam(description = "true 时忽略文件指纹强制重新切分（同时绕过单轮文件数上限）；默认 false（仅处理新增/变更文件）", required = false) Boolean force) {
         log.debug("MCP rag_sync_sources 调用，force={}", force);
         return McpToolSupport.call(objectMapper, "目录导入",
                 () -> objectMapper.writeValueAsString(sourceSyncService.syncAsync(Boolean.TRUE.equals(force))));

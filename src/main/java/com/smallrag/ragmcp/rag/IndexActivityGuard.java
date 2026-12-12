@@ -152,6 +152,37 @@ public class IndexActivityGuard {
     }
 
     /**
+     * 服务层写入门控：当前线程已持有现役租约时复用（返回 null），否则获取
+     * {@code service-write:<kind>}；被其他索引活动占用时快速失败。
+     *
+     * <p>单篇写入服务（RagService / ChunkEditService）共用同一协议：嵌套复用、
+     * 快速失败与错误文案只在此处维护。
+     *
+     * @param kind 写入类型
+     * @return 本次获取的租约；嵌套写入时为 null
+     * @throws IllegalStateException 其他索引活动持有锁时
+     */
+    public Lease acquireServiceWrite(String kind) {
+        if (isHeldByCurrentThread()) {
+            return null;
+        }
+        return tryAcquire("service-write:" + kind)
+                .orElseThrow(() -> new IllegalStateException(
+                        "索引活动进行中（" + owner().orElse("unknown") + "），请稍后重试"));
+    }
+
+    /**
+     * 释放 {@link #acquireServiceWrite(String)} 获取的租约；嵌套写入（null）为空操作。
+     *
+     * @param lease 本次获取的租约，可为 null
+     */
+    public void releaseServiceWrite(Lease lease) {
+        if (lease != null) {
+            release(lease);
+        }
+    }
+
+    /**
      * 清除当前线程的租约登记（重建任务工作线程退出前调用）。
      *
      * <p>只解绑 ThreadLocal，不释放锁；锁仍由任务持有的租约按令牌释放。

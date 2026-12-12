@@ -4,6 +4,8 @@ import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocument;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocumentSummary;
 import com.smallrag.ragmcp.rag.archive.DocumentArchive;
+import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
+import com.smallrag.ragmcp.rag.vectorstore.ChunkSummary;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -16,6 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -23,13 +26,15 @@ class TagServiceTest {
 
     private RagService ragService;
     private DocumentArchive archive;
+    private ChunkCatalog chunkCatalog;
     private TagService service;
 
     @BeforeEach
     void setUp() {
         ragService = mock(RagService.class);
         archive = mock(DocumentArchive.class);
-        service = new TagService(ragService, archive);
+        chunkCatalog = mock(ChunkCatalog.class);
+        service = new TagService(ragService, archive, chunkCatalog);
         when(ragService.update(anyString(), anyString(), any()))
                 .thenReturn(new RagService.IngestResult("doc-1", 3, 1));
     }
@@ -60,8 +65,23 @@ class TagServiceTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> metadata = ArgumentCaptor.forClass(Map.class);
         verify(ragService).update(anyString(), anyString(), metadata.capture());
-        assertThat(metadata.getValue().get("tags")).isEmpty();
+        assertThat(metadata.getValue()).doesNotContainKey("tags");
         assertThat(metadata.getValue()).doesNotContainKey("category");
+    }
+
+    @Test
+    void unchangedTagsDoNotTriggerReindex() {
+        when(archive.find("doc-1")).thenReturn(Optional.of(new ArchivedDocument(
+                "doc-1", "原文", Map.of("tags", "rag", "category", "ops"), null, null)));
+        when(chunkCatalog.listChunks("doc-1")).thenReturn(List.of(
+                new ChunkSummary("c1", "子块", Map.of("chunk_type", "child")),
+                new ChunkSummary("p1", "父块", Map.of("chunk_type", "parent"))));
+
+        RagService.IngestResult result = service.setTags("doc-1", "rag", "ops");
+
+        verify(ragService, never()).update(anyString(), anyString(), any());
+        assertThat(result.chunkCount()).isEqualTo(1);
+        assertThat(result.parentCount()).isEqualTo(1);
     }
 
     @Test

@@ -26,10 +26,12 @@ public final class CancellationScope implements AutoCloseable {
     private static final ThreadLocal<CancellationScope> CURRENT = new ThreadLocal<>();
 
     private final Set<Call> inFlight = ConcurrentHashMap.newKeySet();
+    private final CancellationScope previous;
 
     private volatile boolean cancelled;
 
-    private CancellationScope() {
+    private CancellationScope(CancellationScope previous) {
+        this.previous = previous;
     }
 
     /**
@@ -38,8 +40,8 @@ public final class CancellationScope implements AutoCloseable {
      * @return 新作用域
      */
     public static CancellationScope open() {
-        CancellationScope scope = new CancellationScope();
         CancellationScope previous = CURRENT.get();
+        CancellationScope scope = new CancellationScope(previous);
         CURRENT.set(scope);
         if (previous != null && previous != scope) {
             // 同线程嵌套 open：旧作用域先取消，避免其在途调用失管
@@ -102,7 +104,12 @@ public final class CancellationScope implements AutoCloseable {
     public void close() {
         cancel();
         if (CURRENT.get() == this) {
-            CURRENT.remove();
+            // 嵌套 open 时恢复外层绑定：外层虽已被取消，但拦截器仍需看到它并拒绝新调用
+            if (previous == null) {
+                CURRENT.remove();
+            } else {
+                CURRENT.set(previous);
+            }
         }
     }
 }
