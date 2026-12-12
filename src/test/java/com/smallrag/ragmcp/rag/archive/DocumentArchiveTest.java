@@ -92,6 +92,8 @@ class DocumentArchiveTest {
         String secondId = "77777777-7777-7777-7777-777777777777";
         archive.save(firstId, "第一段原文", Map.of("source", "handbook"), "signature-1");
         archive.save(secondId, "第二段原文", Map.of("source", "faq"), "signature-1");
+        // 索引写入批量延迟：显式落盘后再重新打开，确保验证的是读索引路径
+        archive.flush();
 
         assertThat(archive.listSummaries()).hasSize(2);
         assertThat(archive.listSummaries()).allSatisfy(summary ->
@@ -191,6 +193,7 @@ class DocumentArchiveTest {
         String secondId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
         archive.save(firstId, "第一段原文", Map.of(), "signature-1");
         archive.save(secondId, "第二段原文", Map.of(), "signature-1");
+        archive.flush();
 
         Path indexFile = tempDir.resolve("documents").resolve(".archive").resolve("index.json");
         Map<String, Object> index = new ObjectMapper()
@@ -225,9 +228,139 @@ class DocumentArchiveTest {
         }
     }
 
+    @Test
+    void batchesSummaryIndexWritesForBulkSave() throws Exception {
+        CountingArchive archive = countingArchive();
+        for (int i = 0; i < 50; i++) {
+            archive.save(documentId(i), "第 " + i + " 篇原文", Map.of(), "signature-1");
+        }
+
+        // 摘要在内存中立即可见，不依赖索引落盘
+        assertThat(archive.listSummaries()).hasSize(50);
+
+        archive.flush();
+
+        // 旧实现每篇写一次（50+）。新实现落盘间隔为 20：
+        // 首次 ensureIndex 重建 1 次 + 第 20/40 次写各 1 次 + 显式 flush 1 次。
+        assertThat(archive.indexWriteCount())
+                .as("批量保存必须合并索引写入，而不是每篇全量重写")
+                .isLessThanOrEqualTo(4)
+                .isLessThan(50);
+        assertThat(indexDocuments()).hasSize(50);
+    }
+
+    @Test
+    void writesIndexOnlyOnFlushBelowFlushInterval() {
+        CountingArchive archive = countingArchive();
+        for (int i = 0; i < 19; i++) {
+            archive.save(documentId(i), "第 " + i + " 篇原文", Map.of(), "signature-1");
+        }
+
+        // 只有首次 ensureIndex 重建落盘的空索引
+        assertThat(archive.indexWriteCount()).isEqualTo(1);
+
+        archive.flush();
+
+        assertThat(archive.indexWriteCount()).isEqualTo(2);
+
+        // 无变更时 flush 不重复写
+        archive.flush();
+
+        assertThat(archive.indexWriteCount()).isEqualTo(2);
+    }
+
+    @Test
+    void periodicFlushBoundsPendingIndexWrites() {
+        CountingArchive archive = countingArchive();
+        for (int i = 0; i < 20; i++) {
+            archive.save(documentId(i), "第 " + i + " 篇原文", Map.of(), "signature-1");
+        }
+
+        // 首次重建 1 次 + 第 20 次写触发的周期落盘 1 次，无需显式 flush
+        assertThat(archive.indexWriteCount()).isEqualTo(2);
+    }
+
+    @Test
+    void reopenedArchiveAfterFlushReadsPersistedIndex() throws Exception {
+        CountingArchive archive = countingArchive();
+        for (int i = 0; i < 50; i++) {
+            archive.save(documentId(i), "第 " + i + " 篇原文", Map.of(), "signature-1");
+        }
+        archive.flush();
+
+        assertThat(indexDocuments()).hasSize(50);
+        assertThat(archive().listSummaries()).hasSize(50);
+    }
+
+    @Test
+    void reopenedArchiveWithoutFlushRebuildsFromDocumentFiles() {
+        CountingArchive archive = countingArchive();
+        for (int i = 0; i < 50; i++) {
+            archive.save(documentId(i), "第 " + i + " 篇原文", Map.of(), "signature-1");
+        }
+
+        // 不 flush：模拟进程在落盘前崩溃。磁盘索引落后于原文文件，
+        // ensureIndex 依据文件指纹判定陈旧并从原文重建，不丢摘要。
+        assertThat(archive().listSummaries()).hasSize(50);
+    }
+
+    @Test
+    void shutdownHookFlushesPendingIndex() {
+        CountingArchive archive = countingArchive();
+        archive.save(documentId(0), "原文", Map.of(), "signature-1");
+        int writesBeforeShutdown = archive.indexWriteCount();
+
+        archive.flushOnShutdown();
+
+        assertThat(archive.indexWriteCount()).isEqualTo(writesBeforeShutdown + 1);
+    }
+
     private DocumentArchive archive() {
         RagProperties properties = new RagProperties();
         properties.setArchiveDir(tempDir.resolve("documents").toString());
         return new DocumentArchive(new ObjectMapper(), properties);
+    }
+
+    private CountingArchive countingArchive() {
+        RagProperties properties = new RagProperties();
+        properties.setArchiveDir(tempDir.resolve("documents").toString());
+        return new CountingArchive(new ObjectMapper(), properties);
+    }
+
+    private static String documentId(int index) {
+        return String.format("%08d-0000-4000-8000-000000000000", index);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> indexDocuments() throws Exception {
+        Path indexFile = tempDir.resolve("documents").resolve(".archive").resolve("index.json");
+        Map<String, Object> index = new ObjectMapper()
+                .readValue(Files.readString(indexFile), Map.class);
+        return (Map<String, Object>) index.get("documents");
+    }
+
+    /**
+     * 计数子类：把 {@code persistIndex} 作为测试接缝统计 index.json 实际写入次数。
+     *
+     * <p>不用文件 mtime / inode 计数：时间戳精度与文件系统实现会导致偶发误判；
+     * 子类计数是确定性的，并且走的仍是真实落盘路径（调用 super）。
+     */
+    private static final class CountingArchive extends DocumentArchive {
+
+        private int indexWrites;
+
+        private CountingArchive(ObjectMapper objectMapper, RagProperties properties) {
+            super(objectMapper, properties);
+        }
+
+        @Override
+        void persistIndex() {
+            indexWrites++;
+            super.persistIndex();
+        }
+
+        int indexWriteCount() {
+            return indexWrites;
+        }
     }
 }

@@ -1,6 +1,7 @@
 package com.smallrag.ragmcp.rag.archive;
 
 import com.smallrag.ragmcp.config.RagProperties;
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
@@ -32,6 +33,12 @@ import java.util.stream.Collectors;
  * <p>另维护一份轻量摘要索引（{@code .archive/index.json}），避免 {@code rag_list}
  * 和启动重切每次都读取全部原文 JSON；索引缺失、版本不符或文档 id 集合不一致时自动重建。
  *
+ * <p>摘要索引只是加速读的缓存：写操作只更新内存摘要并标记脏，每
+ * {@value #INDEX_FLUSH_INTERVAL} 次写操作、显式 {@link #flush()} 或关停时批量落盘，
+ * 避免批量导入 / 重建时每篇文档都全量重写索引（O(N²) 写放大）。
+ * 进程在落盘前崩溃也是安全的：下次启动 {@code ensureIndex} 会按文件指纹发现索引陈旧，
+ * 从原文文件重建，不丢数据。
+ *
  * <p>目录不可写时降级为禁用（只告警，不阻断入库），此时自动重切不可用。
  * 运行期文档文件写入失败也会降级为禁用，且标志保留到进程重启。
  *
@@ -44,6 +51,13 @@ public class DocumentArchive {
     private static final int INDEX_VERSION = 1;
     private static final String INDEX_DIRECTORY = ".archive";
     private static final String INDEX_FILE = "index.json";
+    /**
+     * 摘要索引批量落盘间隔：每 N 次写操作强制落盘一次。
+     *
+     * <p>批量导入 / 重建通常是数百到数千次写，逐次落盘是 O(N²) 的全量 JSON 重写；
+     * 保留一个有限的落盘间隔即可限制崩溃时的丢失窗口，索引本身可从原文重建。
+     */
+    private static final int INDEX_FLUSH_INTERVAL = 20;
 
     private final ObjectMapper objectMapper;
     private final Path directory;
@@ -52,6 +66,8 @@ public class DocumentArchive {
     private final Map<String, ArchivedDocumentSummary> summaries = new LinkedHashMap<>();
     private final Map<String, String> fingerprints = new LinkedHashMap<>();
     private boolean indexLoaded;
+    private boolean indexDirty;
+    private int writesSinceIndexFlush;
 
     public DocumentArchive(ObjectMapper objectMapper, RagProperties properties) {
         this.objectMapper = objectMapper;
@@ -116,7 +132,24 @@ public class DocumentArchive {
         write(document);
         summaries.put(documentId, ArchivedDocumentSummary.of(document));
         fingerprints.put(documentId, fingerprintOf(fileFor(documentId)));
-        persistIndex();
+        markIndexDirty();
+    }
+
+    /**
+     * 立即把内存中的摘要索引落盘（批量操作边界可显式调用）。
+     *
+     * <p>没有待写内容时为空操作；索引可从原文重建，落盘失败只告警，不影响归档数据本身。
+     */
+    public synchronized void flush() {
+        flushIndex();
+    }
+
+    /**
+     * 关停时落盘最后一批摘要，避免白丢一个落盘间隔内的索引更新（丢失也可从原文重建）。
+     */
+    @PreDestroy
+    void flushOnShutdown() {
+        flush();
     }
 
     /**
@@ -191,7 +224,7 @@ public class DocumentArchive {
             write(updated);
             summaries.put(documentId, ArchivedDocumentSummary.of(updated));
             fingerprints.put(documentId, fingerprintOf(path));
-            persistIndex();
+            markIndexDirty();
         } catch (Exception e) {
             throw new IllegalStateException("更新归档文档切分签名失败: " + documentId, e);
         }
@@ -231,7 +264,7 @@ public class DocumentArchive {
             write(updated);
             summaries.put(documentId, ArchivedDocumentSummary.of(updated));
             fingerprints.put(documentId, fingerprintOf(path));
-            persistIndex();
+            markIndexDirty();
             return true;
         } catch (Exception e) {
             throw new IllegalStateException("更新归档文档元数据失败: " + documentId, e);
@@ -252,7 +285,7 @@ public class DocumentArchive {
             Files.deleteIfExists(fileFor(documentId));
             summaries.remove(documentId);
             fingerprints.remove(documentId);
-            persistIndex();
+            markIndexDirty();
             return true;
         } catch (Exception e) {
             log.warn("删除归档文档失败: docId={}, 原因={}", documentId, e.toString());
@@ -315,7 +348,38 @@ public class DocumentArchive {
         }
     }
 
-    private void persistIndex() {
+    /**
+     * 标记摘要索引待落盘；达到 {@link #INDEX_FLUSH_INTERVAL} 次写操作时强制落盘一次。
+     *
+     * <p>调用方必须持有对象监视器（本类写路径均为 synchronized 方法）。
+     */
+    private void markIndexDirty() {
+        indexDirty = true;
+        if (++writesSinceIndexFlush >= INDEX_FLUSH_INTERVAL) {
+            flushIndex();
+        }
+    }
+
+    /**
+     * 把待落盘的摘要索引写入磁盘；没有变更时为空操作。
+     *
+     * <p>索引只是缓存：即使这里写失败或进程随后崩溃，下次启动也会从原文文件重建。
+     */
+    private void flushIndex() {
+        writesSinceIndexFlush = 0;
+        if (!indexDirty) {
+            return;
+        }
+        indexDirty = false;
+        persistIndex();
+    }
+
+    /**
+     * 全量重写摘要索引。
+     *
+     * <p>包私有是为了让测试子类统计落盘次数（见 {@code DocumentArchiveTest.CountingArchive}）。
+     */
+    void persistIndex() {
         if (!enabled) {
             return;
         }
