@@ -21,7 +21,7 @@ public final class RecursiveTextChunker {
     /**
      * @param text       原文
      * @param size       目标分块大小（全宽字符当量）
-     * @param overlap    相邻分块重叠（全宽字符当量）
+     * @param overlap    相邻分块重叠（全宽字符当量）：负值视为 0，不小于 size 时回落到 size/10
      * @param separators 分隔符优先级列表，从粗到细
      * @return 按原文顺序排列的分块；空文本返回空列表
      */
@@ -30,11 +30,8 @@ public final class RecursiveTextChunker {
             return List.of();
         }
 
-        int effectiveSize = Math.max(1, size);
-        int effectiveOverlap = overlap < 0 ? 0 : overlap;
-        if (effectiveOverlap >= effectiveSize) {
-            effectiveOverlap = effectiveSize / 10;
-        }
+        int effectiveSize = ChunkWindow.normalizeSize(size);
+        int effectiveOverlap = ChunkWindow.normalizeOverlap(effectiveSize, overlap);
 
         String normalized = text.strip();
         if (TextWeights.weight(normalized) <= effectiveSize) {

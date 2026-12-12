@@ -328,17 +328,11 @@ public final class SemanticTextChunker {
         }
         char left = current.charAt(current.length() - 1);
         char right = next.charAt(0);
-        if (isAsciiWordChar(left) && isAsciiWordChar(right)) {
+        if (TextWeights.isAsciiWordChar(left) && TextWeights.isAsciiWordChar(right)) {
             return true;
         }
         // 英文句末标点结尾与下句拼接时补空格，避免 "Hello world.Next" 粘连
         return (left == '.' || left == '!' || left == '?' || left == ';' || left == ':')
-                && isAsciiWordChar(right);
-    }
-
-    private static boolean isAsciiWordChar(char value) {
-        return (value >= 'a' && value <= 'z')
-                || (value >= 'A' && value <= 'Z')
-                || (value >= '0' && value <= '9');
+                && TextWeights.isAsciiWordChar(right);
     }
 }

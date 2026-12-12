@@ -82,4 +82,56 @@ class TextWeightsTest {
         assertThat(TextWeights.fitCharsBefore(text, 2, 0.5)).isZero();
         assertThat(TextWeights.fitCharsBefore(text, text.length(), 0.75)).isZero();
     }
+
+    @Test
+    void fitCharsBeforeClampsNegativeEndIndex() {
+        assertThat(TextWeights.fitCharsBefore("abc", -5, 1.0)).isZero();
+        assertThat(TextWeights.fitCharsBefore("abc", -5, 0d)).isZero();
+        assertThat(TextWeights.fitCharsBefore(null, -5, 1.0)).isZero();
+    }
+
+    @Test
+    void fitCharsClampsFromToCodePointBoundary() {
+        String text = "😀a"; // emoji 0.5 + 'a' 0.25
+
+        // from=1 落在代理对中间：入口钳制到 0，按整个 emoji 计权
+        assertThat(TextWeights.fitChars(text, 1, 0.25)).isZero();
+        assertThat(TextWeights.fitChars(text, 1, 0.75)).isEqualTo(3);
+        // 已对齐的入口语义不变
+        assertThat(TextWeights.fitChars(text, 0, 0.75)).isEqualTo(3);
+        assertThat(TextWeights.fitChars(text, 2, 0.25)).isEqualTo(1);
+    }
+
+    @Test
+    void halfwidthFormsWeighHalfOfFullwidth() {
+        // 半角形式是全宽字符的一半宽度：半角片假名 0.5（全角假名 1.0）
+        assertThat(TextWeights.weight("\uFF71")).isEqualTo(0.5);
+        // 半角谚文填充符与半角谚文字母
+        assertThat(TextWeights.weight("\uFFA0")).isEqualTo(0.5);
+        assertThat(TextWeights.weight("\uFFDC")).isEqualTo(0.5);
+    }
+
+    @Test
+    void wideFormsAndExtendedRangesAreWide() {
+        // 全角形式只保留 0xFF01–0xFF60 与 0xFFE0–0xFFE6
+        assertThat(TextWeights.weight("\uFF01")).isEqualTo(1.0);
+        assertThat(TextWeights.weight("\uFF60")).isEqualTo(1.0);
+        assertThat(TextWeights.weight("\uFFE0")).isEqualTo(1.0);
+        assertThat(TextWeights.weight("\uFFE6")).isEqualTo(1.0);
+        // 半角片假名/谚文不再计为全宽，而是全宽的一半
+        assertThat(TextWeights.weight("\uFF61")).isEqualTo(0.5);
+        assertThat(TextWeights.weight("\uFF9F")).isEqualTo(0.5);
+        assertThat(TextWeights.weight("\uFFA0")).isEqualTo(0.5);
+        // 补充的宽字符区
+        assertThat(TextWeights.weight("\uFE10")).isEqualTo(1.0);
+        assertThat(TextWeights.weight("\uFE19")).isEqualTo(1.0);
+        assertThat(TextWeights.weight("\uFE30")).isEqualTo(1.0);
+        assertThat(TextWeights.weight("\uFE4F")).isEqualTo(1.0);
+        assertThat(TextWeights.weight("\uA000")).isEqualTo(1.0);
+        assertThat(TextWeights.weight("\uA4CF")).isEqualTo(1.0);
+        assertThat(TextWeights.weight("\uA960")).isEqualTo(1.0);
+        assertThat(TextWeights.weight("\uA97F")).isEqualTo(1.0);
+        assertThat(TextWeights.weight("\uD7B0")).isEqualTo(1.0);
+        assertThat(TextWeights.weight("\uD7FF")).isEqualTo(1.0);
+    }
 }

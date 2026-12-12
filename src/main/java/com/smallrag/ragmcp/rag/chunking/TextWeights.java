@@ -7,6 +7,10 @@ package com.smallrag.ragmcp.rag.chunking;
  * “全宽字符当量”：同一配置值对中文与英文的语义体量一致
  * （中文约 1 字 1 token，英文约 4 字符 1 token）。
  *
+ * <p>宽度判定按码点区间近似估算（East Asian Width 的近似），不追求逐字符精确：
+ * 全角形式与 CJK 区计宽，半角形式按“全宽等价的一半”计 0.5（如半角假名/谚文），
+ * 其余窄字符与拉丁同属 0.25。
+ *
  * <p>按 code point 计量：代理对（增补平面字符）作为一个整体计权，不会被拆开；
  * 非宽的增补码点（如 emoji）保留代理对语义 0.5。
  *
@@ -20,6 +24,9 @@ public final class TextWeights {
     /** 拉丁等半宽字符权重。 */
     public static final double NARROW = 0.25d;
 
+    /** 半角形式（全宽字符的一半宽度）权重。 */
+    private static final double HALFWIDTH_FORM = 0.5d;
+
     /** 非宽增补码点（UTF-16 代理对）权重。 */
     private static final double SURROGATE_PAIR = 0.5d;
 
@@ -29,16 +36,34 @@ public final class TextWeights {
     static boolean isWide(int codePoint) {
         return (codePoint >= 0x1100 && codePoint <= 0x11FF)      // 谚文 Jamo
                 || (codePoint >= 0x2E80 && codePoint <= 0x9FFF)  // CJK 部首/符号、日文假名、CJK 统一表意
+                || (codePoint >= 0xA000 && codePoint <= 0xA4CF)  // Yi 音节
+                || (codePoint >= 0xA960 && codePoint <= 0xA97F)  // 谚文 Jamo 扩展-A
                 || (codePoint >= 0xAC00 && codePoint <= 0xD7AF)  // 谚文音节
+                || (codePoint >= 0xD7B0 && codePoint <= 0xD7FF)  // 谚文 Jamo 扩展-B
                 || (codePoint >= 0xF900 && codePoint <= 0xFAFF)  // CJK 兼容表意
-                || (codePoint >= 0xFF00 && codePoint <= 0xFFEF)  // 全角形式
+                || (codePoint >= 0xFE10 && codePoint <= 0xFE19)  // 竖排形式
+                || (codePoint >= 0xFE30 && codePoint <= 0xFE4F)  // CJK 兼容形式
+                || (codePoint >= 0xFF01 && codePoint <= 0xFF60)  // 全角 ASCII/标点
+                || (codePoint >= 0xFFE0 && codePoint <= 0xFFE6)  // 全角符号
                 || (codePoint >= 0x20000 && codePoint <= 0x2FFFD) // CJK 统一表意扩展 B–F
                 || (codePoint >= 0x30000 && codePoint <= 0x3FFFD); // CJK 统一表意扩展 G–H
+    }
+
+    /**
+     * 半角形式：半角片假名（0xFF61–0xFF9F）与半角谚文（0xFFA0–0xFFDC），
+     * 宽度恰为对应全宽字符的一半。
+     */
+    static boolean isHalfwidthForm(int codePoint) {
+        return (codePoint >= 0xFF61 && codePoint <= 0xFF9F)
+                || (codePoint >= 0xFFA0 && codePoint <= 0xFFDC);
     }
 
     static double weightOf(int codePoint) {
         if (isWide(codePoint)) {
             return WIDE;
+        }
+        if (isHalfwidthForm(codePoint)) {
+            return HALFWIDTH_FORM;
         }
         return Character.charCount(codePoint) == 2 ? SURROGATE_PAIR : NARROW;
     }
@@ -72,14 +97,21 @@ public final class TextWeights {
      * <p>等价于 {@code fitChars(text.substring(from), maxWeight)}，但不做子串拷贝。
      * 计数按 code point 推进，返回值是 UTF-16 索引差，不会落在代理对中间。
      *
+     * <p>入口会把 from 钳制到 code point 边界与合法范围：下标落在代理对中间时
+     * 回退到高代理项；负值或越界时返回 0。调用方无需自行对齐。
+     *
      * @param text      原文
-     * @param from      起始下标（含）
+     * @param from      起始下标（含），不要求对齐
      * @param maxWeight 最大权重
      * @return 从 from 起可容纳的字符数；越界或 maxWeight 非正时为 0
      */
     public static int fitChars(String text, int from, double maxWeight) {
         if (text == null || maxWeight <= 0d || from < 0 || from >= text.length()) {
             return 0;
+        }
+        if (from > 0 && Character.isLowSurrogate(text.charAt(from))
+                && Character.isHighSurrogate(text.charAt(from - 1))) {
+            from--;
         }
         double acc = 0d;
         int i = from;
@@ -98,14 +130,15 @@ public final class TextWeights {
     /**
      * 从 endIndex 向前累计，返回包含的最早字符下标（后缀权重不超过 maxWeight）。
      *
-     * <p>按 code point 回退；入口先把落在代理对中间的 endIndex 钳制到代理对起点，
-     * 因此任何预算下都不会返回代理对中间的位置。
+     * <p>按 code point 回退；入口先把 endIndex 钳制到 {@code [0, text.length()]}，
+     * 落在代理对中间时再回退到代理对起点，因此任何预算下都不会返回代理对中间的位置。
+     * 调用方无需自行对齐或裁剪。
      */
     public static int fitCharsBefore(String text, int endIndex, double maxWeight) {
         if (text == null) {
-            return endIndex;
+            return Math.max(0, endIndex);
         }
-        int i = Math.min(endIndex, text.length());
+        int i = Math.max(0, Math.min(endIndex, text.length()));
         // 先钳制再判预算：maxWeight <= 0 时同样不得返回代理对中间的位置
         if (i > 0 && i < text.length()
                 && Character.isLowSurrogate(text.charAt(i))
@@ -131,5 +164,14 @@ public final class TextWeights {
             i = start;
         }
         return i;
+    }
+
+    /**
+     * ASCII 词字符（字母或数字）：英文词边界回退与句子拼接共用。
+     */
+    public static boolean isAsciiWordChar(char value) {
+        return (value >= 'a' && value <= 'z')
+                || (value >= 'A' && value <= 'Z')
+                || (value >= '0' && value <= '9');
     }
 }

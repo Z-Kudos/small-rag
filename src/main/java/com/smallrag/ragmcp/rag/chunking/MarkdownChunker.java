@@ -62,8 +62,8 @@ public final class MarkdownChunker {
             return List.of();
         }
 
-        int effectiveMax = Math.max(1, maxChars);
-        int effectiveOverlap = Math.max(0, Math.min(overlap, effectiveMax / 2));
+        int effectiveMax = ChunkWindow.normalizeSize(maxChars);
+        int effectiveOverlap = ChunkWindow.normalizeOverlap(effectiveMax, overlap, effectiveMax / 2);
         String separator = (headingSeparator == null || headingSeparator.isBlank())
                 ? " > "
                 : headingSeparator;
@@ -114,7 +114,7 @@ public final class MarkdownChunker {
             return List.of();
         }
 
-        int effectiveMax = Math.max(1, maxChars);
+        int effectiveMax = ChunkWindow.normalizeSize(maxChars);
         int effectiveMin = Math.max(0, Math.min(minChars, effectiveMax));
         String separator = (headingSeparator == null || headingSeparator.isBlank())
                 ? " > "

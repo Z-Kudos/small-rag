@@ -20,18 +20,15 @@ public final class TextChunker {
     /**
      * @param text    原文
      * @param size    分块大小（全宽字符当量）
-     * @param overlap 相邻分块重叠（全宽字符当量），非法时回落到 size/10
+     * @param overlap 相邻分块重叠（全宽字符当量）：负值视为 0，不小于 size 时回落到 size/10
      * @return 按原文顺序排列的分块；空文本返回空列表
      */
     public static List<String> chunk(String text, int size, int overlap) {
         if (text == null || text.isBlank()) {
             return List.of();
         }
-        int effectiveSize = Math.max(1, size);
-        int effectiveOverlap = overlap < 0 ? 0 : overlap;
-        if (effectiveOverlap >= effectiveSize) {
-            effectiveOverlap = effectiveSize / 10;
-        }
+        int effectiveSize = ChunkWindow.normalizeSize(size);
+        int effectiveOverlap = ChunkWindow.normalizeOverlap(effectiveSize, overlap);
 
         String normalized = text.strip();
         if (TextWeights.weight(normalized) <= effectiveSize) {
@@ -63,7 +60,7 @@ public final class TextChunker {
         if (to >= text.length() || to - from < 2) {
             return to;
         }
-        if (!isAsciiWordChar(text.charAt(to - 1)) || !isAsciiWordChar(text.charAt(to))) {
+        if (!TextWeights.isAsciiWordChar(text.charAt(to - 1)) || !TextWeights.isAsciiWordChar(text.charAt(to))) {
             return to;
         }
         int limit = Math.max(from + 1, to - MAX_WORD_BACKOFF);
@@ -72,16 +69,10 @@ public final class TextChunker {
             if (value == ' ' || value == '\t' || value == '\n' || value == '-' || value == '/') {
                 return i + 1;
             }
-            if (!isAsciiWordChar(value)) {
+            if (!TextWeights.isAsciiWordChar(value)) {
                 break;
             }
         }
         return to;
-    }
-
-    private static boolean isAsciiWordChar(char value) {
-        return (value >= 'a' && value <= 'z')
-                || (value >= 'A' && value <= 'Z')
-                || (value >= '0' && value <= '9');
     }
 }
