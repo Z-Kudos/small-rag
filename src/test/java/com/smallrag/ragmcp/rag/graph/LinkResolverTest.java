@@ -69,6 +69,17 @@ class LinkResolverTest {
     }
 
     @Test
+    void absoluteTargetMissDoesNotResolveAgainstCurrentDir() {
+        // 绝对目标未命中时不得退化为“当前文档目录 + 目标”，否则会错误命中同目录下的 x.md
+        Map<String, String> paths = Map.of("/data/sources/notes/x.md", "doc-x");
+
+        LinkResolver.Result result = LinkResolver.resolve(
+                "/x.md", "/data/sources/notes/a.md", paths);
+
+        assertThat(result.found()).isFalse();
+    }
+
+    @Test
     void zeroHitProducesNoEdge() {
         LinkResolver.Result result = LinkResolver.resolve(
                 "/no/such/doc.md", null, PATHS);

@@ -61,8 +61,10 @@ public final class LinkResolver {
             return Result.single(exact);
         }
         // 2) 以当前文档所在目录为基准解析相对路径：先拼原始目标再统一归一化，
-        //    预归一化会吞掉 ../ 的上跳语义（normalize 对孤立 .. 是丢弃）
-        if (currentSourcePath != null && !currentSourcePath.isBlank()) {
+        //    预归一化会吞掉 ../ 的上跳语义（normalize 对孤立 .. 是丢弃）。
+        //    绝对目标只走上一步的精确匹配与后面的后缀匹配，不得退化为“当前目录 + 目标”。
+        if (!normalizedTarget.startsWith("/")
+                && currentSourcePath != null && !currentSourcePath.isBlank()) {
             String parent = Path.of(currentSourcePath).getParent() == null
                     ? "" : Path.of(currentSourcePath).getParent().toString();
             String fromCurrentDir = lookupByPath(pathsByDocId, join(parent, target));

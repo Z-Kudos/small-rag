@@ -178,10 +178,14 @@ public class SourceSyncService {
         } finally {
             running = false;
             activity.release(lease.get());
-            Thread.interrupted();
+            // 保存并恢复调用线程的中断状态：本轮循环里的中断检查不应吞掉调用方（如关停）的中断
+            boolean interrupted = Thread.interrupted();
             if (pendingScan) {
                 pendingScan = false;
                 scheduleScan("补扫");
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
             }
         }
     }
@@ -499,9 +503,17 @@ public class SourceSyncService {
                     text = text.substring(1);
                 }
                 if (text.isBlank()) {
-                    // 先判空白再摘墓碑：已墓碑文件变空时保留墓碑，避免空文件被当新文件反复尝试
-                    skipped++;
-                    log.debug("跳过空白源文件: {}", candidate.path());
+                    if (known != null) {
+                        // 已索引文件被清空：删除旧向量与归档并移除状态，避免旧内容继续可检索
+                        ragService.delete(known.documentId());
+                        files.remove(candidate.key());
+                        deleted++;
+                        log.info("源文件已清空，索引已清理: {}", candidate.file());
+                    } else {
+                        // 先判空白再摘墓碑：已墓碑文件变空时保留墓碑，避免空文件被当新文件反复尝试
+                        skipped++;
+                        log.debug("跳过空白源文件: {}", candidate.path());
+                    }
                     continue;
                 }
                 if (tombstone != null) {
@@ -532,13 +544,35 @@ public class SourceSyncService {
         }
 
         if (sources.isDeleteMissing()) {
+            // 空根保护：某根本轮成功扫描但 0 个候选、而状态中仍有该根条目时，跳过该根删除。
+            // 典型场景是 bind mount 失败（Docker 会创建空目录），整根删除不可恢复。
+            Map<String, Integer> candidatesByRoot = new LinkedHashMap<>();
+            for (Candidate candidate : candidates) {
+                candidatesByRoot.merge(candidate.rootPath(), 1, Integer::sum);
+            }
+            Map<String, Integer> stateByRoot = new LinkedHashMap<>();
+            for (SourceStateStore.FileState state : files.values()) {
+                stateByRoot.merge(state.rootPath(), 1, Integer::sum);
+            }
+            Set<String> emptyRoots = new HashSet<>();
+            for (String rootPath : stateByRoot.keySet()) {
+                if (!scannedRoots.contains(rootPath) || partialRoots.contains(rootPath)) {
+                    continue;
+                }
+                if (candidatesByRoot.getOrDefault(rootPath, 0) > 0) {
+                    continue;
+                }
+                emptyRoots.add(rootPath);
+                log.warn("源根目录为空，跳过 delete-missing（可能是挂载失败）: {}", rootPath);
+            }
             Iterator<Map.Entry<String, SourceStateStore.FileState>> iterator =
                     files.entrySet().iterator();
             while (iterator.hasNext()) {
                 Map.Entry<String, SourceStateStore.FileState> entry = iterator.next();
                 SourceStateStore.FileState state = entry.getValue();
                 if (!scannedRoots.contains(state.rootPath())
-                        || partialRoots.contains(state.rootPath())) {
+                        || partialRoots.contains(state.rootPath())
+                        || emptyRoots.contains(state.rootPath())) {
                     continue;
                 }
                 if (seenKeys.contains(entry.getKey())) {
@@ -858,26 +892,53 @@ public class SourceSyncService {
     }
 
     private void startWatcher(RagProperties.Sources sources) {
+        WatchService service;
         try {
-            WatchService service = FileSystems.getDefault().newWatchService();
+            service = FileSystems.getDefault().newWatchService();
+        } catch (IOException e) {
+            log.warn("文件 watcher 启动失败，将依赖定时/手动扫描: {}", e.toString());
+            return;
+        }
+        startWatcher(sources, service);
+    }
+
+    /**
+     * 注册 watcher 并启动监听线程；失败时关闭传入的 {@link WatchService}，避免 fd 泄漏。
+     *
+     * @param sources 源目录配置
+     * @param service 已创建的 WatchService（失败时由本方法关闭）
+     */
+    void startWatcher(RagProperties.Sources sources, WatchService service) {
+        try {
             List<Root> roots = resolveRoots(sources);
             for (Root root : roots) {
                 if (Files.isDirectory(root.path())) {
-                    registerRecursively(root.path(), service, sources);
+                    registerRecursively(root.path(), service, sources, root.path());
                 }
             }
-            this.watchService = service;
-            Thread thread = new Thread(() -> watchLoop(service, sources), "rag-source-watch");
+            Thread thread = new Thread(() -> watchLoop(service, sources, roots),
+                    "rag-source-watch");
             thread.setDaemon(true);
             thread.start();
+            this.watchService = service;
             this.watchThread = thread;
             log.info("目录导入文件 watcher 已启动: {} 个目录", roots.size());
         } catch (Exception e) {
+            closeWatcherService(service);
             log.warn("文件 watcher 启动失败，将依赖定时/手动扫描: {}", e.toString());
         }
     }
 
-    private void watchLoop(WatchService service, RagProperties.Sources sources) {
+    private static void closeWatcherService(WatchService service) {
+        try {
+            service.close();
+        } catch (IOException e) {
+            log.debug("关闭文件 watcher 失败: {}", e.toString());
+        }
+    }
+
+    private void watchLoop(WatchService service, RagProperties.Sources sources,
+            List<Root> roots) {
         long debounceMillis = Math.max(200L, sources.getWatchDebounceSeconds() * 1000L);
         while (!Thread.currentThread().isInterrupted()) {
             WatchKey key;
@@ -889,7 +950,7 @@ public class SourceSyncService {
             } catch (ClosedWatchServiceException e) {
                 return;
             }
-            boolean relevant = processWatchKey(key, service, sources);
+            boolean relevant = processWatchKey(key, service, sources, roots);
             if (!relevant) {
                 continue;
             }
@@ -902,7 +963,7 @@ public class SourceSyncService {
                     if (next == null) {
                         break;
                     }
-                    processWatchKey(next, service, sources);
+                    processWatchKey(next, service, sources, roots);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return;
@@ -913,7 +974,7 @@ public class SourceSyncService {
     }
 
     private boolean processWatchKey(WatchKey key, WatchService service,
-            RagProperties.Sources sources) {
+            RagProperties.Sources sources, List<Root> roots) {
         boolean relevant = false;
         for (WatchEvent<?> event : key.pollEvents()) {
             if (event.kind() == StandardWatchEventKinds.OVERFLOW) {
@@ -927,7 +988,8 @@ public class SourceSyncService {
             }
             if (event.kind() == StandardWatchEventKinds.ENTRY_CREATE
                     && Files.isDirectory(child)) {
-                registerRecursively(child, service, sources);
+                // 排除规则相对源根目录：新建目录也必须以所属源根为基准 relativize
+                registerRecursively(child, service, sources, sourceRootFor(child, roots));
             }
             // 任何非隐藏文件/目录事件都可能影响索引（含目录整体移入/移出）
             relevant = true;
@@ -936,35 +998,55 @@ public class SourceSyncService {
         return relevant;
     }
 
-    private void registerRecursively(Path root, WatchService service,
-            RagProperties.Sources sources) {
+    /**
+     * 递归注册目录及其子目录的 watch key；排除规则始终相对源根目录判定。
+     *
+     * @param dir        要注册的目录（可以是源根下的新目录）
+     * @param service    WatchService
+     * @param sources    源目录配置
+     * @param sourceRoot 该目录所属的源根目录（用于 relativize）
+     */
+    void registerRecursively(Path dir, WatchService service,
+            RagProperties.Sources sources, Path sourceRoot) {
         Set<PathMatcher> excludes = compileExcludes(sources.excludeList());
         try {
-            Files.walkFileTree(root, new SimpleFileVisitor<>() {
+            Files.walkFileTree(dir, new SimpleFileVisitor<>() {
                 @Override
-                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) {
-                    if (!dir.equals(root)) {
-                        if (sources.isSkipHidden() && isHidden(dir)) {
+                public FileVisitResult preVisitDirectory(Path visited, BasicFileAttributes attributes) {
+                    if (!visited.equals(dir)) {
+                        if (sources.isSkipHidden() && isHidden(visited)) {
                             return FileVisitResult.SKIP_SUBTREE;
                         }
-                        if (isExcluded(root.relativize(dir), true, excludes)) {
+                        if (isExcluded(sourceRoot.relativize(visited), true, excludes)) {
                             return FileVisitResult.SKIP_SUBTREE;
                         }
                     }
                     try {
-                        dir.register(service,
+                        visited.register(service,
                                 StandardWatchEventKinds.ENTRY_CREATE,
                                 StandardWatchEventKinds.ENTRY_MODIFY,
                                 StandardWatchEventKinds.ENTRY_DELETE);
                     } catch (IOException e) {
-                        log.debug("注册文件 watcher 失败: {} ({})", dir, e.toString());
+                        log.debug("注册文件 watcher 失败: {} ({})", visited, e.toString());
                     }
                     return FileVisitResult.CONTINUE;
                 }
             });
         } catch (IOException e) {
-            log.warn("注册文件 watcher 目录失败: {} ({})", root, e.toString());
+            log.warn("注册文件 watcher 目录失败: {} ({})", dir, e.toString());
         }
+    }
+
+    /**
+     * 找到包含指定路径的已配置源根；找不到时退回路径本身（防御性）。
+     */
+    private static Path sourceRootFor(Path path, List<Root> roots) {
+        for (Root root : roots) {
+            if (path.startsWith(root.path())) {
+                return root.path();
+            }
+        }
+        return path;
     }
 
     private void closeWatcher() {

@@ -14,12 +14,15 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.WatchService;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -144,6 +147,54 @@ class SourceSyncServiceTest {
         assertThat(summary.deleted()).isEqualTo(1);
         verify(ragService).delete(SourceSyncService.documentIdFor("notes", "a.md"));
         verify(ragService, never()).delete(SourceSyncService.documentIdFor("notes", "b.md"));
+    }
+
+    @Test
+    void emptyRootDoesNotTriggerDeleteMissing() throws Exception {
+        write(notes, "a.md", "AAA");
+        assertThat(service.sync(false).indexed()).isEqualTo(1);
+        properties.getSources().setDeleteMissing(true);
+        // 根目录仍存在但为空（如 bind mount 失败）：不得把该根下的状态整根删除
+        Files.delete(notes.resolve("a.md"));
+
+        SourceSyncService.Summary summary = service.sync(false);
+
+        assertThat(summary.deleted()).isZero();
+        verify(ragService, never()).delete(anyString());
+    }
+
+    @Test
+    void blankedIndexedFileRemovesOldDocument() throws Exception {
+        Path file = write(notes, "a.md", "AAA");
+        assertThat(service.sync(false).indexed()).isEqualTo(1);
+        String documentId = SourceSyncService.documentIdFor("notes", "a.md");
+
+        Files.writeString(file, " \n\t", StandardCharsets.UTF_8);
+        Files.setLastModifiedTime(file, FileTime.fromMillis(
+                Files.getLastModifiedTime(file).toMillis() + 2_000));
+        SourceSyncService.Summary summary = service.sync(false);
+
+        assertThat(summary.deleted()).isEqualTo(1);
+        verify(ragService).delete(documentId);
+
+        // 状态条目已移除：下一轮不会再次尝试导入或删除
+        SourceSyncService.Summary next = service.sync(false);
+        assertThat(next.indexed()).isZero();
+        assertThat(next.updated()).isZero();
+        verify(ragService, times(1)).upsert(anyString(), anyString(), anyMap());
+        verify(ragService, times(1)).delete(anyString());
+    }
+
+    @Test
+    void syncDoesNotClearForeignInterruptFlag() throws Exception {
+        write(notes, "a.md", "AAA");
+        Thread.currentThread().interrupt();
+        try {
+            service.sync(false);
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     @Test
@@ -372,6 +423,35 @@ class SourceSyncServiceTest {
                 java.util.UUID.randomUUID().toString())).doesNotThrowAnyException();
 
         verify(store, never()).save(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void watcherRegistersNewDirectoryWithRootRelativeExcludes() throws Exception {
+        properties.getSources().setExclude("a/drafts/**");
+        Path a = Files.createDirectories(notes.resolve("a"));
+        Path drafts = Files.createDirectories(a.resolve("drafts"));
+        try (WatchService watchService = FileSystems.getDefault().newWatchService()) {
+            // 新建目录事件以源根为相对基准：a/drafts 命中排除规则，不得注册 watch key
+            service.registerRecursively(a, watchService, properties.getSources(), notes);
+
+            Files.writeString(drafts.resolve("x.md"), "X", StandardCharsets.UTF_8);
+            assertThat(watchService.poll(1, TimeUnit.SECONDS))
+                    .as("a/drafts 命中排除规则，不应注册 watch key").isNull();
+
+            // 正向对照：a 本身已注册，直接写入 a 必须产生事件
+            Files.writeString(a.resolve("y.md"), "Y", StandardCharsets.UTF_8);
+            assertThat(watchService.poll(5, TimeUnit.SECONDS)).isNotNull();
+        }
+    }
+
+    @Test
+    void watcherFailureClosesWatchService() throws Exception {
+        properties.getSources().setDirectories("dup=" + notes + ",dup=" + wiki);
+        WatchService watchService = mock(WatchService.class);
+
+        service.startWatcher(properties.getSources(), watchService);
+
+        verify(watchService).close();
     }
 
     @Test
