@@ -1,0 +1,247 @@
+package com.smallrag.ragmcp.rag.sources;
+
+import com.smallrag.ragmcp.config.RagProperties;
+import lombok.extern.slf4j.Slf4j;
+
+import java.io.IOException;
+import java.nio.file.FileSystems;
+import java.nio.file.FileVisitOption;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.PathMatcher;
+import java.nio.file.Paths;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.EnumSet;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 源目录扫描：解析根目录配置、遍历文件树并应用隐藏 / 排除 / 扩展名过滤。
+ *
+ * <p>从 {@link SourceSyncService} 抽出，行为不变。只负责“发现候选文件”，
+ * 不读写增量状态、不导入文档；watcher 复用这里的排除规则与隐藏判断。
+ *
+ * @author zjk
+ */
+@Slf4j
+final class SourceScanner {
+
+    private SourceScanner() {
+    }
+
+    /**
+     * 一个已配置的源根目录。
+     *
+     * @param path 绝对路径
+     * @param key  稳定 label（文档 id 命名空间）
+     */
+    record Root(Path path, String key) {
+    }
+
+    /**
+     * 一个待导入的源文件。
+     *
+     * @param rootKey  源根 label
+     * @param rootPath 源根绝对路径
+     * @param path     文件绝对路径
+     * @param file     相对源根的路径（使用 {@code /}）
+     * @param key      {@code root::file}
+     */
+    record Candidate(String rootKey, String rootPath, Path path, String file, String key) {
+    }
+
+    /**
+     * 一轮扫描的发现结果。
+     *
+     * @param candidates   候选文件（按 key 排序）
+     * @param partialRoots 本轮扫描不完整的根目录（禁用删除检测）
+     * @param scannedRoots 本轮成功访问的根目录
+     * @param seenKeys     遍历中命中的全部 {@code root::file}（去重前，供删除检测）
+     */
+    record ScanResult(List<Candidate> candidates, Set<String> partialRoots,
+            Set<String> scannedRoots, Set<String> seenKeys) {
+    }
+
+    /**
+     * 解析 {@code rag.sources.directories} 配置；label 重复时抛出异常。
+     *
+     * @param sources 源目录配置
+     * @return 源根目录列表
+     */
+    static List<Root> resolveRoots(RagProperties.Sources sources) {
+        Map<String, Root> roots = new LinkedHashMap<>();
+        for (String entry : sources.directoryList()) {
+            String label = null;
+            String raw = entry;
+            int equals = entry.indexOf('=');
+            if (equals > 0
+                    && !entry.substring(0, equals).contains("/")
+                    && !entry.substring(0, equals).contains("\\")) {
+                label = entry.substring(0, equals).trim();
+                raw = entry.substring(equals + 1).trim();
+            }
+            if (raw.isBlank()) {
+                continue;
+            }
+            Path path = Paths.get(raw).toAbsolutePath().normalize();
+            String key = label != null && !label.isBlank() ? label : defaultLabel(path);
+            if (roots.containsKey(key)) {
+                throw new IllegalStateException("源目录 label 重复: " + key
+                        + "，请用 label=/absolute/path 显式命名");
+            }
+            roots.put(key, new Root(path, key));
+        }
+        return List.copyOf(roots.values());
+    }
+
+    static String defaultLabel(Path path) {
+        Path name = path.getFileName();
+        return name == null ? path.toString() : name.toString();
+    }
+
+    /**
+     * 扫描全部源根目录，收集候选文件与删除检测所需的根目录信息。
+     *
+     * @param roots   源根目录
+     * @param sources 源目录配置
+     * @return 本轮发现结果
+     */
+    static ScanResult scan(List<Root> roots, RagProperties.Sources sources) {
+        List<Candidate> candidates = new ArrayList<>();
+        Set<Path> seenPaths = new HashSet<>();
+        Set<String> seenKeys = new HashSet<>();
+        Set<String> scannedRoots = new HashSet<>();
+        Set<String> partialRoots = new HashSet<>();
+        for (Root root : roots) {
+            if (!Files.isDirectory(root.path())) {
+                log.warn("源目录不存在或不是目录，跳过: {} (label={})",
+                        root.path(), root.key());
+                continue;
+            }
+            String rootPath = root.path().toString();
+            scannedRoots.add(rootPath);
+            walk(root, sources, candidates, seenPaths, seenKeys, partialRoots);
+        }
+        candidates.sort(Comparator.comparing(Candidate::key));
+        return new ScanResult(List.copyOf(candidates), Set.copyOf(partialRoots),
+                Set.copyOf(scannedRoots), Set.copyOf(seenKeys));
+    }
+
+    private static void walk(Root root, RagProperties.Sources sources, List<Candidate> candidates,
+            Set<Path> seenPaths, Set<String> seenKeys, Set<String> partialRoots) {
+        Set<FileVisitOption> options = sources.isFollowSymlinks()
+                ? EnumSet.of(FileVisitOption.FOLLOW_LINKS)
+                : EnumSet.noneOf(FileVisitOption.class);
+        Set<PathMatcher> excludes = compileExcludes(sources.excludeList());
+        Set<String> extensions = new HashSet<>(sources.extensionList());
+        String rootPath = root.path().toString();
+
+        try {
+            Files.walkFileTree(root.path(), options, Integer.MAX_VALUE, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) {
+                    if (!dir.equals(root.path())) {
+                        if (sources.isSkipHidden() && isHidden(dir)) {
+                            return FileVisitResult.SKIP_SUBTREE;
+                        }
+                        if (isExcluded(root.path().relativize(dir), true, excludes)) {
+                            return FileVisitResult.SKIP_SUBTREE;
+                        }
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path path, BasicFileAttributes attributes) {
+                    if (!attributes.isRegularFile()) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                    if (sources.isSkipHidden() && isHidden(path)) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                    Path relative = root.path().relativize(path);
+                    if (!matchesExtension(relative, extensions)
+                            || isExcluded(relative, false, excludes)) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                    String file = toPosix(relative);
+                    String key = key(root.key(), file);
+                    seenKeys.add(key);
+                    Path absolute = path.toAbsolutePath().normalize();
+                    if (seenPaths.add(absolute)) {
+                        candidates.add(new Candidate(
+                                root.key(), rootPath, absolute, file, key));
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path path, IOException e) {
+                    log.warn("访问源路径失败，本轮禁用该根目录的删除检测: {} ({})",
+                            path, e.toString());
+                    partialRoots.add(rootPath);
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException e) {
+            partialRoots.add(rootPath);
+            log.warn("扫描源目录失败，本轮禁用该根目录的删除检测: {} ({})",
+                    root.path(), e.toString());
+        }
+    }
+
+    static String key(String rootKey, String file) {
+        return rootKey + "::" + file;
+    }
+
+    static Set<PathMatcher> compileExcludes(List<String> patterns) {
+        Set<PathMatcher> matchers = new HashSet<>();
+        for (String pattern : patterns) {
+            try {
+                matchers.add(FileSystems.getDefault().getPathMatcher("glob:" + pattern));
+            } catch (RuntimeException e) {
+                log.warn("忽略非法的目录导入排除规则: {} ({})", pattern, e.toString());
+            }
+        }
+        return matchers;
+    }
+
+    static boolean isExcluded(Path relative, boolean directory, Set<PathMatcher> matchers) {
+        String file = toPosix(relative);
+        Path path = Path.of(file);
+        // 以 / 开头的形式让 "**/name/**" 也能匹配顶层 name/
+        Path rooted = Path.of("/" + file);
+        for (PathMatcher matcher : matchers) {
+            if (matcher.matches(path) || matcher.matches(rooted)) {
+                return true;
+            }
+            if (directory && (matcher.matches(path.resolve("__dir__"))
+                    || matcher.matches(rooted.resolve("__dir__")))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesExtension(Path relative, Set<String> extensions) {
+        String name = relative.getFileName().toString().toLowerCase(Locale.ROOT);
+        return extensions.stream().anyMatch(name::endsWith);
+    }
+
+    static boolean isHidden(Path path) {
+        Path name = path.getFileName();
+        return name != null && name.toString().startsWith(".");
+    }
+
+    private static String toPosix(Path path) {
+        return path.toString().replace('\\', '/');
+    }
+}

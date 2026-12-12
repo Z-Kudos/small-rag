@@ -1,0 +1,89 @@
+package com.smallrag.ragmcp.rag.sources;
+
+import com.smallrag.ragmcp.config.RagProperties;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * @author zjk
+ */
+class SourceScannerTest {
+
+    @TempDir
+    Path tempDir;
+
+    @Test
+    void appliesHiddenExcludeAndExtensionFilters() throws Exception {
+        Path root = Files.createDirectories(tempDir.resolve("notes"));
+        write(root, "a.md", "A");
+        write(root, "b.txt", "B");
+        write(root, "sub/c.markdown", "C");
+        write(root, "drafts/d.md", "D");
+        write(root, "node_modules/e.md", "E");
+        write(root, ".hidden/f.md", "F");
+
+        RagProperties.Sources sources = new RagProperties.Sources();
+        sources.setDirectories(root.toString());
+        sources.setExclude("drafts/**,**/node_modules/**");
+
+        SourceScanner.ScanResult result = SourceScanner.scan(
+                SourceScanner.resolveRoots(sources), sources);
+
+        assertThat(result.candidates()).extracting(SourceScanner.Candidate::file)
+                .containsExactly("a.md", "sub/c.markdown");
+        assertThat(result.scannedRoots()).containsExactly(root.toString());
+        assertThat(result.partialRoots()).isEmpty();
+    }
+
+    @Test
+    void reportsPartialRootWhenTraversalFails() throws Exception {
+        Path root = Files.createDirectories(tempDir.resolve("notes"));
+        Path sub = Files.createDirectories(root.resolve("sub"));
+        // 符号链接环：FOLLOW_LINKS 下触发 FileSystemLoopException → visitFileFailed
+        try {
+            Files.createSymbolicLink(sub.resolve("loop"), root);
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.assumeTrue(false, "平台不支持符号链接: " + e);
+        }
+
+        RagProperties.Sources sources = new RagProperties.Sources();
+        sources.setDirectories(root.toString());
+        sources.setFollowSymlinks(true);
+
+        SourceScanner.ScanResult result = SourceScanner.scan(
+                SourceScanner.resolveRoots(sources), sources);
+
+        assertThat(result.partialRoots()).contains(root.toString());
+        assertThat(result.scannedRoots()).contains(root.toString());
+    }
+
+    @Test
+    void resolvesLabeledRootsAndRejectsDuplicateLabels() {
+        RagProperties.Sources sources = new RagProperties.Sources();
+        sources.setDirectories("kb=" + tempDir.resolve("a") + ",other=" + tempDir.resolve("b"));
+
+        assertThat(SourceScanner.resolveRoots(sources))
+                .extracting(SourceScanner.Root::key)
+                .containsExactly("kb", "other");
+
+        sources.setDirectories("dup=" + tempDir.resolve("a") + ",dup=" + tempDir.resolve("b"));
+        assertThatThrownBy(() -> SourceScanner.resolveRoots(sources))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("label 重复");
+    }
+
+    private static void write(Path root, String relative, String content) throws IOException {
+        Path file = root.resolve(relative);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, content, StandardCharsets.UTF_8);
+    }
+}

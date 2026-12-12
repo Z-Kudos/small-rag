@@ -15,33 +15,19 @@ import org.springframework.stereotype.Service;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.ClosedWatchServiceException;
-import java.nio.file.FileSystems;
-import java.nio.file.FileVisitOption;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.PathMatcher;
-import java.nio.file.Paths;
-import java.nio.file.SimpleFileVisitor;
-import java.nio.file.StandardWatchEventKinds;
-import java.nio.file.WatchEvent;
-import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -99,6 +85,7 @@ public class SourceSyncService {
     private final SourceStateStore stateStore;
     private final IndexActivityGuard activity;
     private final ScheduledExecutorService scheduler;
+    private final SourceWatcher watcher;
     private final Object runLock = new Object();
 
     private volatile boolean running;
@@ -108,8 +95,6 @@ public class SourceSyncService {
     private volatile Summary lastRun;
     private volatile String lastError;
     private volatile String lastTrigger;
-    private volatile WatchService watchService;
-    private volatile Thread watchThread;
 
     public SourceSyncService(RagService ragService, DocumentArchive documentArchive,
             RagProperties properties, SourceStateStore stateStore, IndexActivityGuard activity) {
@@ -118,6 +103,7 @@ public class SourceSyncService {
         this.properties = properties;
         this.stateStore = stateStore;
         this.activity = activity;
+        this.watcher = new SourceWatcher(() -> scheduleScan("文件变化"));
         this.scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "rag-source-sync");
             thread.setDaemon(true);
@@ -262,18 +248,12 @@ public class SourceSyncService {
      */
     private void removeFromStateWithoutState(String documentId) {
         RagProperties.Sources sources = properties.getSources();
-        List<Root> roots = resolveRoots(sources);
-        List<Candidate> candidates = new ArrayList<>();
-        Set<Path> seenPaths = new HashSet<>();
-        Set<String> seenKeys = new HashSet<>();
-        Set<String> partialRoots = new HashSet<>();
-        for (Root root : roots) {
-            if (!Files.isDirectory(root.path())) {
-                continue;
-            }
-            walk(root, sources, candidates, seenPaths, seenKeys, partialRoots);
-        }
-        for (Candidate candidate : candidates) {
+        // 与拆分前一致：只扫描存在的目录，缺失的根目录静默跳过（不产生扫描告警）
+        List<SourceScanner.Root> roots = SourceScanner.resolveRoots(sources).stream()
+                .filter(root -> Files.isDirectory(root.path()))
+                .toList();
+        List<SourceScanner.Candidate> candidates = SourceScanner.scan(roots, sources).candidates();
+        for (SourceScanner.Candidate candidate : candidates) {
             if (!documentId.equals(documentIdFor(candidate.rootKey(), candidate.file()))) {
                 continue;
             }
@@ -353,7 +333,7 @@ public class SourceSyncService {
     @PreDestroy
     void shutdown() {
         scheduler.shutdownNow();
-        closeWatcher();
+        watcher.close();
     }
 
     private boolean scheduleScan(String trigger) {
@@ -406,28 +386,17 @@ public class SourceSyncService {
 
     private Summary doSync(boolean force, String startedAt, long startedNanos) {
         RagProperties.Sources sources = properties.getSources();
-        List<Root> roots = resolveRoots(sources);
-        List<Candidate> candidates = new ArrayList<>();
-        Set<Path> seenPaths = new HashSet<>();
-        Set<String> seenKeys = new HashSet<>();
-        Set<String> scannedRoots = new HashSet<>();
-        Set<String> partialRoots = new HashSet<>();
+        List<SourceScanner.Root> roots = SourceScanner.resolveRoots(sources);
         Set<String> configuredLabels = new HashSet<>();
-        for (Root root : roots) {
+        for (SourceScanner.Root root : roots) {
             configuredLabels.add(root.key());
         }
 
-        for (Root root : roots) {
-            if (!Files.isDirectory(root.path())) {
-                log.warn("源目录不存在或不是目录，跳过: {} (label={})",
-                        root.path(), root.key());
-                continue;
-            }
-            String rootPath = root.path().toString();
-            scannedRoots.add(rootPath);
-            walk(root, sources, candidates, seenPaths, seenKeys, partialRoots);
-        }
-        candidates.sort(Comparator.comparing(Candidate::key));
+        SourceScanner.ScanResult scan = SourceScanner.scan(roots, sources);
+        List<SourceScanner.Candidate> candidates = scan.candidates();
+        Set<String> seenKeys = scan.seenKeys();
+        Set<String> scannedRoots = scan.scannedRoots();
+        Set<String> partialRoots = scan.partialRoots();
 
         SourceStateStore.Snapshot snapshot = loadState();
         Map<String, SourceStateStore.FileState> files =
@@ -443,7 +412,7 @@ public class SourceSyncService {
         boolean truncated = false;
         int limit = force ? 0 : Math.max(0, sources.getMaxFilesPerScan());
 
-        for (Candidate candidate : candidates) {
+        for (SourceScanner.Candidate candidate : candidates) {
             if (!activity.isHeldBy(ACTIVITY_LABEL)) {
                 // 进程内活动锁已被释放/接管（看门狗撤销或关停）时立即停止，避免双写
                 throw new IllegalStateException("索引活动锁已丢失，停止目录导入");
@@ -547,7 +516,7 @@ public class SourceSyncService {
             // 空根保护：某根本轮成功扫描但 0 个候选、而状态中仍有该根条目时，跳过该根删除。
             // 典型场景是 bind mount 失败（Docker 会创建空目录），整根删除不可恢复。
             Map<String, Integer> candidatesByRoot = new LinkedHashMap<>();
-            for (Candidate candidate : candidates) {
+            for (SourceScanner.Candidate candidate : candidates) {
                 candidatesByRoot.merge(candidate.rootPath(), 1, Integer::sum);
             }
             Map<String, Integer> stateByRoot = new LinkedHashMap<>();
@@ -660,14 +629,14 @@ public class SourceSyncService {
             if (rootPath == null || rootPath.isBlank()) {
                 // 旧版元数据：source_root 存的是绝对路径
                 rootPath = root;
-                root = defaultLabel(Path.of(root));
+                root = SourceScanner.defaultLabel(Path.of(root));
             }
             long size = parseLong(metadata.get(META_SOURCE_SIZE));
             long modified = parseLong(metadata.get(META_SOURCE_MTIME));
             if (size < 0 || modified < 0) {
                 continue;
             }
-            String key = key(root, file);
+            String key = SourceScanner.key(root, file);
             files.put(key, new SourceStateStore.FileState(
                     document.documentId(), root, rootPath, file, size, modified, sha256,
                     document.updatedAt()));
@@ -678,102 +647,8 @@ public class SourceSyncService {
         return new SourceStateStore.Snapshot(new SourceStateStore.State(files, Map.of()), false);
     }
 
-    private void walk(Root root, RagProperties.Sources sources, List<Candidate> candidates,
-            Set<Path> seenPaths, Set<String> seenKeys, Set<String> partialRoots) {
-        Set<FileVisitOption> options = sources.isFollowSymlinks()
-                ? EnumSet.of(FileVisitOption.FOLLOW_LINKS)
-                : EnumSet.noneOf(FileVisitOption.class);
-        Set<PathMatcher> excludes = compileExcludes(sources.excludeList());
-        Set<String> extensions = new HashSet<>(sources.extensionList());
-        String rootPath = root.path().toString();
-
-        try {
-            Files.walkFileTree(root.path(), options, Integer.MAX_VALUE, new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) {
-                    if (!dir.equals(root.path())) {
-                        if (sources.isSkipHidden() && isHidden(dir)) {
-                            return FileVisitResult.SKIP_SUBTREE;
-                        }
-                        if (isExcluded(root.path().relativize(dir), true, excludes)) {
-                            return FileVisitResult.SKIP_SUBTREE;
-                        }
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFile(Path path, BasicFileAttributes attributes) {
-                    if (!attributes.isRegularFile()) {
-                        return FileVisitResult.CONTINUE;
-                    }
-                    if (sources.isSkipHidden() && isHidden(path)) {
-                        return FileVisitResult.CONTINUE;
-                    }
-                    Path relative = root.path().relativize(path);
-                    if (!matchesExtension(relative, extensions)
-                            || isExcluded(relative, false, excludes)) {
-                        return FileVisitResult.CONTINUE;
-                    }
-                    String file = toPosix(relative);
-                    String key = key(root.key(), file);
-                    seenKeys.add(key);
-                    Path absolute = path.toAbsolutePath().normalize();
-                    if (seenPaths.add(absolute)) {
-                        candidates.add(new Candidate(
-                                root.key(), rootPath, absolute, file, key));
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFileFailed(Path path, IOException e) {
-                    log.warn("访问源路径失败，本轮禁用该根目录的删除检测: {} ({})",
-                            path, e.toString());
-                    partialRoots.add(rootPath);
-                    return FileVisitResult.CONTINUE;
-                }
-            });
-        } catch (IOException e) {
-            partialRoots.add(rootPath);
-            log.warn("扫描源目录失败，本轮禁用该根目录的删除检测: {} ({})",
-                    root.path(), e.toString());
-        }
-    }
-
-    private static List<Root> resolveRoots(RagProperties.Sources sources) {
-        Map<String, Root> roots = new LinkedHashMap<>();
-        for (String entry : sources.directoryList()) {
-            String label = null;
-            String raw = entry;
-            int equals = entry.indexOf('=');
-            if (equals > 0
-                    && !entry.substring(0, equals).contains("/")
-                    && !entry.substring(0, equals).contains("\\")) {
-                label = entry.substring(0, equals).trim();
-                raw = entry.substring(equals + 1).trim();
-            }
-            if (raw.isBlank()) {
-                continue;
-            }
-            Path path = Paths.get(raw).toAbsolutePath().normalize();
-            String key = label != null && !label.isBlank() ? label : defaultLabel(path);
-            if (roots.containsKey(key)) {
-                throw new IllegalStateException("源目录 label 重复: " + key
-                        + "，请用 label=/absolute/path 显式命名");
-            }
-            roots.put(key, new Root(path, key));
-        }
-        return List.copyOf(roots.values());
-    }
-
-    private static String defaultLabel(Path path) {
-        Path name = path.getFileName();
-        return name == null ? path.toString() : name.toString();
-    }
-
     private static Map<String, String> buildMetadata(RagProperties.Sources sources,
-            Candidate candidate, long size, long modified, String sha256) {
+            SourceScanner.Candidate candidate, long size, long modified, String sha256) {
         Map<String, String> metadata = new LinkedHashMap<>();
         if (sources.getMetadata() != null) {
             metadata.putAll(sources.getMetadata());
@@ -797,53 +672,6 @@ public class SourceSyncService {
         return UUID.nameUUIDFromBytes(
                 ("small-rag-source:" + rootKey + "::" + file).getBytes(StandardCharsets.UTF_8))
                 .toString();
-    }
-
-    private static String key(String rootKey, String file) {
-        return rootKey + "::" + file;
-    }
-
-    private static Set<PathMatcher> compileExcludes(List<String> patterns) {
-        Set<PathMatcher> matchers = new HashSet<>();
-        for (String pattern : patterns) {
-            try {
-                matchers.add(FileSystems.getDefault().getPathMatcher("glob:" + pattern));
-            } catch (RuntimeException e) {
-                log.warn("忽略非法的目录导入排除规则: {} ({})", pattern, e.toString());
-            }
-        }
-        return matchers;
-    }
-
-    private static boolean isExcluded(Path relative, boolean directory, Set<PathMatcher> matchers) {
-        String file = toPosix(relative);
-        Path path = Path.of(file);
-        // 以 / 开头的形式让 "**/name/**" 也能匹配顶层 name/
-        Path rooted = Path.of("/" + file);
-        for (PathMatcher matcher : matchers) {
-            if (matcher.matches(path) || matcher.matches(rooted)) {
-                return true;
-            }
-            if (directory && (matcher.matches(path.resolve("__dir__"))
-                    || matcher.matches(rooted.resolve("__dir__")))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean matchesExtension(Path relative, Set<String> extensions) {
-        String name = relative.getFileName().toString().toLowerCase(Locale.ROOT);
-        return extensions.stream().anyMatch(name::endsWith);
-    }
-
-    private static boolean isHidden(Path path) {
-        Path name = path.getFileName();
-        return name != null && name.toString().startsWith(".");
-    }
-
-    private static String toPosix(Path path) {
-        return path.toString().replace('\\', '/');
     }
 
     private static long parseLong(String value) {
@@ -892,114 +720,23 @@ public class SourceSyncService {
     }
 
     private void startWatcher(RagProperties.Sources sources) {
-        WatchService service;
-        try {
-            service = FileSystems.getDefault().newWatchService();
-        } catch (IOException e) {
-            log.warn("文件 watcher 启动失败，将依赖定时/手动扫描: {}", e.toString());
-            return;
-        }
-        startWatcher(sources, service);
+        watcher.start(sources);
     }
 
     /**
-     * 注册 watcher 并启动监听线程；失败时关闭传入的 {@link WatchService}，避免 fd 泄漏。
+     * 注册 watcher 并启动监听线程；委托给 {@link SourceWatcher}，失败时由 watcher 关闭
+     * 传入的 {@link WatchService}，避免 fd 泄漏。
      *
      * @param sources 源目录配置
-     * @param service 已创建的 WatchService（失败时由本方法关闭）
+     * @param service 已创建的 WatchService（失败时由 watcher 关闭）
      */
     void startWatcher(RagProperties.Sources sources, WatchService service) {
-        try {
-            List<Root> roots = resolveRoots(sources);
-            for (Root root : roots) {
-                if (Files.isDirectory(root.path())) {
-                    registerRecursively(root.path(), service, sources, root.path());
-                }
-            }
-            Thread thread = new Thread(() -> watchLoop(service, sources, roots),
-                    "rag-source-watch");
-            thread.setDaemon(true);
-            thread.start();
-            this.watchService = service;
-            this.watchThread = thread;
-            log.info("目录导入文件 watcher 已启动: {} 个目录", roots.size());
-        } catch (Exception e) {
-            closeWatcherService(service);
-            log.warn("文件 watcher 启动失败，将依赖定时/手动扫描: {}", e.toString());
-        }
-    }
-
-    private static void closeWatcherService(WatchService service) {
-        try {
-            service.close();
-        } catch (IOException e) {
-            log.debug("关闭文件 watcher 失败: {}", e.toString());
-        }
-    }
-
-    private void watchLoop(WatchService service, RagProperties.Sources sources,
-            List<Root> roots) {
-        long debounceMillis = Math.max(200L, sources.getWatchDebounceSeconds() * 1000L);
-        while (!Thread.currentThread().isInterrupted()) {
-            WatchKey key;
-            try {
-                key = service.take();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            } catch (ClosedWatchServiceException e) {
-                return;
-            }
-            boolean relevant = processWatchKey(key, service, sources, roots);
-            if (!relevant) {
-                continue;
-            }
-            // 防抖：把同一批写入/重命名事件合并成一次扫描
-            long deadline = System.currentTimeMillis() + debounceMillis;
-            while (System.currentTimeMillis() < deadline) {
-                try {
-                    WatchKey next = service.poll(deadline - System.currentTimeMillis(),
-                            TimeUnit.MILLISECONDS);
-                    if (next == null) {
-                        break;
-                    }
-                    processWatchKey(next, service, sources, roots);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
-            }
-            scheduleScan("文件变化");
-        }
-    }
-
-    private boolean processWatchKey(WatchKey key, WatchService service,
-            RagProperties.Sources sources, List<Root> roots) {
-        boolean relevant = false;
-        for (WatchEvent<?> event : key.pollEvents()) {
-            if (event.kind() == StandardWatchEventKinds.OVERFLOW) {
-                relevant = true;
-                continue;
-            }
-            Path directory = (Path) key.watchable();
-            Path child = directory.resolve((Path) event.context());
-            if (sources.isSkipHidden() && isHidden(child)) {
-                continue;
-            }
-            if (event.kind() == StandardWatchEventKinds.ENTRY_CREATE
-                    && Files.isDirectory(child)) {
-                // 排除规则相对源根目录：新建目录也必须以所属源根为基准 relativize
-                registerRecursively(child, service, sources, sourceRootFor(child, roots));
-            }
-            // 任何非隐藏文件/目录事件都可能影响索引（含目录整体移入/移出）
-            relevant = true;
-        }
-        key.reset();
-        return relevant;
+        watcher.start(sources, service);
     }
 
     /**
-     * 递归注册目录及其子目录的 watch key；排除规则始终相对源根目录判定。
+     * 递归注册目录及其子目录的 watch key；委托给 {@link SourceWatcher}，排除规则始终
+     * 相对源根目录判定。
      *
      * @param dir        要注册的目录（可以是源根下的新目录）
      * @param service    WatchService
@@ -1008,68 +745,7 @@ public class SourceSyncService {
      */
     void registerRecursively(Path dir, WatchService service,
             RagProperties.Sources sources, Path sourceRoot) {
-        Set<PathMatcher> excludes = compileExcludes(sources.excludeList());
-        try {
-            Files.walkFileTree(dir, new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult preVisitDirectory(Path visited, BasicFileAttributes attributes) {
-                    if (!visited.equals(dir)) {
-                        if (sources.isSkipHidden() && isHidden(visited)) {
-                            return FileVisitResult.SKIP_SUBTREE;
-                        }
-                        if (isExcluded(sourceRoot.relativize(visited), true, excludes)) {
-                            return FileVisitResult.SKIP_SUBTREE;
-                        }
-                    }
-                    try {
-                        visited.register(service,
-                                StandardWatchEventKinds.ENTRY_CREATE,
-                                StandardWatchEventKinds.ENTRY_MODIFY,
-                                StandardWatchEventKinds.ENTRY_DELETE);
-                    } catch (IOException e) {
-                        log.debug("注册文件 watcher 失败: {} ({})", visited, e.toString());
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-            });
-        } catch (IOException e) {
-            log.warn("注册文件 watcher 目录失败: {} ({})", dir, e.toString());
-        }
-    }
-
-    /**
-     * 找到包含指定路径的已配置源根；找不到时退回路径本身（防御性）。
-     */
-    private static Path sourceRootFor(Path path, List<Root> roots) {
-        for (Root root : roots) {
-            if (path.startsWith(root.path())) {
-                return root.path();
-            }
-        }
-        return path;
-    }
-
-    private void closeWatcher() {
-        WatchService service = watchService;
-        watchService = null;
-        if (service != null) {
-            try {
-                service.close();
-            } catch (IOException e) {
-                log.debug("关闭文件 watcher 失败: {}", e.toString());
-            }
-        }
-        Thread thread = watchThread;
-        watchThread = null;
-        if (thread != null) {
-            thread.interrupt();
-        }
-    }
-
-    private record Root(Path path, String key) {
-    }
-
-    private record Candidate(String rootKey, String rootPath, Path path, String file, String key) {
+        watcher.registerRecursively(dir, service, sources, sourceRoot);
     }
 
     /**
