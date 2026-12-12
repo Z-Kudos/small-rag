@@ -181,19 +181,37 @@ class SourceSyncServiceTest {
 
     @Test
     void partialRootScanDoesNotDeleteMissingFiles() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                FileSystems.getDefault().supportedFileAttributeViews().contains("posix"),
+                "需要 POSIX 权限");
         write(notes, "a.md", "AAA");
-        assertThat(service.sync(false).indexed()).isEqualTo(1);
+        write(notes, "b.md", "BBB");
+        assertThat(service.sync(false).indexed()).isEqualTo(2);
         properties.getSources().setDeleteMissing(true);
-        properties.getSources().setFollowSymlinks(true);
-        // 符号链接成环：walk 在 visitFileFailed 报告，根目录因此是“部分扫描”
-        Files.createSymbolicLink(notes.resolve("loop"), notes);
-        Files.delete(notes.resolve("a.md"));
 
-        SourceSyncService.Summary summary = service.sync(false);
+        // 根目录仍有一个可读候选（b.md），但 blocked/ 无法遍历 -> partial root 且非空。
+        // 若根为空，"空根保护"会先跳过删除，本用例就无法区分 partialRoots 是否生效。
+        Path blocked = Files.createDirectories(notes.resolve("blocked"));
+        write(blocked, "inside.md", "X");
+        java.util.Set<java.nio.file.attribute.PosixFilePermission> original =
+                Files.getPosixFilePermissions(blocked);
+        Files.setPosixFilePermissions(blocked,
+                java.nio.file.attribute.PosixFilePermissions.fromString("---------"));
+        try {
+            org.junit.jupiter.api.Assumptions.assumeFalse(Files.isReadable(blocked),
+                    "当前用户不受文件权限限制（如 root），无法制造部分扫描");
+            Files.delete(notes.resolve("a.md"));
 
-        // 扫描不完整时删除检测必须整体跳过，否则会把没扫到的文件误删
-        assertThat(summary.deleted()).isZero();
-        verify(ragService, never()).delete(anyString());
+            SourceSyncService.Summary summary = service.sync(false);
+
+            // b.md 仍被发现：证明根目录非空，删除决策只可能由 partialRoots 拦截
+            assertThat(summary.discovered()).isEqualTo(1);
+            // 扫描不完整时删除检测必须整体跳过：a.md 的旧状态不得被删
+            assertThat(summary.deleted()).isZero();
+            verify(ragService, never()).delete(anyString());
+        } finally {
+            Files.setPosixFilePermissions(blocked, original);
+        }
     }
 
     @Test
