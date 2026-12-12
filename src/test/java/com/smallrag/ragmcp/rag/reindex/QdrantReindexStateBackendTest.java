@@ -23,12 +23,15 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -129,6 +132,21 @@ class QdrantReindexStateBackendTest {
         org.mockito.Mockito.verify(client, org.mockito.Mockito.times(2))
                 .scrollAsync(requests.capture());
         assertThat(requests.getAllValues().get(1).getOffset()).isEqualTo(pageOffset);
+    }
+
+    @Test
+    void reEnsuresCollectionAfterUpsertFailure() throws Exception {
+        ReindexStateStore.PersistedTask task = new ReindexStateStore.PersistedTask(
+                view("task-retry"), false, Set.of());
+        when(client.upsertAsync(eq(COLLECTION), anyList()))
+                .thenReturn(Futures.immediateFailedFuture(new IllegalStateException("upsert down")))
+                .thenReturn(Futures.immediateFuture(UpdateResult.getDefaultInstance()));
+
+        assertThatThrownBy(() -> backend.save(task)).isInstanceOf(IllegalStateException.class);
+        // 失败使 collectionReady 失效：下一次调用必须重新 ensureCollection 再写
+        backend.save(task);
+
+        verify(client, times(2)).createCollectionAsync(eq(COLLECTION), any(VectorParams.class));
     }
 
     @Test

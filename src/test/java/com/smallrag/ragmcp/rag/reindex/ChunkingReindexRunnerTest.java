@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -138,5 +139,63 @@ class ChunkingReindexRunnerTest {
         }
 
         verifyNoInteractions(ragService);
+    }
+
+    @Test
+    void threeConsecutiveFailuresAbortTheRun() {
+        DocumentArchive archive = mock(DocumentArchive.class);
+        RagService ragService = mock(RagService.class);
+        ReindexTaskService taskService = mock(ReindexTaskService.class);
+        RagProperties properties = new RagProperties();
+        when(archive.isEnabled()).thenReturn(true);
+        List<ArchivedDocument> documents = archivedDocuments(4);
+        when(archive.listSummaries()).thenReturn(
+                documents.stream().map(ArchivedDocumentSummary::of).toList());
+        for (ArchivedDocument document : documents) {
+            when(archive.find(document.documentId())).thenReturn(Optional.of(document));
+        }
+        when(ragService.reindex(anyString(), anyString(), anyMap()))
+                .thenThrow(new IllegalStateException("embedding down"));
+
+        new ChunkingReindexRunner(archive, ragService, properties, new QdrantProperties(),
+                new IndexActivityGuard(), taskService).run(mock(ApplicationArguments.class));
+
+        // 连续 3 篇失败即停止：第 4 篇不再读取/重切，且没有任何文档被标记为已索引
+        verify(ragService, times(3)).reindex(anyString(), anyString(), anyMap());
+        verify(archive, never()).find(documents.get(3).documentId());
+        verify(archive, never()).markIndexed(anyString(), anyString());
+    }
+
+    @Test
+    void singleFailureDoesNotStopLaterDocuments() {
+        DocumentArchive archive = mock(DocumentArchive.class);
+        RagService ragService = mock(RagService.class);
+        ReindexTaskService taskService = mock(ReindexTaskService.class);
+        RagProperties properties = new RagProperties();
+        when(archive.isEnabled()).thenReturn(true);
+        List<ArchivedDocument> documents = archivedDocuments(3);
+        when(archive.listSummaries()).thenReturn(
+                documents.stream().map(ArchivedDocumentSummary::of).toList());
+        for (ArchivedDocument document : documents) {
+            when(archive.find(document.documentId())).thenReturn(Optional.of(document));
+        }
+        when(ragService.reindex(eq(documents.get(0).documentId()), anyString(), anyMap()))
+                .thenThrow(new IllegalStateException("transient"));
+
+        new ChunkingReindexRunner(archive, ragService, properties, new QdrantProperties(),
+                new IndexActivityGuard(), taskService).run(mock(ApplicationArguments.class));
+
+        // 单篇失败后继续处理后续文档，只成功文档回写签名
+        verify(ragService).reindex(eq(documents.get(1).documentId()), anyString(), anyMap());
+        verify(ragService).reindex(eq(documents.get(2).documentId()), anyString(), anyMap());
+        verify(archive, never()).markIndexed(eq(documents.get(0).documentId()), anyString());
+        verify(archive, times(2)).markIndexed(anyString(), anyString());
+    }
+
+    private static List<ArchivedDocument> archivedDocuments(int count) {
+        return java.util.stream.IntStream.range(0, count)
+                .mapToObj(i -> new ArchivedDocument("doc-" + i, "原文 " + i, Map.of(), null,
+                        "t" + i))
+                .toList();
     }
 }
