@@ -165,6 +165,23 @@ class ChunkEditServiceTest {
     }
 
     @Test
+    void validationPrecedesActivityGateForChunkEdits() throws Exception {
+        IndexActivityGuard.Lease lease = acquireOnAnotherThread(IndexActivityGuard.reindex("task-1"));
+        try {
+            assertThatThrownBy(() -> service.editChunk("p-2", null, null))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("newText 不能为空");
+            assertThatThrownBy(() -> service.deleteChunk("p-2", false, null))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("confirm=true");
+            verifyNoInteractions(archive);
+            verifyNoInteractions(ragService);
+        } finally {
+            activity.release(lease);
+        }
+    }
+
+    @Test
     void editChunkRejectedWhileAnotherThreadHoldsActivityLease() throws Exception {
         IndexActivityGuard.Lease lease = acquireOnAnotherThread(IndexActivityGuard.reindex("task-1"));
         try {

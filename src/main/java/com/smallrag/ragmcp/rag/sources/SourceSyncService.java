@@ -283,22 +283,27 @@ public class SourceSyncService {
                 SourceStateStore.IgnoredFile tombstone = new SourceStateStore.IgnoredFile(
                         documentId, candidate.rootKey(), candidate.rootPath(), candidate.file(),
                         size, modified, sha256);
-                // 保存前复查：期间并发同步可能已写入状态，合并而不是覆盖
-                SourceStateStore.Snapshot latest = stateStore.load();
-                SourceStateStore.State state;
-                if (latest.present()) {
-                    Map<String, SourceStateStore.FileState> files =
-                            new LinkedHashMap<>(latest.state().files());
-                    Map<String, SourceStateStore.IgnoredFile> ignored =
-                            new LinkedHashMap<>(latest.state().ignored());
-                    files.remove(candidate.key());
-                    ignored.put(candidate.key(), tombstone);
-                    state = new SourceStateStore.State(files, ignored);
-                } else {
-                    state = new SourceStateStore.State(Map.of(),
-                            Map.of(candidate.key(), tombstone));
+                // 复查、合并与保存必须在 stateStore 监视器内完成（其方法均以实例为监视器）：
+                // 否则并发同步可能恰好落在复查 load 与 save 之间，用更早快照覆盖墓碑。
+                // 残余：并发的 doSync 若已基于更早快照、在我们的 save 之后才落盘，仍可能覆盖墓碑；
+                // 后果是下一轮重新导入该文件，不是数据丢失。
+                synchronized (stateStore) {
+                    SourceStateStore.Snapshot latest = stateStore.load();
+                    SourceStateStore.State state;
+                    if (latest.present()) {
+                        Map<String, SourceStateStore.FileState> files =
+                                new LinkedHashMap<>(latest.state().files());
+                        Map<String, SourceStateStore.IgnoredFile> ignored =
+                                new LinkedHashMap<>(latest.state().ignored());
+                        files.remove(candidate.key());
+                        ignored.put(candidate.key(), tombstone);
+                        state = new SourceStateStore.State(files, ignored);
+                    } else {
+                        state = new SourceStateStore.State(Map.of(),
+                                Map.of(candidate.key(), tombstone));
+                    }
+                    stateStore.save(state);
                 }
-                stateStore.save(state);
                 log.info("目录导入状态缺失，已按源文件指纹留下墓碑: docId={}, file={}",
                         documentId, candidate.file());
             } catch (Exception e) {

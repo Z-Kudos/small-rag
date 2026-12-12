@@ -138,6 +138,7 @@ class RetentionCleanupServiceTest {
         properties.getRetention().setDeleteArchive(false);
         when(archive.listSummaries())
                 .thenReturn(List.of(summary("expired", Instant.now().minus(2, ChronoUnit.HOURS))));
+        when(archive.markMetadata(any(), any(), any())).thenReturn(true);
 
         RetentionCleanupService.CleanupReport report = service.cleanup(false, null);
 
@@ -148,6 +149,20 @@ class RetentionCleanupServiceTest {
         assertThat(Instant.parse(marker.getValue()))
                 .isCloseTo(Instant.now(), org.assertj.core.api.Assertions.within(5, ChronoUnit.SECONDS));
         verify(archive, never()).delete(any());
+    }
+
+    @Test
+    void markMetadataFailureStillCountsVectorsDeleted() {
+        properties.getRetention().setDeleteArchive(false);
+        when(archive.listSummaries())
+                .thenReturn(List.of(summary("expired", Instant.now().minus(2, ChronoUnit.HOURS))));
+        // 归档文件缺失 / 归档禁用：标记写不进去只告警，但向量确实已删，仍计 deleted
+        when(archive.markMetadata(any(), any(), any())).thenReturn(false);
+
+        RetentionCleanupService.CleanupReport report = service.cleanup(false, null);
+
+        assertThat(report.deleted()).isEqualTo(1);
+        assertThat(report.failed()).isZero();
     }
 
     @Test

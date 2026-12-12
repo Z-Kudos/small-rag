@@ -138,6 +138,15 @@ public class RagService {
     }
 
     /**
+     * 知识库是否为空（只读探活，供 MCP 工具在空库时给出友好提示）。
+     *
+     * @return true 表示当前没有任何分块
+     */
+    public boolean isKnowledgeBaseEmpty() {
+        return knowledgeBaseProbe.isEmpty();
+    }
+
+    /**
      * 仅做向量检索，返回命中分块（供 rag_search 使用）。
      *
      * <p>Parent-Child 策略下默认按父块去重后返回父块级结果。
@@ -243,10 +252,10 @@ public class RagService {
      * @return 文档 id、写入片段数与父块数
      */
     public IngestResult ingest(String text, Map<String, String> metadata) {
+        // 廉价参数校验先于门控：非法参数不应因他线程持锁而被报成“索引活动进行中”
+        requireText(text);
         IndexActivityGuard.Lease lease = gateWrite("ingest");
         try {
-            requireText(text);
-
             String documentId = UUID.randomUUID().toString();
 
             // 先归档原文（签名先留空），入库失败则回滚；成功后再标记签名。
@@ -285,6 +294,9 @@ public class RagService {
      * @return 重切后的片段数
      */
     public IngestResult reindex(String documentId, String text, Map<String, String> metadata) {
+        // 廉价参数校验先于门控（私有重载内仍会再校验一次，保持内部调用一致）
+        requireDocumentId(documentId);
+        requireText(text);
         IndexActivityGuard.Lease lease = gateWrite("reindex");
         try {
             return reindex(documentId, text, metadata, ReindexListener.NOOP);
@@ -366,10 +378,11 @@ public class RagService {
      * @return 写入片段数与父块数
      */
     public IngestResult upsert(String documentId, String text, Map<String, String> metadata) {
+        // 廉价参数校验先于门控
+        requireDocumentId(documentId);
+        requireText(text);
         IndexActivityGuard.Lease lease = gateWrite("upsert");
         try {
-            requireDocumentId(documentId);
-            requireText(text);
             requireArchiveEnabled();
 
             ArchivedDocument existing = documentArchive.find(documentId).orElse(null);
@@ -398,10 +411,11 @@ public class RagService {
      * @return 更新后的片段数
      */
     public IngestResult update(String documentId, String text, Map<String, String> metadata) {
+        // 廉价参数校验先于门控
+        requireDocumentId(documentId);
+        requireText(text);
         IndexActivityGuard.Lease lease = gateWrite("update");
         try {
-            requireDocumentId(documentId);
-            requireText(text);
             requireArchiveEnabled();
 
             ArchivedDocument existing = documentArchive.find(documentId)
@@ -423,9 +437,10 @@ public class RagService {
      * 删除文档的全部向量与原文归档。
      */
     public void delete(String documentId) {
+        // 廉价参数校验先于门控
+        requireDocumentId(documentId);
         IndexActivityGuard.Lease lease = gateWrite("delete");
         try {
-            requireDocumentId(documentId);
             vectorStore.delete(new FilterExpressionBuilder().eq("doc_id", documentId).build());
             if (!documentArchive.delete(documentId)) {
                 log.warn("删除文档时归档删除失败，摘要索引可能残留幽灵条目: docId={}", documentId);
@@ -440,9 +455,10 @@ public class RagService {
      * 手动重建单篇已归档文档的向量。
      */
     public IngestResult reindexDocument(String documentId) {
+        // 廉价参数校验先于门控
+        requireDocumentId(documentId);
         IndexActivityGuard.Lease lease = gateWrite("reindex-document");
         try {
-            requireDocumentId(documentId);
             requireArchiveEnabled();
             ArchivedDocument document = documentArchive.find(documentId)
                     .orElseThrow(() -> new IllegalArgumentException("归档文档不存在: " + documentId));

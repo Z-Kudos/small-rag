@@ -168,8 +168,13 @@ public class RetentionCleanupService {
                         sourceSyncService.removeFromState(summary.documentId());
                     } else {
                         // 向量已删、归档保留：打标记，归档 updatedAt 刷新前不再重复计数
-                        documentArchive.markMetadata(summary.documentId(),
-                                VECTORS_DELETED_MARKER, Instant.now().toString());
+                        if (!documentArchive.markMetadata(summary.documentId(),
+                                VECTORS_DELETED_MARKER, Instant.now().toString())) {
+                            // 归档禁用或归档文件缺失：标记写不进去，下一轮可能重复计数；
+                            // 但向量确实已删除，仍计 deleted
+                            log.warn("向量已删除但归档标记写入失败，下一轮可能重复计数: docId={}",
+                                    summary.documentId());
+                        }
                     }
                     deleted++;
                 } catch (Exception e) {

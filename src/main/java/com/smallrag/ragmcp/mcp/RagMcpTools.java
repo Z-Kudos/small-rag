@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -409,9 +410,16 @@ public class RagMcpTools {
             @McpToolParam(description = "节点数上限，默认 500，最大 5000", required = false) Integer limit) {
         try {
             int effectiveLimit = limit == null ? 500 : Math.max(1, Math.min(5000, limit));
-            return ChunkGraph.expandFromCatalog(chunkCatalog, seed, depth == null ? 1 : depth, effectiveLimit)
-                    .map(this::graphJson)
-                    .orElseGet(() -> McpToolSupport.error(objectMapper, "seed 不匹配任何节点: " + seed));
+            Optional<ChunkGraph.BuildResult> graph = ChunkGraph.expandFromCatalog(
+                    chunkCatalog, seed, depth == null ? 1 : depth, effectiveLimit);
+            if (graph.isPresent()) {
+                return graphJson(graph.get());
+            }
+            if (ragService.isKnowledgeBaseEmpty()) {
+                // 空库时种子自然匹配不到任何节点：给出“知识库为空”而不是误导性的 seed 错误
+                return objectMapper.writeValueAsString(Map.of("note", "知识库为空"));
+            }
+            return McpToolSupport.error(objectMapper, "seed 不匹配任何节点: " + seed);
         } catch (Exception e) {
             log.warn("MCP rag_graph 失败: seed={}, 原因={}", seed, e.toString());
             return McpToolSupport.error(objectMapper, "图查询失败: " + McpToolSupport.rootMessage(e));

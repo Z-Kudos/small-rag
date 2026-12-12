@@ -18,7 +18,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - 上一版：`v0.0.5`（已发布 2026-11-12，`main` tag `v0.0.5`，切片图谱与编辑管理，MCP 19 工具）；`v0.0.4`（多形态部署）；`v0.0.3`（已封存，`cloud-rag`）。
 - 主题：**CI/CD 与分类打标签、向量数据有效期、内存优化**——补齐双平台流水线与镜像分类标签、文档标签过滤检索、TTL 定时/手动清理、容器与运行时内存治理；MCP 19 → 23（可选 `rag_chat` 开启后 24）。
 - 规划：[`docs/v0.0.6/plan.md`](docs/v0.0.6/plan.md)；ADR：[`docs/v0.0.6/adr/0001-ci-tagging-and-retention.md`](docs/v0.0.6/adr/0001-ci-tagging-and-retention.md)。
-- 状态：**v0.0.6 开发中**；2026-12-12 完成三轮全量审计与设计优化（`develop`）：`mvn clean package` 通过、**353** 单测全绿、真实环境验证通过（container-it 3/3、JVM SQLite+Ollama 双轮冒烟 19 + 9 项断言、tools/list 实测 23/24、图种子冒烟）；可选 Chat（`rag_chat`）已落地并在真实环境冒烟（Ollama qwen2.5:0.5b，grounded + 同 sessionId 追问，开启后 tools/list 24）；v0.0.5 已发布并冻结（`main` + tag `v0.0.5`）。
+- 状态：**v0.0.6 开发中**；2026-12-12 完成三轮全量审计与设计优化（`develop`）：`mvn clean package` 通过、**367** 单测全绿、真实环境验证通过（container-it 3/3、JVM SQLite+Ollama 双轮冒烟 19 + 9 项断言、tools/list 实测 23/24、图种子冒烟）；可选 Chat（`rag_chat`）已落地并在真实环境冒烟（Ollama qwen2.5:0.5b，grounded + 同 sessionId 追问，开启后 tools/list 24）；v0.0.5 已发布并冻结（`main` + tag `v0.0.5`）。
 - 提交与推送：本轮设计优化提交（`406bb41`..`01df499`）仅在本地 `develop`，**未 push**；上一轮基线 `c012524` 已推送 Gitee `origin/develop` 与 GitHub `github/develop`；**未打 tag / Release**（本次是开始 0.0.6 开发，不是发布）。
 - 会话归档：本次开发会话在文档收尾后归档；后续接续从本文件、`docs/v0.0.6/plan.md` 与 ADR-0001 入手。
 - 文档：`README.md`（简体中文）/ `README.en.md`（English）；设计/ADR 在 `docs/v0.0.6/`（当前开发）；`docs/v0.0.5/`、`docs/v0.0.4/`、`docs/v0.0.3/` 冻结。
@@ -27,7 +27,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 ## 2. 构建与验证
 
 - JDK 25；`mvn clean package` 单模块产出 `target/small-rag-0.0.6.jar`。
-- 单测：`mvn test`，**353** 个测试全绿，不依赖外部服务。MCP 启动时默认注册 **23** 个工具（原 19 + 标签 2 + 有效期 2），`CHAT_ENABLED=true` 时增至 **24**（+`rag_chat`），已以 tools/list 实测核对。
+- 单测：`mvn test`，**367** 个测试全绿，不依赖外部服务。MCP 启动时默认注册 **23** 个工具（原 19 + 标签 2 + 有效期 2），`CHAT_ENABLED=true` 时增至 **24**（+`rag_chat`），已以 tools/list 实测核对。
 - 容器 E2E：`mvn verify -Pcontainer-it`，Qdrant Testcontainers **3** 个测试全绿（2026-12-11 本机 Podman 实测：`podman system service` socket + `DOCKER_HOST` + `TESTCONTAINERS_RYUK_DISABLED=true`）。
 - 本机 Docker Hub 受限时可用 `-Dsmallrag.qdrant.image=docker.1ms.run/qdrant/qdrant:latest` 覆盖镜像。
 
@@ -127,7 +127,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 
 - v0.0.6 全量审计已完成（2026-12-11，分支 `feature/v0.0.6-audit-verification`，未合并/未打 tag）：61 主代码 + 39 测试文件逐文件精读（8 组子代理 + 主代理复核），修复 Batch A–H（MCP 坏 JSON/NPE、配置 fail-fast、category 大小写、重试栅栏、TTL/归档指纹、force 透传、CI 版本提取等）；单测 206→268 全绿。真实验证：`mvn test`/`clean package`、container-it 3/3（Podman）、JVM 双形态冒烟（SQLite + Qdrant，均 + Ollama）16 项断言全过、tools/list 23 实测、语义校准实测。证据与结论见 [`docs/v0.0.6/design/audit-verification.md`](docs/v0.0.6/design/audit-verification.md) §10 与 [`docs/v0.0.6/plan.md`](docs/v0.0.6/plan.md) §7。
 - 未完成：CI/CD 平台侧实测（GitHub/Gitee 凭据与 Registry 未提供，工作流仅本地 YAML/脚本校验）。all-in-one 镜像已构建成功（`-DLLAMA_USE_PREBUILT_UI=OFF` 修复首轮 UI 资产失败）且默认形态容器冒烟全过；其余三形态在容器内未逐项执行（应用侧已由 JVM 双形态冒烟覆盖），镜像快照不含最后的并发 resume 修复（`30fc6e2`，已有单测覆盖）。
-- 延期项（已记录，不阻塞当前版本）：Gitee token 传递方式、时序敏感测试容忍。残余风险：服务层门控对直接调用内部 API 仍可绕过；Chat 熔断慢调用阈值 60s 是 `application.yml` 的运营选择（设计已同步：除慢调用阈值外与 query-breaker 同值）；`DocumentArchive.markMetadata` 在归档文件缺失时静默 no-op；目录导入墓碑保存存在窄竞态（重载与保存是两次独立 synchronized 调用）。已收口：门控下沉服务层、签名含 endpoint、`QDRANT_IMAGE` digest 钉版、租约令牌 ABA、切分/检索去二次方、增补平面权重、归档运行期降级、检查点节流。
+- 延期项（已记录，不阻塞当前版本）：Gitee token 传递方式、时序敏感测试容忍。残余风险：服务层门控对直接调用内部 API 仍可绕过（W1）；Chat 熔断慢调用阈值 60s 是 `application.yml` 的运营选择（设计已同步：除慢调用阈值外与 query-breaker 同值）；目录导入墓碑保存已把复查+合并+保存在 `stateStore` 监视器内，残余仅并发 `doSync` 基于更早快照的最终 save 覆盖墓碑（后果是下一轮重新导入，非数据丢失）；Chat 会话历史仅内存（CH1，重启即失）。已收口：门控下沉服务层、签名含 endpoint、`QDRANT_IMAGE` digest 钉版、租约令牌 ABA、切分/检索去二次方、增补平面权重、归档运行期降级、检查点节流、`markMetadata` 返回布尔并由 TTL 清理告警、trim 保留已收集删除项并重试失败删除、compose 透传 Chat 会话/熔断旋钮。
 - 可选 Chat 遗留（已记录）：会话历史仅内存，重启即失（无持久化）；Chat 端点/模型不参与 `ChunkingSignature`（与切分无关）；端点独立无回退，切换 Chat 模型只需改 `CHAT_MODEL` 并重启。
 - 需要多副本时使用 `~/Projects/cloud-rag`。
 - **不做镜像体积优化**：`jlink` 定制运行时、删 `/qdrant/static`、排除 QUIC native 等一律不实施。

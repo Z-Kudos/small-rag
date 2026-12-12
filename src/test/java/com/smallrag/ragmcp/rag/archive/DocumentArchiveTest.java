@@ -126,7 +126,8 @@ class DocumentArchiveTest {
         archive.save(documentId, "原文", Map.of("source", "handbook"), "signature-1");
         String updatedAt = archive.find(documentId).orElseThrow().updatedAt();
 
-        archive.markMetadata(documentId, "_retention_vectors_deleted_at", "2026-12-12T00:00:00Z");
+        assertThat(archive.markMetadata(documentId, "_retention_vectors_deleted_at",
+                "2026-12-12T00:00:00Z")).isTrue();
 
         ArchivedDocument marked = archive.find(documentId).orElseThrow();
         assertThat(marked.updatedAt()).isEqualTo(updatedAt);
@@ -140,6 +141,17 @@ class DocumentArchiveTest {
             assertThat(summary.metadata())
                     .containsEntry("_retention_vectors_deleted_at", "2026-12-12T00:00:00Z");
         });
+    }
+
+    @Test
+    void markMetadataReturnsFalseWhenDocumentMissing() {
+        DocumentArchive archive = archive();
+        String documentId = "dddddddd-dddd-dddd-dddd-dddddddddddd";
+
+        // 归档文件不存在：保留告警 no-op，但返回值让调用方可观察失败
+        assertThat(archive.markMetadata(documentId, "_retention_vectors_deleted_at",
+                "2026-12-12T00:00:00Z")).isFalse();
+        assertThat(archive.find(documentId)).isEmpty();
     }
 
     @Test

@@ -82,11 +82,12 @@ public class ChunkEditService {
      * @return 编辑回执（文档 id、新片段数、父块数、当前签名）
      */
     public String editChunk(String pointId, String newText, String expectedText) {
+        // 廉价参数校验先于门控：非法参数不应因他线程持锁而被报成“索引活动进行中”
+        if (newText == null) {
+            throw new IllegalArgumentException("newText 不能为空");
+        }
         IndexActivityGuard.Lease lease = gateWrite("edit-chunk");
         try {
-            if (newText == null) {
-                throw new IllegalArgumentException("newText 不能为空");
-            }
             EditResult result = doEdit(pointId, newText, expectedText);
             return toJson(receipt(result, pointId, null));
         } finally {
@@ -100,11 +101,12 @@ public class ChunkEditService {
      * @param confirm `true` 才继续；否则返回错误说明
      */
     public String deleteChunk(String pointId, boolean confirm, String expectedText) {
+        // 廉价参数校验先于门控
+        if (!confirm) {
+            throw new IllegalArgumentException("删除 chunk 需要显式 confirm=true（与 rag_rebuild 一致）");
+        }
         IndexActivityGuard.Lease lease = gateWrite("delete-chunk");
         try {
-            if (!confirm) {
-                throw new IllegalArgumentException("删除 chunk 需要显式 confirm=true（与 rag_rebuild 一致）");
-            }
             EditResult result = doEdit(pointId, "", expectedText);
             return toJson(receipt(result, pointId, "deleted"));
         } finally {

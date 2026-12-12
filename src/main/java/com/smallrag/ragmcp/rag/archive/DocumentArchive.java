@@ -206,16 +206,17 @@ public class DocumentArchive {
      * @param documentId 文档 id
      * @param key        元数据键
      * @param value      元数据值
+     * @return true 表示已写入；归档禁用或归档文件不存在时为 false（只告警）
      */
-    public synchronized void markMetadata(String documentId, String key, String value) {
+    public synchronized boolean markMetadata(String documentId, String key, String value) {
         if (!enabled) {
-            return;
+            return false;
         }
         ensureIndex();
         Path path = fileFor(documentId);
         if (!Files.isRegularFile(path)) {
             log.warn("归档文档不存在，无法更新元数据: {}", documentId);
-            return;
+            return false;
         }
         try {
             ArchivedDocument current = objectMapper.readValue(path, ArchivedDocument.class);
@@ -231,6 +232,7 @@ public class DocumentArchive {
             summaries.put(documentId, ArchivedDocumentSummary.of(updated));
             fingerprints.put(documentId, fingerprintOf(path));
             persistIndex();
+            return true;
         } catch (Exception e) {
             throw new IllegalStateException("更新归档文档元数据失败: " + documentId, e);
         }

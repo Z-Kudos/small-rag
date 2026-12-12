@@ -237,6 +237,24 @@ class RagMcpToolsTest {
                 .doesNotContain("call not permitted");
     }
 
+    @Test
+    void ragGraphEmptyKnowledgeBaseReturnsNoteForUnknownSeed() {
+        when(ragService.isKnowledgeBaseEmpty()).thenReturn(true);
+
+        assertThat(tools.ragGraph("doc:missing", 1, null))
+                .contains("\"note\":\"知识库为空\"")
+                .doesNotContain("\"error\"");
+    }
+
+    @Test
+    void ragGraphUnknownSeedOnNonEmptyKnowledgeBaseKeepsErrorShape() {
+        when(ragService.isKnowledgeBaseEmpty()).thenReturn(false);
+
+        assertThat(tools.ragGraph("doc:missing", 1, null))
+                .contains("\"error\"")
+                .contains("seed 不匹配任何节点: doc:missing");
+    }
+
     private static ReindexTaskService.ReindexTaskView taskView(String taskId, String status, int percent) {
         return new ReindexTaskService.ReindexTaskView(taskId, "rebuild", status, 4, 2, 2, 0,
                 percent, "doc-1", "2026-11-06T12:00:00Z", false, false,

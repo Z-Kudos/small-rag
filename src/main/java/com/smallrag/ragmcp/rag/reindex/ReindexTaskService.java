@@ -642,7 +642,8 @@ public class ReindexTaskService {
     }
 
     /**
-     * 只清理已结束的任务（内存 + 磁盘）；最老的未终态任务会让清理暂停，避免误删正在执行的任务。
+     * 只清理已结束的任务（内存 + 磁盘）；最老的未终态任务会让本轮清理暂停，
+     * 避免误删正在执行的任务，但其之前已收集的 stale id 仍要删除。
      *
      * <p>待删 id 在服务监视器内收集，后端删除在监视器外逐个执行：只有删除成功才摘除内存条目；
      * 删除失败立即停止本轮，保留条目到下轮重试，避免重启后残留行复活。
@@ -656,7 +657,8 @@ public class ReindexTaskService {
                 String oldest = iterator.next();
                 Task task = tasks.get(oldest);
                 if (task != null && !task.isTerminal()) {
-                    return;
+                    // 只停止继续收集：已收集的 stale id 仍要删除；下一轮再从该任务处停止
+                    break;
                 }
                 stale.add(oldest);
                 excess--;

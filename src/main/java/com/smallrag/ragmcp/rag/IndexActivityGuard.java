@@ -69,10 +69,15 @@ public class IndexActivityGuard {
          *
          * <p>只更新所有者线程并登记当前线程的 ThreadLocal；原线程即使仍保留
          * 同一租约的登记，也会因所有者线程不符而不再被判定为持有者。
+         *
+         * <p>顺序有意为“先登记、后发布”：{@link #isHeldByCurrentThread()} 同时要求
+         * ThreadLocal 指向现役租约且 {@code ownerThread} 是当前线程。若先发布
+         * {@code ownerThread} 再登记，就会出现 ownerThread 已指向 worker、而 worker
+         * 尚未登记的窗口，worker 在该窗口内会被误判为未持有。
          */
         public void transferToCurrentThread() {
-            ownerThread = Thread.currentThread();
             guard.current.set(this);
+            ownerThread = Thread.currentThread();
         }
     }
 
@@ -111,6 +116,11 @@ public class IndexActivityGuard {
 
     /**
      * 释放活动锁：仅当当前持有者的租约与传入租约是同一引用时才释放。
+     *
+     * <p>有意按租约令牌而不是 {@code ownerThread} 校验：看门狗与关停路径需要从
+     * 非持有线程强制释放（工作线程可能已卡死或尚未退出）。释放资格由是否持有同一
+     * 租约引用决定，而不是由调用线程决定；同名标签的 ABA 风险也由租约引用比较
+     * （{@code current.lease() != lease}）保证，不要改成 owner 校验。
      *
      * @param lease 获取时返回的租约
      * @return true 表示本次调用释放了锁

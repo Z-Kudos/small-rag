@@ -941,6 +941,30 @@ class RagServiceTest {
     }
 
     @Test
+    void invalidParameterValidationPrecedesActivityGate() throws Exception {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        IndexActivityGuard guard = new IndexActivityGuard();
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
+                new QdrantProperties(), () -> false, chunkingService(properties),
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), guard);
+        IndexActivityGuard.Lease lease = acquireOnAnotherThread(guard, IndexActivityGuard.reindex("task-1"));
+
+        try {
+            // 廉价参数校验先于门控：他线程持锁时也返回原校验错误，而不是“索引活动进行中”
+            assertThatThrownBy(() -> service.ingest("   ", null))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("text 不能为空");
+            assertThatThrownBy(() -> service.delete("not-a-uuid"))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("documentId 必须是 UUID");
+            verifyNoInteractions(vectorStore);
+        } finally {
+            guard.release(lease);
+        }
+    }
+
+    @Test
     void ingestRejectedWhileActivityLeaseHeldByAnotherThread() throws Exception {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();
@@ -974,6 +998,90 @@ class RagServiceTest {
 
         try {
             assertThatThrownBy(() -> service.update(documentId, "新的完整文本", null))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("索引活动进行中");
+            verifyNoInteractions(vectorStore);
+        } finally {
+            guard.release(lease);
+        }
+    }
+
+    @Test
+    void deleteRejectedWhileActivityLeaseHeldByAnotherThread() throws Exception {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        IndexActivityGuard guard = new IndexActivityGuard();
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
+                new QdrantProperties(), () -> false, chunkingService(properties),
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), guard);
+        IndexActivityGuard.Lease lease = acquireOnAnotherThread(guard, IndexActivityGuard.reindex("task-1"));
+        String documentId = UUID.randomUUID().toString();
+
+        try {
+            assertThatThrownBy(() -> service.delete(documentId))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("索引活动进行中");
+            verifyNoInteractions(vectorStore);
+        } finally {
+            guard.release(lease);
+        }
+    }
+
+    @Test
+    void upsertRejectedWhileActivityLeaseHeldByAnotherThread() throws Exception {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        IndexActivityGuard guard = new IndexActivityGuard();
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
+                new QdrantProperties(), () -> false, chunkingService(properties),
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), guard);
+        IndexActivityGuard.Lease lease = acquireOnAnotherThread(guard, IndexActivityGuard.reindex("task-1"));
+        String documentId = UUID.randomUUID().toString();
+
+        try {
+            assertThatThrownBy(() -> service.upsert(documentId, "新的完整文本", null))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("索引活动进行中");
+            verifyNoInteractions(vectorStore);
+        } finally {
+            guard.release(lease);
+        }
+    }
+
+    @Test
+    void reindexDocumentRejectedWhileActivityLeaseHeldByAnotherThread() throws Exception {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        IndexActivityGuard guard = new IndexActivityGuard();
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
+                new QdrantProperties(), () -> false, chunkingService(properties),
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), guard);
+        IndexActivityGuard.Lease lease = acquireOnAnotherThread(guard, IndexActivityGuard.reindex("task-1"));
+        String documentId = UUID.randomUUID().toString();
+
+        try {
+            assertThatThrownBy(() -> service.reindexDocument(documentId))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("索引活动进行中");
+            verifyNoInteractions(vectorStore);
+        } finally {
+            guard.release(lease);
+        }
+    }
+
+    @Test
+    void reindexRejectedWhileActivityLeaseHeldByAnotherThread() throws Exception {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        IndexActivityGuard guard = new IndexActivityGuard();
+        RagService service = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
+                new QdrantProperties(), () -> false, chunkingService(properties),
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(), mock(EmbeddingModel.class), guard);
+        IndexActivityGuard.Lease lease = acquireOnAnotherThread(guard, IndexActivityGuard.reindex("task-1"));
+        String documentId = UUID.randomUUID().toString();
+
+        try {
+            assertThatThrownBy(() -> service.reindex(documentId, "重切正文", null))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("索引活动进行中");
             verifyNoInteractions(vectorStore);

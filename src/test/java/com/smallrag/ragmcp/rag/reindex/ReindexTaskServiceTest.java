@@ -686,6 +686,58 @@ class ReindexTaskServiceTest {
         assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("cancelled");
     }
 
+    @Test
+    void trimDeletesCollectedStaleIdsEvenWhenNonTerminalTaskFollows() {
+        InMemoryReindexStateBackend backend = new InMemoryReindexStateBackend();
+        backend.save(persisted("task-1", "completed"));
+        backend.save(persisted("task-2", "completed"));
+        backend.save(persisted("task-3", "interrupted"));
+        for (int i = 4; i <= 23; i++) {
+            backend.save(persisted("task-" + i, "completed"));
+        }
+        service = new ReindexTaskService(ragService, archive, properties, qdrantProperties,
+                new ReindexStateStore(backend), guard);
+
+        // excess=3：task-1/task-2 已收集后遇到非终态 task-3；必须删除已收集项而不是整轮丢弃
+        assertThat(backend.loadAll())
+                .extracting(task -> task.view().taskId())
+                .doesNotContain("task-1", "task-2")
+                .contains("task-3");
+        // 非终态任务与其后的任务保留到下一轮
+        assertThat(service.status("task-3")).isPresent();
+        assertThat(service.status("task-4")).isPresent();
+
+        // 非终态任务结束后，下一轮从它处继续清理
+        service.cancel("task-3");
+        assertThat(backend.loadAll())
+                .extracting(task -> task.view().taskId())
+                .doesNotContain("task-3")
+                .contains("task-4");
+    }
+
+    @Test
+    void trimRetriesFailedDeleteOnNextRoundAndRemovesEntryOnlyAfterSuccess() {
+        when(archive.isEnabled()).thenReturn(true);
+        FlakyDeleteReindexStateBackend backend = new FlakyDeleteReindexStateBackend();
+        backend.save(persisted("task-1", "completed"));
+        for (int i = 2; i <= 20; i++) {
+            backend.save(persisted("task-" + i, "completed"));
+        }
+        backend.save(persisted("task-21", "interrupted"));
+        service = new ReindexTaskService(ragService, archive, properties, qdrantProperties,
+                new ReindexStateStore(backend), guard);
+
+        // 构造时 trim 删除 task-1 失败：后端仍有记录，内存条目保留待下轮重试
+        assertThat(backend.contains("task-1")).isTrue();
+        assertThat(service.status("task-1")).isPresent();
+
+        // 取消 interrupted 任务触发下一轮 trim：重试成功后才摘除内存条目
+        service.cancel("task-21");
+
+        assertThat(backend.contains("task-1")).isFalse();
+        assertThat(service.status("task-1")).isEmpty();
+    }
+
     private void awaitLeaseReleased(int seconds) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
         while (guard.owner().isPresent() && System.nanoTime() < deadline) {
@@ -763,6 +815,15 @@ class ReindexTaskServiceTest {
         return new ArchivedDocument(documentId, "正文", Map.of("source", "test"), "sig", "t");
     }
 
+    private static ReindexStateStore.PersistedTask persisted(String taskId, String status) {
+        boolean terminal = TERMINAL.contains(status);
+        String now = Instant.now().toString();
+        return new ReindexStateStore.PersistedTask(
+                view(taskId, "reindex", status, 1, terminal ? 1 : 0, terminal ? 1 : 0, 0,
+                        null, terminal ? now : null),
+                false, Set.of());
+    }
+
     /**
      * 计数版内存后端：统计 {@link #save} 调用次数，用于验证检查点节流。
      */
@@ -790,6 +851,43 @@ class ReindexTaskServiceTest {
         @Override
         public String location() {
             return "memory-counting";
+        }
+    }
+
+    /**
+     * 首次 delete 失败的内存后端：用于验证 trim 失败保留条目、下轮重试成功后摘除。
+     */
+    private static final class FlakyDeleteReindexStateBackend implements ReindexStateBackend {
+
+        private final InMemoryReindexStateBackend delegate = new InMemoryReindexStateBackend();
+        private final AtomicInteger remainingFailures = new AtomicInteger(1);
+
+        @Override
+        public List<ReindexStateStore.PersistedTask> loadAll() {
+            return delegate.loadAll();
+        }
+
+        @Override
+        public void save(ReindexStateStore.PersistedTask task) {
+            delegate.save(task);
+        }
+
+        @Override
+        public void delete(String taskId) {
+            if (remainingFailures.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                throw new IllegalStateException("transient delete failure");
+            }
+            delegate.delete(taskId);
+        }
+
+        @Override
+        public String location() {
+            return "memory-flaky-delete";
+        }
+
+        boolean contains(String taskId) {
+            return delegate.loadAll().stream()
+                    .anyMatch(task -> task.view().taskId().equals(taskId));
         }
     }
 

@@ -314,6 +314,67 @@ class SourceSyncServiceTest {
     }
 
     @Test
+    void tombstoneLoadMergeAndSaveRunUnderStateStoreMonitor() throws Exception {
+        write(notes, "a.md", "AAA");
+        String documentId = SourceSyncService.documentIdFor("notes", "a.md");
+        MonitorProbeStateStore store = new MonitorProbeStateStore(objectMapper, properties);
+        SourceSyncService lockedService = new SourceSyncService(ragService,
+                new DocumentArchive(objectMapper, properties), properties, store, guard);
+
+        lockedService.removeFromState(documentId);
+
+        // “复查 load + 合并 + save”必须在 stateStore 监视器内完成，缩小并发覆盖窗口
+        assertThat(store.loadHeld.get()).isTrue();
+        assertThat(store.saveHeld.get()).isTrue();
+        assertThat(store.saved.ignored()).containsKey("notes::a.md");
+    }
+
+    /**
+     * 去掉 synchronized 的探针：覆盖方法不加锁，因此 {@link Thread#holdsLock} 只会在
+     * 调用方（生产代码）自己持有监视器时为真。
+     */
+    private static final class MonitorProbeStateStore extends SourceStateStore {
+
+        private final java.util.concurrent.atomic.AtomicBoolean loadHeld =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        private final java.util.concurrent.atomic.AtomicBoolean saveHeld =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        private SourceStateStore.State saved = SourceStateStore.State.empty();
+
+        private MonitorProbeStateStore(ObjectMapper objectMapper, RagProperties properties) {
+            super(objectMapper, properties);
+        }
+
+        @Override
+        public Snapshot load() {
+            loadHeld.set(Thread.holdsLock(this));
+            return new Snapshot(State.empty(), false);
+        }
+
+        @Override
+        public void save(State state) {
+            saveHeld.set(Thread.holdsLock(this));
+            saved = state;
+            super.save(state);
+        }
+    }
+
+    @Test
+    void stateMissingAndNoMatchingSourceFileDoesNotSaveOrThrow() {
+        SourceStateStore store = org.mockito.Mockito.spy(new SourceStateStore(objectMapper, properties));
+        when(store.load()).thenReturn(
+                new SourceStateStore.Snapshot(SourceStateStore.State.empty(), false));
+        SourceSyncService noStateService = new SourceSyncService(ragService,
+                new DocumentArchive(objectMapper, properties), properties, store, guard);
+
+        // 源目录无匹配文件：只告警，不写状态、不抛异常（手动删除仍成功）
+        org.assertj.core.api.Assertions.assertThatCode(() -> noStateService.removeFromState(
+                java.util.UUID.randomUUID().toString())).doesNotThrowAnyException();
+
+        verify(store, never()).save(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
     void syncAsyncRunsInBackground() throws Exception {
         write(notes, "a.md", "AAA");
 
