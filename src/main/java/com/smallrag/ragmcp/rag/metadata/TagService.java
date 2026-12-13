@@ -62,7 +62,8 @@ public class TagService {
             }
         }
         if (category != null) {
-            String value = category.trim();
+            // 与检索 payload / 统计一致：分类统一小写，避免归档存 "Ops" 而过滤统计用 "ops"
+            String value = DocumentTags.canonicalCategory(category);
             if (value.isEmpty()) {
                 changed |= metadata.remove(DocumentTags.FIELD_CATEGORY) != null;
             } else {

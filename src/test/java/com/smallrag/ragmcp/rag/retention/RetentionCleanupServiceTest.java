@@ -143,11 +143,24 @@ class RetentionCleanupServiceTest {
     void skipsWhenAnotherIndexActivityHoldsTheLock() {
         assertThat(activity.tryAcquire(IndexActivityGuard.SOURCES)).isPresent();
 
-        RetentionCleanupService.CleanupReport report = service.cleanup(true, null);
+        RetentionCleanupService.CleanupReport report = service.cleanup(false, null);
 
         assertThat(report.skipped()).isTrue();
         assertThat(report.scanned()).isZero();
         verify(archive, never()).listSummaries();
+    }
+
+    @Test
+    void dryRunDoesNotNeedTheIndexActivityLock() {
+        assertThat(activity.tryAcquire(IndexActivityGuard.SOURCES)).isPresent();
+        when(archive.listSummaries()).thenReturn(List.of(
+                summary("expired", Instant.now().minus(2, ChronoUnit.HOURS))));
+
+        RetentionCleanupService.CleanupReport report = service.cleanup(true, null);
+
+        // 预演只读快照：不阻塞真实写入，也不因他线程持锁而误报 skipped
+        assertThat(report.skipped()).isFalse();
+        assertThat(report.expired()).isEqualTo(1);
     }
 
     @Test
@@ -271,6 +284,32 @@ class RetentionCleanupServiceTest {
             Thread.sleep(10);
         }
         assertThat(service.status().get("lastRun")).isNotNull();
+        service.shutdown();
+    }
+
+    @Test
+    void scheduledFailureKeepsTheDetailedReport() throws Exception {
+        properties.getRetention().setStartupDelaySeconds(0);
+        properties.getRetention().setScanIntervalSeconds(0);
+        when(archive.listSummaries()).thenThrow(new IllegalStateException("archive down"));
+
+        service.onApplicationReady();
+
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        Object lastRun = null;
+        while (System.nanoTime() < deadline) {
+            lastRun = service.status().get("lastRun");
+            if (lastRun != null) {
+                break;
+            }
+            Thread.sleep(10);
+        }
+        RetentionCleanupService.CleanupReport report =
+                (RetentionCleanupService.CleanupReport) lastRun;
+        // safeRun 不得用丢字段的兜底报告覆盖 cleanup 写入的详细失败报告
+        assertThat(report).isNotNull();
+        assertThat(report.cutoff()).isNotNull();
+        assertThat(report.message()).contains("archive down");
         service.shutdown();
     }
 

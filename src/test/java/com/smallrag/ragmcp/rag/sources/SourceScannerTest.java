@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -79,6 +80,18 @@ class SourceScannerTest {
         assertThatThrownBy(() -> SourceScanner.resolveRoots(sources))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("label 重复");
+    }
+
+    @Test
+    void relativePathWithEqualsKeepsDocumentedLabelSemantics() {
+        RagProperties.Sources sources = new RagProperties.Sources();
+        sources.setDirectories("docs=2024/notes");
+
+        List<SourceScanner.Root> roots = SourceScanner.resolveRoots(sources);
+
+        // 含 '=' 的相对路径按 label=path 解析（文档要求写成 ./ 或绝对路径来指代目录本身）
+        assertThat(roots).extracting(SourceScanner.Root::key).containsExactly("docs");
+        assertThat(roots.getFirst().path().toString()).endsWith("2024/notes");
     }
 
     @Test

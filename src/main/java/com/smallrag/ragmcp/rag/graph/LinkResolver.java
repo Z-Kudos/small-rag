@@ -31,14 +31,6 @@ public final class LinkResolver {
         public boolean found() {
             return docIds != null && !docIds.isEmpty();
         }
-
-        /** @return 唯一命中或为空时返回第一个；ambiguous 返回 null */
-        public String unique() {
-            if (docIds == null || docIds.size() != 1) {
-                return null;
-            }
-            return docIds.get(0);
-        }
     }
 
     private LinkResolver() {

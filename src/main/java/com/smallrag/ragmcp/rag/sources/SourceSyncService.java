@@ -218,8 +218,10 @@ public class SourceSyncService {
         }
         String runId = UUID.randomUUID().toString();
         if (!scheduleScan("手动", force)) {
+            log.info("目录导入未受理: runId={}, force={}", runId, force);
             return new Accepted(false, runId, "目录导入已在运行或排队，请稍后用 rag_sync_status 查询");
         }
+        log.info("目录导入已受理: runId={}, force={}", runId, force);
         return new Accepted(true, runId, "已提交，请用 rag_sync_status 查询进度");
     }
 
@@ -235,36 +237,47 @@ public class SourceSyncService {
             return;
         }
         try {
-            // 与状态缺失分支一致：复查、合并与保存在 stateStore 监视器内完成，
-            // 避免并发同步用更早快照覆盖墓碑（其方法均以实例为监视器）
+            // 先判断状态是否存在：缺失分支要扫描目录并计算哈希，必须在锁外执行，
+            // 否则大目录/大文件会冻结同步的状态读写
+            if (!stateStore.load().present()) {
+                removeFromStateWithoutState(documentId);
+                return;
+            }
+            boolean stateVanished = false;
             synchronized (stateStore) {
+                // 复查、合并与保存在 stateStore 监视器内完成，
+                // 避免并发同步用更早快照覆盖墓碑（其方法均以实例为监视器）
                 SourceStateStore.Snapshot snapshot = stateStore.load();
                 if (!snapshot.present()) {
-                    // 状态文件丢失时从归档重建会丢掉墓碑：直接扫描源目录反查文件指纹
-                    removeFromStateWithoutState(documentId);
-                    return;
-                }
-                Map<String, SourceStateStore.FileState> files =
-                        new LinkedHashMap<>(snapshot.state().files());
-                Map<String, SourceStateStore.IgnoredFile> ignored =
-                        new LinkedHashMap<>(snapshot.state().ignored());
-                String matchedKey = null;
-                SourceStateStore.FileState matched = null;
-                for (Map.Entry<String, SourceStateStore.FileState> entry : files.entrySet()) {
-                    if (documentId.equals(entry.getValue().documentId())) {
-                        matchedKey = entry.getKey();
-                        matched = entry.getValue();
-                        break;
+                    stateVanished = true;
+                } else {
+                    Map<String, SourceStateStore.FileState> files =
+                            new LinkedHashMap<>(snapshot.state().files());
+                    Map<String, SourceStateStore.IgnoredFile> ignored =
+                            new LinkedHashMap<>(snapshot.state().ignored());
+                    String matchedKey = null;
+                    SourceStateStore.FileState matched = null;
+                    for (Map.Entry<String, SourceStateStore.FileState> entry : files.entrySet()) {
+                        if (documentId.equals(entry.getValue().documentId())) {
+                            matchedKey = entry.getKey();
+                            matched = entry.getValue();
+                            break;
+                        }
                     }
+                    if (matched == null) {
+                        return;
+                    }
+                    files.remove(matchedKey);
+                    ignored.put(matchedKey, new SourceStateStore.IgnoredFile(
+                            matched.documentId(), matched.root(), matched.rootPath(), matched.file(),
+                            matched.size(), matched.modifiedMillis(), matched.sha256()));
+                    stateStore.save(new SourceStateStore.State(files, ignored));
                 }
-                if (matched == null) {
-                    return;
-                }
-                files.remove(matchedKey);
-                ignored.put(matchedKey, new SourceStateStore.IgnoredFile(
-                        matched.documentId(), matched.root(), matched.rootPath(), matched.file(),
-                        matched.size(), matched.modifiedMillis(), matched.sha256()));
-                stateStore.save(new SourceStateStore.State(files, ignored));
+            }
+            if (stateVanished) {
+                // 状态在两次读取之间消失：退回无状态路径，锁外扫描反查指纹
+                removeFromStateWithoutState(documentId);
+                return;
             }
             log.info("已为手动删除的导入文档留下墓碑: docId={}", documentId);
         } catch (Exception e) {
@@ -384,9 +397,10 @@ public class SourceSyncService {
             // 或运算保留：运行中 syncAsync(true) 已登记的 force 升级不得被补扫的 false 冲掉
             pendingForce = pendingForce || force;
         }
-        lastTrigger = trigger;
         try {
             scheduler.execute(() -> {
+                // 只在调度成功后更新：调度器已关闭时状态不得显示一个从未运行的触发
+                lastTrigger = trigger;
                 boolean scanForce;
                 synchronized (runLock) {
                     queued = false;
@@ -539,7 +553,14 @@ public class SourceSyncService {
                         deleted++;
                         log.info("源文件已清空，索引已清理: {}", candidate.file());
                     } else {
-                        // 先判空白再摘墓碑：已墓碑文件变空时保留墓碑，避免空文件被当新文件反复尝试
+                        // 先判空白再摘墓碑：已墓碑文件变空时保留墓碑，避免空文件被当新文件反复尝试。
+                        // 保留墓碑 sha（恢复原内容时仍不重导），但刷新 size/mtime：
+                        // 下一轮按指纹直接跳过，不再每轮整读该文件
+                        if (tombstone != null) {
+                            ignored.put(candidate.key(), new SourceStateStore.IgnoredFile(
+                                    tombstone.documentId(), candidate.rootKey(), candidate.rootPath(),
+                                    candidate.file(), size, modified, tombstone.sha256()));
+                        }
                         skipped++;
                         log.debug("跳过空白源文件: {}", candidate.path());
                     }
@@ -650,7 +671,7 @@ public class SourceSyncService {
         });
 
         try {
-            stateStore.save(new SourceStateStore.State(files, ignored));
+            persistState(files, ignored, snapshot.state().ignored());
         } catch (Exception e) {
             failed++;
             log.warn("保存目录导入状态失败: {}", e.toString());
@@ -663,6 +684,40 @@ public class SourceSyncService {
         log.info("目录导入完成: 发现={}, 新增={}, 更新={}, 跳过={}, 删除={}, 失败={}, 截断={}",
                 candidates.size(), indexed, updated, skipped, deleted, failed, truncated);
         return summary;
+    }
+
+    /**
+     * 保存本轮状态，并在 stateStore 监视器内合并本轮开始后并发写入的墓碑。
+     *
+     * <p>{@link #removeFromState(String)} 可能在整轮扫描期间落盘墓碑；若直接用扫描开始时的
+     * 快照覆盖，墓碑会丢失、手动删除的文件下一轮会被重新导入。基线（本轮开始时已存在的
+     * 墓碑）仍以本轮处理结果为准；只有新出现的墓碑被合并进来，并移除对应的文件条目。
+     *
+     * @param files           本轮文件状态
+     * @param ignored         本轮墓碑
+     * @param baselineIgnored 本轮开始时的墓碑（用于区分并发新增）
+     */
+    private void persistState(Map<String, SourceStateStore.FileState> files,
+            Map<String, SourceStateStore.IgnoredFile> ignored,
+            Map<String, SourceStateStore.IgnoredFile> baselineIgnored) {
+        synchronized (stateStore) {
+            SourceStateStore.Snapshot latest = stateStore.load();
+            if (!latest.present()) {
+                stateStore.save(new SourceStateStore.State(files, ignored));
+                return;
+            }
+            Map<String, SourceStateStore.FileState> mergedFiles = new LinkedHashMap<>(files);
+            Map<String, SourceStateStore.IgnoredFile> mergedIgnored = new LinkedHashMap<>(ignored);
+            for (Map.Entry<String, SourceStateStore.IgnoredFile> entry
+                    : latest.state().ignored().entrySet()) {
+                if (baselineIgnored.containsKey(entry.getKey())) {
+                    continue;
+                }
+                mergedFiles.remove(entry.getKey());
+                mergedIgnored.put(entry.getKey(), entry.getValue());
+            }
+            stateStore.save(new SourceStateStore.State(mergedFiles, mergedIgnored));
+        }
     }
 
     private SourceStateStore.Snapshot loadState() {
@@ -818,7 +873,7 @@ public class SourceSyncService {
      * @param skipped    跳过数（未变化/空白/超限/墓碑）
      * @param deleted    删除文档数（delete-missing=true）
      * @param failed     失败数
-     * @param truncated  是否因 max-files-per-scan 提前结束
+     * @param truncated  是否因单轮上限（max-files-per-scan）或线程中断提前结束
      */
     public record Summary(
             String startedAt,

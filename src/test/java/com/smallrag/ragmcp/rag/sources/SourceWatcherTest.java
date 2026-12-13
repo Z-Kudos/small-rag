@@ -8,12 +8,20 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardWatchEventKinds;
+import java.nio.file.WatchEvent;
+import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * @author zjk
@@ -77,6 +85,49 @@ class SourceWatcherTest {
             watcher.close();
             Thread.setDefaultUncaughtExceptionHandler(original);
         }
+    }
+
+    @Test
+    void overflowReRegistersConfiguredRoots() throws Exception {
+        Path root = Files.createDirectories(tempDir.resolve("notes"));
+        RagProperties.Sources sources = new RagProperties.Sources();
+        SourceWatcher watcher = new SourceWatcher(() -> {
+        });
+        WatchKey key = mock(WatchKey.class);
+        WatchEvent<?> overflow = mock(WatchEvent.class);
+        doReturn(StandardWatchEventKinds.OVERFLOW).when(overflow).kind();
+        when(key.pollEvents()).thenReturn(List.of(overflow));
+        when(key.reset()).thenReturn(true);
+        try (WatchService service = FileSystems.getDefault().newWatchService()) {
+            // 溢出“期间”新建的目录尚未注册 watch key
+            Path newDir = Files.createDirectories(root.resolve("newdir"));
+
+            boolean relevant = watcher.processWatchKey(key, service, sources,
+                    List.of(new SourceScanner.Root(root, "notes")));
+
+            assertThat(relevant).isTrue();
+            // 重新递归注册后，新目录里的变化必须能被感知
+            Files.writeString(newDir.resolve("x.md"), "X", StandardCharsets.UTF_8);
+            assertThat(service.poll(5, TimeUnit.SECONDS))
+                    .as("OVERFLOW 后应重新注册已配置根，补上新建目录").isNotNull();
+        }
+    }
+
+    @Test
+    void startAfterCloseDoesNotLeakWatchService() throws Exception {
+        Path root = Files.createDirectories(tempDir.resolve("notes"));
+        RagProperties.Sources sources = new RagProperties.Sources();
+        sources.setDirectories(root.toString());
+        SourceWatcher watcher = new SourceWatcher(() -> {
+        });
+        WatchService service = mock(WatchService.class);
+        watcher.close();
+
+        watcher.start(sources, service);
+
+        // 关闭是终态：之后的 start 不得留下线程，并应关闭传入的 service
+        verify(service).close();
+        assertThat(watcherThread()).isNull();
     }
 
     private static Thread watcherThread() {

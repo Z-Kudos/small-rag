@@ -1,24 +1,20 @@
 package com.smallrag.ragmcp.rag.edit;
 
-import com.smallrag.ragmcp.config.QdrantProperties;
 import com.smallrag.ragmcp.config.RagProperties;
 import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocument;
 import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import com.smallrag.ragmcp.rag.chunking.ChunkingService;
-import com.smallrag.ragmcp.rag.chunking.ChunkingSignature;
 import com.smallrag.ragmcp.rag.chunking.ChunkingStrategy;
 import com.smallrag.ragmcp.rag.chunking.TextChunk;
 import com.smallrag.ragmcp.rag.sources.SourceSyncService;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkSummary;
-import com.smallrag.ragmcp.rag.vectorstore.IndexNamespaces;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InOrder;
 import org.springframework.ai.embedding.EmbeddingModel;
 import tools.jackson.databind.ObjectMapper;
 
@@ -30,12 +26,9 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -84,7 +77,7 @@ class ChunkEditServiceTest {
                         "chunk_index", 1,
                         "chunk_count", 2))));
         service = new ChunkEditService(catalog, archive, ragService, chunkingService,
-                properties, new QdrantProperties(), new ObjectMapper(), sourceSyncService, activity);
+                new ObjectMapper(), sourceSyncService, activity);
     }
 
     @Test
@@ -112,38 +105,44 @@ class ChunkEditServiceTest {
         assertThat(json).contains("\"documentId\":\"doc-1\"")
                 .contains("\"chunkCount\":2");
         ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
-        verify(archive).save(anyString(), text.capture(), anyMap(), any());
+        verify(ragService).update(eq("doc-1"), text.capture(), eq(Map.of()));
         assertThat(text.getValue()).isEqualTo("0123456789ABCDEFGHIJXYZ");
-        verify(ragService).reindex("doc-1", "0123456789ABCDEFGHIJXYZ", Map.of());
     }
 
     @Test
-    void editWritesCurrentChunkSignatureToArchive() {
+    void editReceiptCarriesCurrentSignature() {
         archivedWith("0123456789ABCDEFGHIJKLMNOP");
+        when(ragService.currentSignature()).thenReturn("sig-current");
 
-        service.editChunk("p-2", "XYZ", null);
+        String json = service.editChunk("p-2", "XYZ", null);
 
-        String expected = ChunkingSignature.of(properties,
-                IndexNamespaces.of(properties, new QdrantProperties()));
-        // 先以 null 签名保存原文（失败时启动自愈可重切），重切成功后才标记当前签名
-        InOrder inOrder = inOrder(archive, ragService);
-        inOrder.verify(archive).save(eq("doc-1"), anyString(), anyMap(), isNull());
-        inOrder.verify(ragService).reindex(eq("doc-1"), anyString(), anyMap());
-        inOrder.verify(archive).markIndexed("doc-1", expected);
+        // 签名只从 RagService 单一入口读取，不在编辑服务里自行计算
+        assertThat(json).contains("\"chunkingSignature\":\"sig-current\"");
     }
 
     @Test
-    void editLeavesSignaturePendingWhenReindexFails() {
+    void editPropagatesUpdateFailure() {
         archivedWith("0123456789ABCDEFGHIJKLMNOP");
-        when(ragService.reindex(anyString(), anyString(), any()))
+        when(ragService.update(anyString(), anyString(), any()))
                 .thenThrow(new IllegalStateException("embedding down"));
 
         assertThatThrownBy(() -> service.editChunk("p-2", "XYZ", null))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("embedding down");
 
-        verify(archive).save(anyString(), anyString(), anyMap(), isNull());
-        verify(archive, never()).markIndexed(anyString(), anyString());
+        verify(ragService, never()).currentSignature();
+    }
+
+    @Test
+    void whitespaceOnlyReplacementDoesNotDeleteWholeDocument() {
+        archivedWith("KLMNOP");
+
+        service.editChunk("p-2", " ", null);
+
+        // 只有显式删空（replacement 为空）才整篇删除；替换成空白走普通重切
+        verify(ragService, never()).delete(anyString());
+        verify(sourceSyncService, never()).removeFromState(anyString());
+        verify(ragService).update(eq("doc-1"), eq(" "), anyMap());
     }
 
     @Test
@@ -155,7 +154,7 @@ class ChunkEditServiceTest {
         assertThat(json).contains("\"documentId\":\"doc-1\"")
                 .contains("deleted");
         ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
-        verify(archive).save(anyString(), text.capture(), anyMap(), any());
+        verify(ragService).update(eq("doc-1"), text.capture(), anyMap());
         assertThat(text.getValue()).isEqualTo("0123456789ABCDEFGHIJ");
     }
 
@@ -182,7 +181,7 @@ class ChunkEditServiceTest {
                         "parent_id", "doc-1#p0",
                         "parent_index", 0))));
         ChunkEditService parentService = new ChunkEditService(parentCatalog, archive, ragService,
-                chunkingService, properties, new QdrantProperties(), new ObjectMapper(), sourceSyncService, activity);
+                chunkingService, new ObjectMapper(), sourceSyncService, activity);
 
         assertThatThrownBy(() -> parentService.editChunk("pp-1", "改写", null))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -209,16 +208,16 @@ class ChunkEditServiceTest {
         ChunkCatalog catalog = catalogOf(List.of(new ChunkSummary("p-1", "ab cd", Map.of(
                 "doc_id", "doc-1", "chunk_type", "chunk"))));
         ChunkEditService editService = new ChunkEditService(catalog, archive, ragService, normalized,
-                properties, new QdrantProperties(), new ObjectMapper(), sourceSyncService, activity);
+                new ObjectMapper(), sourceSyncService, activity);
         when(archive.find("doc-1")).thenReturn(Optional.of(
                 new ArchivedDocument("doc-1", "ab   cd", Map.of(), "v0.0.5", null)));
-        when(ragService.reindex(anyString(), anyString(), any()))
+        when(ragService.update(anyString(), anyString(), any()))
                 .thenReturn(new RagService.IngestResult("doc-1", 1, 0));
 
         editService.editChunk("p-1", "XY", null);
 
         ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
-        verify(archive).save(anyString(), text.capture(), anyMap(), any());
+        verify(ragService).update(eq("doc-1"), text.capture(), anyMap());
         // 重切结果折叠了空白（"ab cd"），原文是 "ab   cd"：正则回退定位并整体替换
         assertThat(text.getValue()).isEqualTo("XY");
     }
@@ -230,7 +229,7 @@ class ChunkEditServiceTest {
         ChunkCatalog catalog = catalogOf(List.of(new ChunkSummary("p-1", "AAAAA", Map.of(
                 "doc_id", "doc-1", "chunk_type", "chunk"))));
         ChunkEditService editService = new ChunkEditService(catalog, archive, ragService, five,
-                properties, new QdrantProperties(), new ObjectMapper(), sourceSyncService, activity);
+                new ObjectMapper(), sourceSyncService, activity);
         when(archive.find("doc-1")).thenReturn(Optional.of(
                 new ArchivedDocument("doc-1", "AAAAAAAAAA", Map.of(), "v0.0.5", null)));
 
@@ -284,7 +283,7 @@ class ChunkEditServiceTest {
             assertThat(json).contains("\"documentId\":\"doc-1\"");
             // 嵌套调用复用外层租约，不得被内层释放
             assertThat(activity.isHeldByCurrentThread()).isTrue();
-            verify(ragService).reindex("doc-1", "0123456789ABCDEFGHIJXYZ", Map.of());
+            verify(ragService).update("doc-1", "0123456789ABCDEFGHIJXYZ", Map.of());
         } finally {
             activity.release(lease);
         }
@@ -328,7 +327,8 @@ class ChunkEditServiceTest {
     private void archivedWith(String text) {
         when(archive.find("doc-1")).thenReturn(Optional.of(
                 new ArchivedDocument("doc-1", text, Map.of(), "v0.0.5", null)));
-        when(ragService.reindex(anyString(), anyString(), any()))
+        when(ragService.update(anyString(), anyString(), any()))
                 .thenReturn(new RagService.IngestResult("doc-1", 2, 1));
+        when(ragService.currentSignature()).thenReturn("sig");
     }
 }

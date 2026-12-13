@@ -2,6 +2,7 @@ package com.smallrag.ragmcp.rag.chat;
 
 import com.smallrag.ragmcp.config.RagProperties;
 import com.smallrag.ragmcp.rag.RagService;
+import com.smallrag.ragmcp.rag.chunking.TextTruncation;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
@@ -219,15 +220,8 @@ public class ChatService {
         if (text == null) {
             return "";
         }
-        if (text.length() <= MAX_MESSAGE_CHARS) {
-            return text;
-        }
-        int end = MAX_MESSAGE_CHARS;
         // 不在代理对中间截断：否则历史里会留下未配对代理，序列化到 Chat API 可能被拒绝
-        if (Character.isLowSurrogate(text.charAt(end)) && Character.isHighSurrogate(text.charAt(end - 1))) {
-            end--;
-        }
-        return text.substring(0, end);
+        return TextTruncation.atCodePoint(text, MAX_MESSAGE_CHARS);
     }
 
     private static int totalChars(Deque<Message> history) {

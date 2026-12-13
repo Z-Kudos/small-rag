@@ -1,18 +1,15 @@
 package com.smallrag.ragmcp.rag.edit;
 
-import com.smallrag.ragmcp.config.QdrantProperties;
-import com.smallrag.ragmcp.config.RagProperties;
 import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocument;
 import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import com.smallrag.ragmcp.rag.chunking.ChunkingService;
-import com.smallrag.ragmcp.rag.chunking.ChunkingSignature;
 import com.smallrag.ragmcp.rag.chunking.TextChunk;
+import com.smallrag.ragmcp.rag.chunking.TextTruncation;
 import com.smallrag.ragmcp.rag.sources.SourceSyncService;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkSummary;
-import com.smallrag.ragmcp.rag.vectorstore.IndexNamespaces;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -30,9 +27,9 @@ import java.util.Optional;
  * 任何找不到对应位置的报错不会落盘。{@code expectedText} 非空时必须
  * 与当前 chunk 内容一致，防止 Agent 基于过期快照覆盖新内容。
  *
- * <p>归档先以 null 签名保存原文，重切成功后才回写当前切分签名：失败时启动自愈会整篇重切，
- * 成功时不会被再次重切。归档与重切在同一写租约内完成；重切失败时本次编辑报错，
- * 可用 {@code rag_update} 修复。
+ * <p>归档写入、重切与签名标记统一委托 {@link RagService#update}（先以 null 签名保存原文，
+ * 重切成功后才回写当前切分签名）：失败时启动自愈会整篇重切，成功时不会被再次重切。
+ * 归档与重切在同一写租约内完成；重切失败时本次编辑报错，可用 {@code rag_update} 修复。
  *
  * @author zjk
  */
@@ -45,8 +42,6 @@ public class ChunkEditService {
     private final DocumentArchive archive;
     private final RagService ragService;
     private final ChunkingService chunkingService;
-    private final RagProperties properties;
-    private final QdrantProperties qdrantProperties;
     private final ObjectMapper objectMapper;
     private final SourceSyncService sourceSyncService;
     private final IndexActivityGuard activity;
@@ -202,20 +197,17 @@ public class ChunkEditService {
         String rebuilt = archivedText.substring(0, spanStart) + replacement
                 + archivedText.substring(spanStart + spanLength);
 
-        if (rebuilt.isBlank()) {
-            // 删空后文档不再有任何 chunk：直接整篇删除，保持与 rag_delete 一致（含导入墓碑）
+        if (replacement.isEmpty() && rebuilt.isBlank()) {
+            // 显式删空最后一个片段：直接整篇删除，保持与 rag_delete 一致（含导入墓碑）。
+            // 仅把片段替换成空白字符不算删空：走普通重切，由切分校验提示调用方。
             ragService.delete(docId);
             sourceSyncService.removeFromState(docId);
             return new EditResult(docId, 0, 0, null);
         }
 
-        // 先以 null 签名保存原文：重切失败时启动自愈会按“未索引”整篇重切，
-        // 而不是误信当前签名跳过该文档
-        String signature = ChunkingSignature.of(properties, IndexNamespaces.of(properties, qdrantProperties));
-        archive.save(docId, rebuilt, archived.metadata(), null);
-        RagService.IngestResult reindex = ragService.reindex(docId, rebuilt, archived.metadata());
-        // 重切成功后才标记当前签名：该文档不会被启动自愈再次整篇重切
-        archive.markIndexed(docId, signature);
+        // 归档写入 + 重切 + 标记签名统一由 RagService.update 完成，避免两处协议分叉
+        RagService.IngestResult reindex = ragService.update(docId, rebuilt, archived.metadata());
+        String signature = ragService.currentSignature();
         return new EditResult(docId, reindex.chunkCount(), reindex.parentCount(), signature);
     }
 
@@ -351,23 +343,8 @@ public class ChunkEditService {
         if (text == null) {
             return "";
         }
-        String head = truncateAtCodePoint(text, 240);
+        String head = TextTruncation.atCodePoint(text, 240);
         String cleaned = head.replaceAll("\\s+", " ").strip();
-        return cleaned.length() <= 120 ? cleaned : truncateAtCodePoint(cleaned, 120) + "…";
-    }
-
-    /**
-     * 按码点边界截断：不在代理对中间切开（避免输出未配对代理，MCP JSON 序列化失败）。
-     */
-    private static String truncateAtCodePoint(String text, int max) {
-        if (text.length() <= max) {
-            return text;
-        }
-        int end = max;
-        if (Character.isLowSurrogate(text.charAt(end))
-                && Character.isHighSurrogate(text.charAt(end - 1))) {
-            end--;
-        }
-        return text.substring(0, end);
+        return cleaned.length() <= 120 ? cleaned : TextTruncation.atCodePoint(cleaned, 120) + "…";
     }
 }

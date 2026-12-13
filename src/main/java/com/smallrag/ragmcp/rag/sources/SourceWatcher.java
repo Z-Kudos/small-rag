@@ -32,9 +32,12 @@ import java.util.concurrent.TimeUnit;
 final class SourceWatcher {
 
     private final Runnable onFileChange;
+    /** start/close 共用：字段发布与关闭必须原子，避免关闭后 watcher 继续存活。 */
+    private final Object lifecycleLock = new Object();
 
     private volatile WatchService watchService;
     private volatile Thread watchThread;
+    private boolean closed;
 
     /**
      * @param onFileChange 防抖后的扫描触发回调
@@ -76,9 +79,18 @@ final class SourceWatcher {
             Thread thread = new Thread(() -> watchLoop(service, sources, roots),
                     "rag-source-watch");
             thread.setDaemon(true);
-            thread.start();
-            this.watchService = service;
-            this.watchThread = thread;
+            // 先发布字段再启动线程：否则并发 close() 可能读到 null，
+            // 既不关闭 service 也不中断线程，watcher 在关停后继续存活
+            synchronized (lifecycleLock) {
+                if (closed) {
+                    // 已在关闭之后启动：不再发布线程，直接关闭 service 避免 fd 泄漏
+                    closeWatcherService(service);
+                    return;
+                }
+                this.watchService = service;
+                this.watchThread = thread;
+                thread.start();
+            }
             log.info("目录导入文件 watcher 已启动: {} 个目录", roots.size());
         } catch (Exception e) {
             closeWatcherService(service);
@@ -90,13 +102,18 @@ final class SourceWatcher {
      * 关闭 watch service 并中断监听线程。
      */
     void close() {
-        WatchService service = watchService;
-        watchService = null;
+        WatchService service;
+        Thread thread;
+        synchronized (lifecycleLock) {
+            closed = true;
+            service = watchService;
+            watchService = null;
+            thread = watchThread;
+            watchThread = null;
+        }
         if (service != null) {
             closeWatcherService(service);
         }
-        Thread thread = watchThread;
-        watchThread = null;
         if (thread != null) {
             thread.interrupt();
         }
@@ -180,12 +197,18 @@ final class SourceWatcher {
         }
     }
 
-    private boolean processWatchKey(WatchKey key, WatchService service,
+    boolean processWatchKey(WatchKey key, WatchService service,
             RagProperties.Sources sources, List<SourceScanner.Root> roots) {
         boolean relevant = false;
         for (WatchEvent<?> event : key.pollEvents()) {
             if (event.kind() == StandardWatchEventKinds.OVERFLOW) {
+                // 溢出期间的事件已丢失：重新递归注册，补上溢出期间新建、尚未有 watch key 的目录
                 relevant = true;
+                for (SourceScanner.Root root : roots) {
+                    if (Files.isDirectory(root.path())) {
+                        registerRecursively(root.path(), service, sources, root.path());
+                    }
+                }
                 continue;
             }
             Path directory = (Path) key.watchable();

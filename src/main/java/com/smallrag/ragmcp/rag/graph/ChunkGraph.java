@@ -1,5 +1,6 @@
 package com.smallrag.ragmcp.rag.graph;
 
+import com.smallrag.ragmcp.rag.chunking.TextTruncation;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkSummary;
 import com.smallrag.ragmcp.rag.vectorstore.PointIds;
@@ -143,6 +144,7 @@ public final class ChunkGraph {
         List<Map<String, Object>> nodes = new ArrayList<>();
         List<Map<String, Object>> edges = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
+        Set<String> seenEdges = new LinkedHashSet<>();
         for (Map<String, Object> hit : hits) {
             Map<String, Object> metadata = hitMetadata(hit);
             if (metadata == null) {
@@ -166,13 +168,13 @@ public final class ChunkGraph {
             if (!docId.isBlank()) {
                 String docNodeId = "document:" + docId;
                 putNode(nodes, seen, Map.of("id", docNodeId, "type", "document", "doc_id", docId));
-                edges.add(Map.of("from", docNodeId, "to", id, "type", "contains"));
+                addEdge(edges, seenEdges, docNodeId, id, "contains");
                 String heading = stringField(metadata, "heading_path");
                 if (heading != null) {
                     String sectionId = sectionId(docId, heading);
                     putNode(nodes, seen, Map.of("id", sectionId, "type", "section",
                             "doc_id", docId, "heading_path", heading));
-                    edges.add(Map.of("from", sectionId, "to", id, "type", "section"));
+                    addEdge(edges, seenEdges, sectionId, id, "section");
                 }
             }
         }
@@ -183,6 +185,11 @@ public final class ChunkGraph {
 
     /**
      * 从 seed 出发扩展至多 depth 跳（无向邻接扩展），最多 maxNodes 个节点。
+     *
+     * <p><b>所有边都按无向邻接</b>：{@code contains} / {@code section} / {@code parent_of}
+     * 与 {@code links_to} 一视同仁，因此可以从链接目标文档反查到链接源 chunk。
+     * 按需路径 {@link #expandFromCatalog} 的 {@code links_to} 只顺正向（见其 Javadoc），
+     * 两者除“反向 links_to”外等价。
      *
      * @return 子图；seed 找不到时返回 empty
      */
@@ -248,6 +255,10 @@ public final class ChunkGraph {
      * <p>邻接：chunk → 文档 / 章节 / 父块（{@code findByPointId(parentPointUuid)}）；
      * 父块 chunk → 子块（{@link ChunkCatalog#findByParentId}）；文档 → 其 chunk；
      * 章节 → 同标题路径的 chunk；links_to → 目标文档节点。
+     *
+     * <p><b>links_to 只顺正向</b>（链接源 chunk → 目标文档），不反向遍历。这与
+     * {@link #expand} 的“所有边无向”不同：以链接目标为种子时，{@code expand} 能经反向
+     * links_to 到达链接源 chunk，本方法不能；除此之外两者的深度/上限与诱导子图一致。
      *
      * <p><b>残余全量扫描</b>：仅当访问到带 {@code links} 的 chunk 时，才懒构建一次
      * {@code source_path→docId} 索引（调用 {@code catalog.listChunks(null)} 全量枚举元数据，
@@ -718,6 +729,14 @@ public final class ChunkGraph {
         }
     }
 
+    /** 按 from|to|type 去重：重复命中不得让同一条边出现多次。 */
+    private static void addEdge(List<Map<String, Object>> edges, Set<String> seenEdges,
+            String from, String to, String type) {
+        if (seenEdges.add(from + "|" + to + "|" + type)) {
+            edges.add(Map.of("from", from, "to", to, "type", type));
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private static Map<String, Object> hitMetadata(Map<String, Object> hit) {
         Object metadata = hit.get("metadata");
@@ -733,9 +752,10 @@ public final class ChunkGraph {
             return "";
         }
         // 图构建会遍历全库 chunk：先截取前缀再归一化，避免为每个 chunk 复制整段正文
-        String head = text.length() <= maxChars * 2 ? text : text.substring(0, maxChars * 2);
+        String head = TextTruncation.atCodePoint(text, maxChars * 2);
         String cleaned = head.replaceAll("\\s+", " ").strip();
-        return cleaned.length() <= maxChars ? cleaned : cleaned.substring(0, maxChars) + "…";
+        return cleaned.length() <= maxChars
+                ? cleaned : TextTruncation.atCodePoint(cleaned, maxChars) + "…";
     }
 
     static String stringField(Map<String, Object> metadata, String key) {

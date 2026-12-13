@@ -70,6 +70,34 @@ class TagServiceTest {
     }
 
     @Test
+    void categoryIsStoredCanonicalLowercase() {
+        when(archive.find("doc-1")).thenReturn(Optional.of(new ArchivedDocument(
+                "doc-1", "原文", Map.of(), null, null)));
+
+        service.setTags("doc-1", null, "  Ops  ");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, String>> metadata = ArgumentCaptor.forClass(Map.class);
+        verify(ragService).update(anyString(), anyString(), metadata.capture());
+        // 归档与检索 payload / 统计使用同一规范形态
+        assertThat(metadata.getValue()).containsEntry("category", "ops");
+    }
+
+    @Test
+    void categoryCaseOnlyChangeDoesNotTriggerReindex() {
+        when(archive.find("doc-1")).thenReturn(Optional.of(new ArchivedDocument(
+                "doc-1", "原文", Map.of("category", "ops"), null, null)));
+        when(chunkCatalog.listChunks("doc-1")).thenReturn(List.of(
+                new ChunkSummary("c1", "子块", Map.of("chunk_type", "child"))));
+
+        RagService.IngestResult result = service.setTags("doc-1", null, "OPS");
+
+        // 归档已是规范形态：大小写不同的同义调用不得触发整篇重切
+        verify(ragService, never()).update(anyString(), anyString(), any());
+        assertThat(result.chunkCount()).isEqualTo(1);
+    }
+
+    @Test
     void unchangedTagsDoNotTriggerReindex() {
         when(archive.find("doc-1")).thenReturn(Optional.of(new ArchivedDocument(
                 "doc-1", "原文", Map.of("tags", "rag", "category", "ops"), null, null)));

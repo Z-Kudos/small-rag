@@ -163,12 +163,11 @@ class ChunkGraphTest {
         assertThat(fromCatalog.nodes()).extracting(ChunkGraph.GraphNode::id)
                 .containsExactlyInAnyOrderElementsOf(
                         fromFull.nodes().stream().map(ChunkGraph.GraphNode::id).toList());
-        for (String type : List.of("contains", "section", "parent_of")) {
+        // 正向 links_to 也参与等价：懒建 source_path 索引后两条路径必须给出同一批边
+        for (String type : List.of("contains", "section", "parent_of", "links_to")) {
             assertThat(edgesOf(fromCatalog, type))
                     .containsExactlyInAnyOrderElementsOf(edgesOf(fromFull, type));
         }
-        // links 边在按需路径上单独断言存在（懒建 source_path 索引后才产生）
-        assertThat(edgesOf(fromCatalog, "links_to")).isNotEmpty();
     }
 
     @Test
@@ -368,7 +367,7 @@ class ChunkGraphTest {
     }
 
     @Test
-    void fromSearchHitsDeduplicatesRepeatedNodes() {
+    void fromSearchHitsDeduplicatesRepeatedNodesAndEdges() {
         Map<String, Object> metadata = Map.of("doc_id", "docA");
         Map<String, Object> hit1 = Map.of("id", "p1", "text", "一", "metadata", metadata);
         Map<String, Object> hit2 = Map.of("id", "p2", "text", "二", "metadata", metadata);
@@ -379,6 +378,59 @@ class ChunkGraphTest {
         List<Map<String, Object>> nodes = (List<Map<String, Object>>) graph.get("nodes");
         assertThat(nodes).extracting(node -> node.get("id"))
                 .containsExactly("p1", "document:docA", "p2");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> edges = (List<Map<String, Object>>) graph.get("edges");
+        // 重复 hit 不得让 contains 边出现两次
+        assertThat(edges).extracting(edge -> edge.get("from") + "->" + edge.get("to"))
+                .containsExactly("document:docA->p1", "document:docA->p2");
+    }
+
+    @Test
+    void fromSearchHitsSnippetDoesNotSplitSurrogatePair() {
+        // 第 120 个 UTF-16 单元正好落在 emoji 的低代理上
+        String text = "a".repeat(119) + "😀" + "tail";
+        Map<String, Object> hit = Map.of("id", "p1", "text", text,
+                "metadata", Map.of("doc_id", "docA"));
+
+        Map<String, Object> graph = ChunkGraph.fromSearchHits(List.of(hit));
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> nodes = (List<Map<String, Object>>) graph.get("nodes");
+        String label = String.valueOf(nodes.get(0).get("label"));
+        assertThat(label).isEqualTo("a".repeat(119) + "…");
+        assertThat(label).doesNotContain("\uD83D");
+    }
+
+    @Test
+    void expandFromCatalogMatchesFullBuildExceptReverseLinksTo() {
+        List<ChunkSummary> chunks = graphSample();
+        ChunkGraph.BuildResult full = ChunkGraph.build(chunks);
+        String docBChunk = chunks.get(3).pointId();
+        String docAChildWithLink = chunks.get(1).pointId();
+
+        // 以链接目标文档的 chunk 为种子：只有全量 expand 的无向邻接能反向到达链接源 chunk
+        ChunkGraph.BuildResult fromFull =
+                ChunkGraph.expand(full, "chunk:" + docBChunk, 2, 100).orElseThrow();
+        ChunkGraph.BuildResult fromCatalog =
+                ChunkGraph.expandFromCatalog(catalogOf(chunks), "chunk:" + docBChunk, 2, 100).orElseThrow();
+
+        java.util.Set<String> fullIds = fromFull.nodes().stream()
+                .map(ChunkGraph.GraphNode::id).collect(java.util.stream.Collectors.toSet());
+        java.util.Set<String> catalogIds = fromCatalog.nodes().stream()
+                .map(ChunkGraph.GraphNode::id).collect(java.util.stream.Collectors.toSet());
+        // 差异方向固定且只由反向 links_to 造成：按需路径不多出任何节点
+        assertThat(catalogIds).isSubsetOf(fullIds);
+        assertThat(fullIds).contains(docAChildWithLink);
+        assertThat(catalogIds).doesNotContain(docAChildWithLink);
+        java.util.Set<String> onlyInFull = new java.util.HashSet<>(fullIds);
+        onlyInFull.removeAll(catalogIds);
+        assertThat(onlyInFull).containsExactly(docAChildWithLink);
+        // 边同理：除反向 links_to 边外逐项一致
+        assertThat(fromFull.edges()).containsAll(fromCatalog.edges());
+        List<ChunkGraph.GraphEdge> onlyInFullEdges = new java.util.ArrayList<>(fromFull.edges());
+        onlyInFullEdges.removeAll(fromCatalog.edges());
+        assertThat(onlyInFullEdges).containsExactly(new ChunkGraph.GraphEdge(
+                docAChildWithLink, "document:docB", "links_to"));
     }
 
     private static List<ChunkGraph.GraphEdge> edgesOf(ChunkGraph.BuildResult result, String type) {

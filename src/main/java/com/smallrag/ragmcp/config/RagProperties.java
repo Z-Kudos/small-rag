@@ -445,6 +445,9 @@ public class RagProperties {
          *
          * <p>label 是文档 id 的稳定命名空间：目录移动时保持 label 不变即可续用原文档 id。
          * 不写 label 时默认取目录名；label 重复会拒绝扫描。
+         *
+         * <p>第一个 {@code =} 之前不含路径分隔符时按 {@code label=path} 解析，因此相对路径
+         * 本身含 {@code =} 时必须写成 {@code ./a=b} 或绝对路径，否则会被误判为 label。
          */
         private String directories = "";
 

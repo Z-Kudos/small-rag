@@ -491,7 +491,10 @@ public class RagService {
         }
     }
 
-    String currentSignature() {
+    /**
+     * @return 当前切分配置的签名（归档标记与编辑回执共用的唯一来源）
+     */
+    public String currentSignature() {
         return documentReindexer.currentSignature();
     }
 

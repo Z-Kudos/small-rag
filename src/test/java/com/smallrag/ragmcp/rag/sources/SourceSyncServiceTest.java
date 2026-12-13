@@ -658,6 +658,81 @@ class SourceSyncServiceTest {
     }
 
     @Test
+    void tombstoneWrittenDuringSyncIsNotClobberedBySnapshotSave() throws Exception {
+        write(notes, "a.md", "AAA");
+        service.sync(false);
+        String documentId = SourceSyncService.documentIdFor("notes", "a.md");
+        SourceStateStore store =
+                org.mockito.Mockito.spy(new SourceStateStore(objectMapper, properties));
+        SourceStateStore.Snapshot initial = store.load();
+        SourceStateStore.IgnoredFile concurrentTombstone = new SourceStateStore.IgnoredFile(
+                documentId, "notes", notes.toString(), "a.md", 3, 1, "sha");
+        SourceStateStore.Snapshot concurrent = new SourceStateStore.Snapshot(
+                new SourceStateStore.State(Map.of(),
+                        Map.of("notes::a.md", concurrentTombstone)), true);
+        // 首读是扫描开始时的快照；保存前复查时并发 removeFromState 已写入墓碑
+        when(store.load()).thenReturn(initial, concurrent);
+        SourceSyncService racing = new SourceSyncService(ragService,
+                new DocumentArchive(objectMapper, properties), properties, store, guard);
+        try {
+            racing.sync(false);
+        } finally {
+            racing.shutdown();
+        }
+
+        ArgumentCaptor<SourceStateStore.State> saved =
+                ArgumentCaptor.forClass(SourceStateStore.State.class);
+        verify(store).save(saved.capture());
+        // 整轮扫描期间的墓碑不得被开始时的旧快照覆盖
+        assertThat(saved.getValue().ignored()).containsKey("notes::a.md");
+        assertThat(saved.getValue().files()).doesNotContainKey("notes::a.md");
+    }
+
+    @Test
+    void rejectedScheduleDoesNotUpdateLastTrigger() {
+        ScheduledExecutorService rejecting = mock(ScheduledExecutorService.class);
+        org.mockito.Mockito.doThrow(new java.util.concurrent.RejectedExecutionException())
+                .when(rejecting).execute(any());
+        SourceSyncService rejected = new SourceSyncService(ragService,
+                new DocumentArchive(objectMapper, properties), properties,
+                new SourceStateStore(objectMapper, properties), guard, rejecting);
+        try {
+            SourceSyncService.Accepted accepted = rejected.syncAsync(false);
+
+            assertThat(accepted.accepted()).isFalse();
+            // 调度失败时状态不得显示一个从未运行的触发
+            assertThat(rejected.status().lastTrigger()).isNull();
+        } finally {
+            rejected.shutdown();
+        }
+    }
+
+    @Test
+    void blankedTombstonedFileRefreshesStampButKeepsSha() throws Exception {
+        Path file = write(notes, "a.md", "AAA");
+        service.sync(false);
+        String documentId = SourceSyncService.documentIdFor("notes", "a.md");
+        service.removeFromState(documentId);
+        String originalSha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest("AAA".getBytes(StandardCharsets.UTF_8)));
+
+        Files.writeString(file, "", StandardCharsets.UTF_8);
+        Files.setLastModifiedTime(file, FileTime.fromMillis(
+                Files.getLastModifiedTime(file).toMillis() + 2_000));
+        service.sync(false);
+
+        SourceStateStore.IgnoredFile tombstone =
+                new SourceStateStore(objectMapper, properties).load().state()
+                        .ignored().get("notes::a.md");
+        assertThat(tombstone).isNotNull();
+        // 保留 sha（恢复原内容仍不重导），但刷新时间戳让下一轮直接跳过
+        assertThat(tombstone.sha256()).isEqualTo(originalSha);
+        assertThat(tombstone.modifiedMillis())
+                .isEqualTo(Files.getLastModifiedTime(file).toMillis());
+        assertThat(service.sync(false).skipped()).isEqualTo(1);
+    }
+
+    @Test
     void watcherTriggersScanOnFileChanges() throws Exception {
         properties.getSources().setScanOnStartup(false);
         properties.getSources().setScanIntervalSeconds(0);

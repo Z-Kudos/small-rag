@@ -367,6 +367,29 @@ class ChatServiceTest {
     }
 
     @Test
+    void failedTurnReleasesSessionForLruEviction() {
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        when(chatModel.call(any(Prompt.class)))
+                .thenReturn(response("FIRST"))
+                .thenThrow(new IllegalStateException("model down"))
+                .thenReturn(response("ANSWER"));
+
+        service.chat("s-fail", "KEEP-QUESTION", 3, null, null);
+        assertThatThrownBy(() -> service.chat("s-fail", "FAILED-QUESTION", 3, null, null))
+                .isInstanceOf(IllegalStateException.class);
+
+        // 撑满 LRU 上限：失败轮若泄漏 active 计数，s-fail 将永远无法被淘汰
+        for (int i = 0; i < ChatService.MAX_SESSIONS; i++) {
+            service.chat("o-" + i, "QUESTION-" + i, 3, null, null);
+        }
+        service.chat("s-fail", "AFTER", 3, null, null);
+
+        List<Prompt> prompts = capturedPrompts(ChatService.MAX_SESSIONS + 3);
+        assertThat(promptText(prompts.getLast())).doesNotContain("KEEP-QUESTION");
+    }
+
+    @Test
     void inUseSessionIsNotEvictedByLru() throws Exception {
         stubSearch(document("doc-1", "片段"));
         when(ragService.buildContext(any())).thenReturn("CTX");

@@ -103,15 +103,19 @@ public class RetentionCleanupService {
     }
 
     private void safeRun(Long ttlOverride) {
+        CleanupReport before = lastReport.get();
         try {
             CleanupReport report = cleanup(false, ttlOverride);
             if (report.expired() > 0 || report.failed() > 0 || report.skipped()) {
                 log.info("定时清理完成: {}", report);
             }
         } catch (Exception e) {
-            // cleanup 已在异常路径写入失败报告；这里兜底处理清理之外（如报告构造）的异常
-            lastReport.set(new CleanupReport(null, 0, 0, 0, 0, false, false,
-                    "清理失败: " + e.getMessage()));
+            // cleanup 已在异常路径写入带 cutoff/dryRun 的失败报告；只在它没写报告时兜底，
+            // 避免用信息更少的报告覆盖详细失败信息
+            if (lastReport.get() == before) {
+                lastReport.set(new CleanupReport(null, 0, 0, 0, 0, false, false,
+                        "清理失败: " + e.getMessage()));
+            }
             log.warn("定时清理异常: {}", e.toString());
         }
     }
@@ -133,8 +137,12 @@ public class RetentionCleanupService {
         }
 
         Instant cutoff = Instant.now().minusSeconds(ttlSeconds);
-        Optional<IndexActivityGuard.Lease> lease = activity.tryAcquire(IndexActivityGuard.RETENTION);
-        if (lease.isEmpty()) {
+        // 预演只读取归档快照、不做任何写入：不申请独占租约，避免阻塞真实写入，
+        // 也避免在重建进行时只能返回 skipped 而无法回答“现在会清理哪些文档”
+        Optional<IndexActivityGuard.Lease> lease = dryRun
+                ? Optional.empty()
+                : activity.tryAcquire(IndexActivityGuard.RETENTION);
+        if (!dryRun && lease.isEmpty()) {
             CleanupReport report = new CleanupReport(cutoff, 0, 0, 0, 0, dryRun, true,
                     "索引活动锁被占用（重建或目录导入进行中），跳过本轮清理");
             lastReport.set(report);
@@ -196,7 +204,7 @@ public class RetentionCleanupService {
                     "清理失败: " + e.getMessage()));
             throw e;
         } finally {
-            activity.release(lease.get());
+            lease.ifPresent(activity::release);
         }
     }
 
