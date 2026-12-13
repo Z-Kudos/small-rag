@@ -250,6 +250,24 @@ class ChunkingServiceTest {
                 .allSatisfy(chunk -> assertThat(chunk.metadata()).doesNotContainKey("links"));
     }
 
+    @Test
+    void linksMetadataIgnoresLinksInsideCode() {
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.RECURSIVE);
+        properties.setChunkSize(500);
+        properties.setChunkOverlap(0);
+
+        ChunkingService service = new ChunkingService(properties, mock(EmbeddingModel.class));
+        ChunkingService.ChunkingResult result = service.chunk(
+                "```markdown\n[a](a.md)\n```\n\n正文 [b](b.md)。", "doc-1");
+
+        assertThat(result.chunks()).isNotEmpty().allSatisfy(chunk -> assertThat(
+                String.valueOf(chunk.metadata().getOrDefault("links", "")))
+                .doesNotContain("a.md"));
+        assertThat(result.chunks()).anySatisfy(chunk -> assertThat(chunk.metadata())
+                .containsEntry("links", List.of("b.md")));
+    }
+
     private static float[] unitVector(double angleDegrees) {
         double radians = Math.toRadians(angleDegrees);
         return new float[] { (float) Math.cos(radians), (float) Math.sin(radians) };

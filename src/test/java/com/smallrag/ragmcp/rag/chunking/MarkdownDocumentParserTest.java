@@ -191,4 +191,139 @@ class MarkdownDocumentParserTest {
         assertThat(document.blocks()).extracting(Block::type)
                 .contains(BlockType.QUOTE, BlockType.HR);
     }
+
+    @Test
+    void indentedFrontMatterDelimiterDoesNotCloseFrontMatterEarly() {
+        // YAML block scalar 的内容行可以合法是缩进的 ---；关闭分隔符只认列 0
+        String markdown = """
+                ---
+                description: |
+                  ---
+                title: 标题
+                ---
+                正文。
+                """;
+
+        ParsedDocument document = MarkdownDocumentParser.parse(markdown, " > ", Map.of());
+
+        assertThat(document.sections()).isNotEmpty();
+        assertThat(document.sections()).allSatisfy(section -> assertThat(section.metadata())
+                .containsEntry("frontmatter_title", "标题")
+                .containsEntry("frontmatter_description", "---"));
+        assertThat(document.blocks()).noneMatch(block -> block.text().contains("title: 标题"));
+        assertThat(document.blocks()).anyMatch(block -> block.text().contains("正文。"));
+    }
+
+    @Test
+    void atxHeadingAllowsUpToThreeLeadingSpaces() {
+        // 标题不在文档首行，避免文档级 strip() 掩盖前导空格
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "前言。\n\n   ## 缩进标题\n\n正文。", " > ", Map.of());
+
+        assertThat(document.blocks())
+                .filteredOn(block -> block.type() == BlockType.HEADING)
+                .singleElement()
+                .satisfies(heading -> {
+                    assertThat(heading.headingLevel()).isEqualTo(2);
+                    assertThat(heading.headingText()).isEqualTo("缩进标题");
+                });
+        assertThat(document.sections()).anySatisfy(section -> assertThat(section.metadata())
+                .containsEntry("heading_path", "缩进标题"));
+    }
+
+    @Test
+    void fourSpaceIndentedHashLineStaysIndentedCode() {
+        ParsedDocument document = MarkdownDocumentParser.parse("段落。\n\n    # 注释不是标题", " > ", Map.of());
+
+        // ATX 只允许 0-3 个前导空格；4 空格仍是缩进代码
+        assertThat(document.blocks())
+                .filteredOn(block -> block.type() == BlockType.CODE)
+                .singleElement()
+                .satisfies(block -> assertThat(block.text()).contains("# 注释不是标题"));
+        assertThat(document.blocks()).noneMatch(block -> block.type() == BlockType.HEADING);
+    }
+
+    @Test
+    void tableStopsBeforeFollowingHeadingOrQuote() {
+        String markdown = """
+                | a | b |
+                | --- | --- |
+                | 1 | 2 |
+                # 标题 | 带管道
+                > 引用 | 带管道
+                """;
+
+        ParsedDocument document = MarkdownDocumentParser.parse(markdown, " > ", Map.of());
+
+        assertThat(document.blocks())
+                .filteredOn(block -> block.type() == BlockType.TABLE)
+                .singleElement()
+                .satisfies(block -> assertThat(block.text())
+                        .contains("| 1 | 2 |")
+                        .doesNotContain("标题")
+                        .doesNotContain("引用"));
+        assertThat(document.blocks()).anySatisfy(block -> {
+            assertThat(block.type()).isEqualTo(BlockType.HEADING);
+            assertThat(block.headingText()).isEqualTo("标题 | 带管道");
+        });
+        assertThat(document.blocks()).anyMatch(block -> block.type() == BlockType.QUOTE);
+    }
+
+    @Test
+    void tableRowFollowedByDashRuleStaysInTable() {
+        String markdown = """
+                | a | b |
+                | --- | --- |
+                | 1 | 2 |
+                ---
+                正文
+                """;
+
+        ParsedDocument document = MarkdownDocumentParser.parse(markdown, " > ", Map.of());
+
+        // 表格行后的 --- 是水平线，不能把表格行升级成 Setext 标题
+        assertThat(document.blocks())
+                .filteredOn(block -> block.type() == BlockType.TABLE)
+                .singleElement()
+                .satisfies(block -> assertThat(block.text()).contains("| 1 | 2 |"));
+        assertThat(document.blocks()).noneMatch(block -> block.type() == BlockType.HEADING);
+        assertThat(document.blocks()).anyMatch(block -> block.type() == BlockType.HR);
+    }
+
+    @Test
+    void fencedCodeKeepsOpeningFenceIndentation() {
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "段落。\n\n  ```java\n  int x = 1;\n  ```", " > ", Map.of());
+
+        assertThat(document.blocks())
+                .filteredOn(block -> block.type() == BlockType.CODE)
+                .singleElement()
+                .satisfies(block -> assertThat(block.text())
+                        .startsWith("  ```java")
+                        .contains("  int x = 1;"));
+    }
+
+    @Test
+    void mathBlockKeepsDelimiterIndentation() {
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "段落。\n\n  $$\n  x^2\n  $$", " > ", Map.of());
+
+        assertThat(document.blocks())
+                .filteredOn(block -> block.type() == BlockType.MATH)
+                .singleElement()
+                .satisfies(block -> assertThat(block.text())
+                        .startsWith("  $$")
+                        .contains("  x^2"));
+    }
+
+    @Test
+    void indentedCodeKeepsLineIndentationAndDropsTrailingBlankLines() {
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "段落。\n\n    first\n      second\n\n结尾。", " > ", Map.of());
+
+        assertThat(document.blocks())
+                .filteredOn(block -> block.type() == BlockType.CODE)
+                .singleElement()
+                .satisfies(block -> assertThat(block.text()).isEqualTo("    first\n      second"));
+    }
 }

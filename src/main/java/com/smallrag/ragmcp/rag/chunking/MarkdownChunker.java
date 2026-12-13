@@ -34,9 +34,10 @@ import java.util.stream.Collectors;
  */
 public final class MarkdownChunker {
 
-    public static final String FIELD_HEADING = "heading";
-    public static final String FIELD_HEADING_LEVEL = "heading_level";
-    public static final String FIELD_HEADING_PATH = "heading_path";
+    // 常量由结构层 MarkdownDocumentParser 拥有，这里保留公开别名供调用方使用
+    public static final String FIELD_HEADING = MarkdownDocumentParser.FIELD_HEADING;
+    public static final String FIELD_HEADING_LEVEL = MarkdownDocumentParser.FIELD_HEADING_LEVEL;
+    public static final String FIELD_HEADING_PATH = MarkdownDocumentParser.FIELD_HEADING_PATH;
 
     private MarkdownChunker() {
     }
@@ -444,7 +445,8 @@ public final class MarkdownChunker {
         if (oversized) {
             metadata.put("oversized_block", true);
         }
-        return new TextChunk(text.strip(), metadata);
+        // 只去尾部空白：代码块首行的缩进属于内容
+        return new TextChunk(text.stripTrailing(), metadata);
     }
 
     private static String joinBlocks(List<Block> blocks) {

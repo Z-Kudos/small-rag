@@ -357,6 +357,50 @@ class MarkdownChunkerTest {
     }
 
     @Test
+    void indentedAtxHeadingUpdatesHeadingPath() {
+        // 标题不在文档首行，避免文档级 strip() 掩盖前导空格
+        List<TextChunk> chunks = MarkdownChunker.chunk(
+                "前言。\n\n  ## 子标题\n\n正文。", 500, 0, " > ", Map.of());
+
+        assertThat(chunks).anySatisfy(chunk -> assertThat(chunk.metadata())
+                .containsEntry("heading", "子标题")
+                .containsEntry("heading_level", 2)
+                .containsEntry("heading_path", "子标题"));
+    }
+
+    @Test
+    void wikilinksMetadataIgnoresCode() {
+        List<TextChunk> chunks = MarkdownChunker.chunk(
+                "# 笔记\n\n`[[代码内]]` 与 [[真实]]。", 500, 0, " > ", Map.of());
+
+        assertThat(chunks).isNotEmpty()
+                .allSatisfy(chunk -> assertThat(
+                        String.valueOf(chunk.metadata().getOrDefault("wikilinks", "")))
+                        .isEqualTo("真实"));
+    }
+
+    @Test
+    void semanticChunkingKeepsIndentedCodeFirstLineIndentation() {
+        EmbeddingModel model = mock(EmbeddingModel.class);
+        when(model.embed(anyList())).thenAnswer(invocation -> {
+            List<String> texts = invocation.getArgument(0);
+            List<float[]> vectors = new ArrayList<>(texts.size());
+            for (int i = 0; i < texts.size(); i++) {
+                vectors.add(new float[] { 1f, 0f });
+            }
+            return vectors;
+        });
+
+        List<TextChunk> chunks = MarkdownChunker.chunkSemantic(
+                "段落。\n\n    first\n      second", 500, 0, " > ", Map.of(), model, 0.9, 0d, 64);
+
+        assertThat(chunks)
+                .filteredOn(chunk -> chunk.text().contains("first"))
+                .singleElement()
+                .satisfies(chunk -> assertThat(chunk.text()).isEqualTo("    first\n      second"));
+    }
+
+    @Test
     void percentileBreakpointFallsBackToAbsoluteThresholdWithoutAdjacentPairs() {
         EmbeddingModel embeddingModel = mock(EmbeddingModel.class);
         when(embeddingModel.embed(anyList())).thenAnswer(invocation -> {

@@ -10,10 +10,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
-import static com.smallrag.ragmcp.rag.chunking.MarkdownChunker.FIELD_HEADING;
-import static com.smallrag.ragmcp.rag.chunking.MarkdownChunker.FIELD_HEADING_LEVEL;
-import static com.smallrag.ragmcp.rag.chunking.MarkdownChunker.FIELD_HEADING_PATH;
-
 /**
  * Markdown 结构解析：YAML frontmatter、块级解析与按标题分节。
  *
@@ -24,7 +20,12 @@ import static com.smallrag.ragmcp.rag.chunking.MarkdownChunker.FIELD_HEADING_PAT
  */
 final class MarkdownDocumentParser {
 
-    private static final Pattern HEADING = Pattern.compile("^(#{1,6})\\s+(.*?)(?:\\s+#+)?\\s*$");
+    /** 标题元数据字段；结构层是唯一所有者，编排层反向引用。 */
+    static final String FIELD_HEADING = "heading";
+    static final String FIELD_HEADING_LEVEL = "heading_level";
+    static final String FIELD_HEADING_PATH = "heading_path";
+
+    private static final Pattern HEADING = Pattern.compile("^ {0,3}(#{1,6})\\s+(.*?)(?:\\s+#+)?\\s*$");
     private static final Pattern SETEXT_UNDERLINE = Pattern.compile("^\\s*(=+|-+)\\s*$");
     static final Pattern FENCE_START = Pattern.compile("^\\s*(`{3,}|~{3,})(.*)$");
     private static final Pattern LIST_ITEM = Pattern.compile("^(\\s*)([-*+]|\\d+[.)])\\s+(.*)$");
@@ -70,7 +71,8 @@ final class MarkdownDocumentParser {
 
         int end = -1;
         for (int i = 1; i < lines.length; i++) {
-            String line = lines[i].strip();
+            // 关闭分隔符必须在列 0：YAML block scalar 的内容行可以合法是缩进的 ---/...
+            String line = lines[i].stripTrailing();
             if ("---".equals(line) || "...".equals(line)) {
                 end = i;
                 break;
@@ -218,7 +220,8 @@ final class MarkdownDocumentParser {
                         break;
                     }
                 }
-                blocks.add(new Block(BlockType.CODE, String.join("\n", content).strip(), 0, null));
+                // 不 strip：代码的空白属于内容（首行缩进、块内空行都要保留）
+                blocks.add(new Block(BlockType.CODE, String.join("\n", content), 0, null));
                 continue;
             }
 
@@ -240,7 +243,7 @@ final class MarkdownDocumentParser {
                         break;
                     }
                 }
-                blocks.add(new Block(BlockType.MATH, String.join("\n", content).strip(), 0, null));
+                blocks.add(new Block(BlockType.MATH, String.join("\n", content), 0, null));
                 continue;
             }
 
@@ -272,7 +275,10 @@ final class MarkdownDocumentParser {
 
             if (isTableStart(lines, i)) {
                 List<String> content = new ArrayList<>();
-                while (i < lines.length && !lines[i].isBlank() && lines[i].contains("|")) {
+                content.add(lines[i].stripTrailing());
+                i++;
+                // 表格在空行或另一个块级结构处结束；否则 # 标题 | x、> 引用 | x 会被吞进表格
+                while (i < lines.length && !endsTable(lines, i) && lines[i].contains("|")) {
                     content.add(lines[i].stripTrailing());
                     i++;
                 }
@@ -351,7 +357,8 @@ final class MarkdownDocumentParser {
                     content.add(lines[i]);
                     i++;
                 }
-                blocks.add(new Block(BlockType.CODE, String.join("\n", content).strip(), 0, null));
+                // 保留缩进代码的原始行；只去掉块末尾用于分隔的空行
+                blocks.add(new Block(BlockType.CODE, joinCodeLines(content), 0, null));
                 continue;
             }
 
@@ -385,6 +392,36 @@ final class MarkdownDocumentParser {
         return lines[index].contains("|")
                 && index + 1 < lines.length
                 && TABLE_SEPARATOR.matcher(lines[index + 1]).matches();
+    }
+
+    /**
+     * 表格行序列的终止条件：空行或另一个块级结构。
+     *
+     * <p>与 {@link #isBlockStart} 的区别是不含 Setext 判定：表格行后的 {@code ---}
+     * 是水平线，不能把该表格行升级成 Setext 标题。
+     */
+    private static boolean endsTable(String[] lines, int index) {
+        String line = lines[index];
+        if (line.isBlank()) {
+            return true;
+        }
+        return FENCE_START.matcher(line).matches()
+                || HEADING.matcher(line).matches()
+                || line.strip().startsWith("$$")
+                || HORIZONTAL_RULE.matcher(line).matches()
+                || line.stripLeading().startsWith(">")
+                || LIST_ITEM.matcher(line).matches();
+    }
+
+    /**
+     * 拼接缩进代码行：保留每行原文（含缩进），只丢弃块末尾的空行。
+     */
+    private static String joinCodeLines(List<String> lines) {
+        int end = lines.size();
+        while (end > 0 && lines.get(end - 1).isBlank()) {
+            end--;
+        }
+        return String.join("\n", lines.subList(0, end));
     }
 
     /**

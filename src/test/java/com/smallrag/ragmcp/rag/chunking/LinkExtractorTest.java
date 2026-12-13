@@ -127,4 +127,44 @@ class LinkExtractorTest {
         assertThat(LinkExtractor.extractWikilinks(null)).isEmpty();
         assertThat(LinkExtractor.extractWikilinks("no links")).isEmpty();
     }
+
+    @Test
+    void ignoresLinksInsideFencedCode() {
+        String text = """
+                ```markdown
+                [a](a.md)
+                [[代码内笔记]]
+                ```
+
+                [b](b.md)
+                """;
+
+        assertThat(LinkExtractor.extract(text)).containsExactly("b.md");
+    }
+
+    @Test
+    void ignoresLinksInsideInlineCode() {
+        assertThat(LinkExtractor.extract("`[a](a.md)` 与 ``[[代码内]]`` 以及 [b](b.md)"))
+                .containsExactly("b.md");
+    }
+
+    @Test
+    void extractWikilinksIgnoresCode() {
+        assertThat(LinkExtractor.extractWikilinks("`[[a]]` 与 [[b]]")).containsExactly("b");
+    }
+
+    @Test
+    void extractsAngleBracketTarget() {
+        assertThat(LinkExtractor.extract("[a](<my doc.md>)")).containsExactly("my doc.md");
+    }
+
+    @Test
+    void extractsTargetWithBalancedParentheses() {
+        assertThat(LinkExtractor.extract("[a](foo(1).md)")).containsExactly("foo(1).md");
+    }
+
+    @Test
+    void extractsOuterLinkWhoseTextContainsNestedImage() {
+        assertThat(LinkExtractor.extract("[![img](x.png)](a.md)")).containsExactly("a.md");
+    }
 }

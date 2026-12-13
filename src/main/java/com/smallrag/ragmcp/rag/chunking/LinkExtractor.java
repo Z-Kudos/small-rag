@@ -24,9 +24,19 @@ public final class LinkExtractor {
     /** 单片段最多保留的链接数。 */
     private static final int MAX_LINKS = 32;
 
-    /** inline link：`[text](target "title")` 或 `[text](target)`。 */
+    /**
+     * inline link：`[text](target "title")` 或 `[text](target)`。
+     *
+     * <p>文本允许一层嵌套方括号（如 {@code [![img](x.png)](a.md)}）；目标支持
+     * CommonMark 的 {@code <my doc.md>} 尖括号形式与成对括号（如 {@code foo(1).md}）。
+     */
     private static final Pattern INLINE_LINK = Pattern.compile(
-            "\\[(?:[^\\]\\[]+)\\]\\(([^)\\s]{1,512})(?:\\s+\"[^\"]{0,512}\"\\s*)?\\)");
+            "\\[(?:[^\\[\\]]|\\[[^\\[\\]]*\\])*\\]\\(\\s*"
+                    + "(?:<([^<>\\n]{1,512})>|((?:[^()\\s]|\\([^()\\n]{0,512}\\)){1,512}))"
+                    + "(?:\\s+\"[^\"]{0,512}\"\\s*)?\\)");
+
+    /** 行内代码：等长反引号串包围的内容。 */
+    private static final Pattern INLINE_CODE = Pattern.compile("(`+)([^\\n]*?)\\1");
 
     /** wikilink：`[[target]]`、`[[target#anchor]]`、`[[target|alias]]`。 */
     private static final Pattern WIKILINK = Pattern.compile(
@@ -43,14 +53,16 @@ public final class LinkExtractor {
         if (text == null || text.isBlank()) {
             return List.of();
         }
+        String prose = withoutCode(text);
         Set<String> seen = new LinkedHashSet<>();
-        for (Matcher matcher = INLINE_LINK.matcher(text); matcher.find();) {
-            normalize(matcher.group(1), true).ifPresent(seen::add);
+        for (Matcher matcher = INLINE_LINK.matcher(prose); matcher.find();) {
+            String target = matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
+            normalize(target, true).ifPresent(seen::add);
             if (seen.size() >= MAX_LINKS) {
                 return List.copyOf(seen);
             }
         }
-        for (String target : extractWikilinks(text)) {
+        for (String target : wikilinks(prose)) {
             normalize(target, false).ifPresent(seen::add);
             if (seen.size() >= MAX_LINKS) {
                 return List.copyOf(seen);
@@ -61,8 +73,9 @@ public final class LinkExtractor {
 
     /**
      * 提取 wikilink 目标原文（{@code [[target]]}、{@code [[target#anchor]]}、{@code [[target|alias]]}
-     * 都取 target），按首次出现去重，不做归一化。切分器的 {@code wikilinks} 元数据与
-     * {@link #extract} 的 wikilink 部分共用此方法，保证两处只维护一份正则。
+     * 都取 target），按首次出现去重，不做归一化；围栏代码与行内代码内的 wikilink 不算。
+     * 切分器的 {@code wikilinks} 元数据与 {@link #extract} 的 wikilink 部分共用此方法，
+     * 保证两处只维护一份正则。
      *
      * @param text 片段正文，可为 null
      * @return 去重后的目标列表（保留顺序）；无 wikilink 时返回空列表
@@ -71,6 +84,10 @@ public final class LinkExtractor {
         if (text == null || text.isBlank()) {
             return List.of();
         }
+        return wikilinks(withoutCode(text));
+    }
+
+    private static List<String> wikilinks(String text) {
         Set<String> targets = new LinkedHashSet<>();
         for (Matcher matcher = WIKILINK.matcher(text); matcher.find();) {
             String target = matcher.group(1).strip();
@@ -79,6 +96,37 @@ public final class LinkExtractor {
             }
         }
         return List.copyOf(targets);
+    }
+
+    /**
+     * 去掉围栏代码块与行内代码：代码示例里的链接不是文档的真实链接。
+     *
+     * @param text 片段正文
+     * @return 仅保留正文的文本（行结构不变）
+     */
+    private static String withoutCode(String text) {
+        StringBuilder prose = new StringBuilder(text.length());
+        boolean inFence = false;
+        char fenceChar = 0;
+        int fenceLength = 0;
+        for (String line : text.split("\n", -1)) {
+            if (inFence) {
+                if (MarkdownDocumentParser.isFenceClose(line, fenceChar, fenceLength)) {
+                    inFence = false;
+                }
+                continue;
+            }
+            Matcher fence = MarkdownDocumentParser.FENCE_START.matcher(line);
+            if (fence.matches()) {
+                String marker = fence.group(1);
+                fenceChar = marker.charAt(0);
+                fenceLength = marker.length();
+                inFence = true;
+                continue;
+            }
+            prose.append(INLINE_CODE.matcher(line).replaceAll(" ")).append('\n');
+        }
+        return prose.toString();
     }
 
     /** 纯百分号解码：仅处理 %XX（UTF-8 字节序），保留 '+'，不做表单解码。 */
