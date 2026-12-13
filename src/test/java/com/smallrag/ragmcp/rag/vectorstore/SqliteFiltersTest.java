@@ -118,4 +118,43 @@ class SqliteFiltersTest {
         assertThat(SqliteFilters.matches(isNull, Map.of("tags", " "))).isFalse();
         assertThat(SqliteFilters.matches(isNull, Map.of("tags", "rag"))).isFalse();
     }
+
+    @Test
+    void ninOnArrayFieldIsTrueOnlyWhenNoElementMatches() {
+        Filter.Expression expression = new FilterExpressionBuilder().nin("tags", "rag").build();
+
+        assertThat(SqliteFilters.matches(expression, Map.of("tags", List.of("rag", "检索")))).isFalse();
+        assertThat(SqliteFilters.matches(expression, Map.of("tags", List.of("其他")))).isTrue();
+        assertThat(SqliteFilters.matches(expression, Map.of("tags", "rag"))).isFalse();
+        assertThat(SqliteFilters.matches(expression, Map.of())).isTrue();
+    }
+
+    @Test
+    void notAndOrComposeNestedExpressions() {
+        FilterExpressionBuilder builder = new FilterExpressionBuilder();
+        Filter.Expression expression = builder.and(
+                builder.not(builder.eq("chunk_type", "parent")),
+                builder.or(builder.eq("doc_id", "d1"), builder.eq("doc_id", "d2"))).build();
+
+        assertThat(SqliteFilters.matches(expression,
+                Map.of("chunk_type", "child", "doc_id", "d1"))).isTrue();
+        assertThat(SqliteFilters.matches(expression,
+                Map.of("chunk_type", "child", "doc_id", "d2"))).isTrue();
+        assertThat(SqliteFilters.matches(expression,
+                Map.of("chunk_type", "parent", "doc_id", "d1"))).isFalse();
+        assertThat(SqliteFilters.matches(expression,
+                Map.of("chunk_type", "child", "doc_id", "d3"))).isFalse();
+    }
+
+    @Test
+    void gteMatchesScalarAndAnyArrayElement() {
+        Filter.Expression expression = new Filter.Expression(Filter.ExpressionType.GTE,
+                new Filter.Key("score"), new Filter.Value(5));
+
+        assertThat(SqliteFilters.matches(expression, Map.of("score", 5))).isTrue();
+        assertThat(SqliteFilters.matches(expression, Map.of("score", 4))).isFalse();
+        assertThat(SqliteFilters.matches(expression, Map.of("score", List.of(1, 6)))).isTrue();
+        assertThat(SqliteFilters.matches(expression, Map.of("score", List.of(1, 2)))).isFalse();
+        assertThat(SqliteFilters.matches(expression, Map.of())).isFalse();
+    }
 }

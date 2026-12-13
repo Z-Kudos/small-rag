@@ -290,9 +290,18 @@ class ChatServiceTest {
     @Test
     void sameSessionCallsAreSerialized() throws Exception {
         stubSearch(document("doc-1", "片段"));
-        when(ragService.buildContext(any())).thenReturn("CTX");
         CountDownLatch firstEntered = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
+        CountDownLatch secondPreModel = new CountDownLatch(1);
+        CountDownLatch secondEntered = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger buildCalls = new java.util.concurrent.atomic.AtomicInteger();
+        // 第二次调用完成“检索 + 拼装”后只会阻塞在会话锁上：以此作为观察点，不靠 sleep 猜时机
+        when(ragService.buildContext(any())).thenAnswer(invocation -> {
+            if (buildCalls.incrementAndGet() == 2) {
+                secondPreModel.countDown();
+            }
+            return "CTX";
+        });
         java.util.concurrent.atomic.AtomicInteger concurrent = new java.util.concurrent.atomic.AtomicInteger();
         java.util.concurrent.atomic.AtomicInteger maxConcurrent =
                 new java.util.concurrent.atomic.AtomicInteger();
@@ -303,6 +312,8 @@ class ChatServiceTest {
                 if (firstEntered.getCount() > 0) {
                     firstEntered.countDown();
                     releaseFirst.await(5, TimeUnit.SECONDS);
+                } else {
+                    secondEntered.countDown();
                 }
                 return response("ANSWER");
             } finally {
@@ -317,9 +328,10 @@ class ChatServiceTest {
             assertThat(firstEntered.await(5, TimeUnit.SECONDS)).isTrue();
             Future<ChatService.ChatResult> second = pool.submit(
                     () -> service.chat("same-session", "Q-SECOND", 3, null, null));
+            assertThat(secondPreModel.await(5, TimeUnit.SECONDS)).isTrue();
 
-            // 同会话整轮互斥：第二次调用不得在第一次返回前进入模型
-            TimeUnit.MILLISECONDS.sleep(200);
+            // 同会话整轮互斥：第一次仍阻塞在模型调用中，第二次不得进入模型
+            assertThat(secondEntered.await(300, TimeUnit.MILLISECONDS)).isFalse();
             assertThat(maxConcurrent.get()).isEqualTo(1);
 
             releaseFirst.countDown();
@@ -329,7 +341,29 @@ class ChatServiceTest {
             releaseFirst.countDown();
             pool.shutdownNow();
         }
+        // 释放后第二次确实进入过模型，且从未与第一次并发
+        assertThat(secondEntered.getCount()).isZero();
         assertThat(maxConcurrent.get()).isEqualTo(1);
+    }
+
+    @Test
+    void modelFailureReleasesHistoryAndDoesNotRecordTheFailedTurn() {
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        when(chatModel.call(any(Prompt.class)))
+                .thenThrow(new IllegalStateException("model down"))
+                .thenReturn(response("ANSWER"));
+
+        assertThatThrownBy(() -> service.chat("s-1", "Q-FAILED", 3, null, null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("model down");
+
+        // 失败轮必须释放会话（active 计数归零、历史不写入），同一会话仍可继续
+        ChatService.ChatResult result = service.chat("s-1", "Q-SECOND", 3, null, null);
+
+        assertThat(result.answer()).isEqualTo("ANSWER");
+        List<Prompt> prompts = capturedPrompts(2);
+        assertThat(promptText(prompts.get(1))).contains("Q-SECOND").doesNotContain("Q-FAILED");
     }
 
     @Test

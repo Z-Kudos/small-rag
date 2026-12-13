@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -34,14 +35,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 分位数断点真实语料校准（仅手动运行，不进入常规测试生命周期）：
  *
  * <pre>
- * JAVA_HOME='D:\java\jdk-27.0.1.0.3' mvn test -Dtest=BreakpointPercentileCalibration -Dcalibrate=true
+ * JAVA_HOME=/opt/jdk/jdk25 mvn test -Dtest=BreakpointPercentileCalibration -Dcalibrate=true
  * </pre>
  *
  * <p>前置：本机已运行 OpenAI 兼容 Embedding 服务（如容器内 llama-server 或 Ollama），
  * 可用 {@code EMBEDDING_BASE_URL} / {@code EMBEDDING_MODEL} / {@code EMBEDDING_API_KEY} 覆盖默认值。
- * 语料取仓库内真实
- * Markdown 文档；对每个 breakpoint-percentile 输出块数与块大小分布，用于选定
- * 推荐默认值。
+ * 语料取仓库内的 Markdown 文档与 LICENSE 文本；对每个 breakpoint-percentile 输出块数与
+ * 块大小分布，用于选定推荐默认值。
  *
  * @author zjk
  */
@@ -75,8 +75,8 @@ class BreakpointPercentileCalibration {
                 })
                 .toList();
         long totalWeight = (long) documents.stream().mapToDouble(TextWeights::weight).sum();
-        System.out.printf("语料: %d 篇, 总量 %d 全宽字符当量%n", documents.size(), totalWeight);
-        System.out.printf("%-14s %8s %10s %10s %10s %10s %12s%n",
+        System.out.printf(Locale.ROOT, "语料: %d 篇, 总量 %d 全宽字符当量%n", documents.size(), totalWeight);
+        System.out.printf(Locale.ROOT, "%-14s %8s %10s %10s %10s %10s %12s%n",
                 "percentile", "chunks", "mean", "median", "p90", "max", "oversized");
 
         for (double percentile : PERCENTILES) {
@@ -98,12 +98,15 @@ class BreakpointPercentileCalibration {
             // 守卫断言：每档阈值都应切出非空块集（防止空语料/全跳过静默通过）
             assertThat(weights).as("percentile=%s 的块集不应为空", percentile).isNotEmpty();
             assertThat(weights).as("percentile=%s 应至少切出 10 块", percentile).hasSizeGreaterThanOrEqualTo(10);
-            double mean = weights.stream().mapToInt(Integer::intValue).average().orElse(0);
-            int median = weights.isEmpty() ? 0 : weights.get(weights.size() / 2);
-            int p90 = weights.isEmpty() ? 0 : weights.get((int) Math.max(0,
+            double mean = weights.stream().mapToInt(Integer::intValue).average().orElseThrow();
+            // 偶数样本取中间两数的平均，避免“上中位数”被误读
+            double median = weights.size() % 2 == 0
+                    ? (weights.get(weights.size() / 2 - 1) + weights.get(weights.size() / 2)) / 2.0
+                    : weights.get(weights.size() / 2);
+            int p90 = weights.get((int) Math.max(0,
                     Math.min(weights.size() - 1, Math.ceil(0.9 * weights.size()) - 1)));
-            int max = weights.isEmpty() ? 0 : weights.get(weights.size() - 1);
-            System.out.printf("%-14s %8d %10.0f %10d %10d %10d %12d%n",
+            int max = weights.getLast();
+            System.out.printf(Locale.ROOT, "%-14s %8d %10.0f %10.1f %10d %10d %12d%n",
                     percentile == 0d ? "0(绝对0.75)" : percentile,
                     weights.size(), mean, median, p90, max, oversized);
         }
@@ -111,8 +114,11 @@ class BreakpointPercentileCalibration {
 
     /**
      * 最小 EmbeddingModel 适配器：直接调用 OpenAI 兼容的 /v1/embeddings
-     * （llama.cpp llama-server / Ollama / 云端服务均可），避免为校准引入
-     * OpenAI SDK 客户端模块依赖。
+     * （llama.cpp llama-server / Ollama / 云端服务均可）。
+     *
+     * <p>这是只手动运行一次的校准工具，刻意不装配生产侧 Spring 上下文（不需要
+     * RagProperties / 向量库），因此手写最小 HTTP 客户端；响应会校验数量与 index 连续性，
+     * 避免向量错位后得出错误的分位数结论。
      */
     private static EmbeddingModel localOpenAiEmbeddingModel() {
         ObjectMapper mapper = new ObjectMapper();
@@ -145,7 +151,8 @@ class BreakpointPercentileCalibration {
                     payload.put("input", texts);
                     String body = mapper.writeValueAsString(payload);
                     HttpRequest request = HttpRequest.newBuilder()
-                            .uri(URI.create(BASE_URL + "/embeddings"))
+                            // 容忍 BASE_URL 末尾斜杠，避免拼出 //embeddings
+                            .uri(URI.create(BASE_URL.replaceAll("/+$", "") + "/embeddings"))
                             .header("Content-Type", "application/json")
                             .header("Authorization", "Bearer " + API_KEY)
                             .timeout(Duration.ofMinutes(5))
@@ -158,14 +165,33 @@ class BreakpointPercentileCalibration {
                                 + ": " + response.body());
                     }
                     JsonNode root = mapper.readTree(response.body());
+                    JsonNode data = root.get("data");
+                    if (data == null || !data.isArray()) {
+                        throw new IllegalStateException("Embedding 响应缺少 data 数组: "
+                                + response.body());
+                    }
                     Map<Integer, float[]> byIndex = new HashMap<>();
-                    for (JsonNode item : root.get("data")) {
+                    for (JsonNode item : data) {
+                        JsonNode index = item.get("index");
                         JsonNode vector = item.get("embedding");
+                        if (index == null || vector == null || !vector.isArray()) {
+                            throw new IllegalStateException("Embedding 响应条目缺少 index/embedding: "
+                                    + item);
+                        }
                         float[] values = new float[vector.size()];
                         for (int i = 0; i < vector.size(); i++) {
                             values[i] = vector.get(i).floatValue();
                         }
-                        byIndex.put(item.get("index").asInt(), values);
+                        byIndex.put(index.asInt(), values);
+                    }
+                    if (byIndex.size() != texts.size()) {
+                        throw new IllegalStateException("Embedding 返回数量与输入不一致: expected="
+                                + texts.size() + ", actual=" + byIndex.size());
+                    }
+                    for (int i = 0; i < texts.size(); i++) {
+                        if (!byIndex.containsKey(i)) {
+                            throw new IllegalStateException("Embedding 返回 index 不连续，缺少 " + i);
+                        }
                     }
                     List<Embedding> embeddings = byIndex.entrySet().stream()
                             .sorted(Map.Entry.comparingByKey())

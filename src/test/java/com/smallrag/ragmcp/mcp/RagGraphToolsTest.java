@@ -2,15 +2,17 @@ package com.smallrag.ragmcp.mcp;
 
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
-import com.smallrag.ragmcp.rag.vectorstore.ChunkSummary;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.List;
-import java.util.Map;
-import java.util.UUID;
+import java.util.HashSet;
+import java.util.Set;
 
+import static com.smallrag.ragmcp.mcp.ChunkCatalogFixture.CHILD_1_POINT;
+import static com.smallrag.ragmcp.mcp.ChunkCatalogFixture.CHILD_2_POINT;
+import static com.smallrag.ragmcp.mcp.ChunkCatalogFixture.PARENT_POINT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -22,78 +24,38 @@ import static org.mockito.Mockito.when;
  */
 class RagGraphToolsTest {
 
-    private static final String PARENT_ID = "doc-1#p0";
-    private static final String PARENT_POINT =
-            com.smallrag.ragmcp.rag.vectorstore.PointIds.parentPointUuid(PARENT_ID).toString();
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
     private RagService ragService;
-    private ChunkCatalog chunkCatalog;
     private RagGraphTools tools;
 
     @BeforeEach
     void setUp() {
         ragService = mock(RagService.class);
-        chunkCatalog = mock(ChunkCatalog.class);
-        when(chunkCatalog.listChunks(null)).thenReturn(sampleChunks());
-        when(chunkCatalog.listChunks("doc-1")).thenReturn(sampleChunks().stream()
-                .filter(chunk -> "doc-1".equals(chunk.metadata().get("doc_id"))).toList());
-        when(chunkCatalog.findByPointId(PARENT_POINT)).thenReturn(sampleChunks().stream()
-                .filter(chunk -> PARENT_POINT.equals(chunk.pointId())).findFirst());
-        when(chunkCatalog.findByParentId(PARENT_ID)).thenReturn(sampleChunks().stream()
-                .filter(chunk -> PARENT_ID.equals(chunk.metadata().get("parent_id"))).toList());
-        when(chunkCatalog.findByHeadingPath("doc-1", "指南 > 安装")).thenReturn(sampleChunks().stream()
-                .filter(chunk -> "doc-1".equals(chunk.metadata().get("doc_id"))
-                        && "指南 > 安装".equals(chunk.metadata().get("heading_path"))).toList());
-        tools = new RagGraphTools(ragService, chunkCatalog, new ObjectMapper());
-    }
-
-    private static List<ChunkSummary> sampleChunks() {
-        String p = PARENT_POINT;
-        return List.of(
-                new ChunkSummary(p, "父块正文内容在此", Map.of(
-                        "doc_id", "doc-1",
-                        "chunk_type", "parent",
-                        "parent_id", PARENT_ID,
-                        "parent_index", 0,
-                        "heading_path", "指南 > 安装",
-                        "source_path", "/data/sources/docs/a.md",
-                        "links", List.of("b.md"))),
-                new ChunkSummary(paul(p, "child-1"), "子块一内容", Map.of(
-                        "doc_id", "doc-1",
-                        "chunk_type", "child",
-                        "parent_id", PARENT_ID,
-                        "parent_index", 0,
-                        "chunk_index", 0,
-                        "heading_path", "指南 > 安装",
-                        "source_path", "/data/sources/docs/a.md")),
-                new ChunkSummary(paul(p, "child-2"), "子块二内容", Map.of(
-                        "doc_id", "doc-1",
-                        "chunk_type", "child",
-                        "parent_id", PARENT_ID,
-                        "parent_index", 0,
-                        "chunk_index", 1,
-                        "heading_path", "指南 > 安装",
-                        "source_path", "/data/sources/docs/a.md")),
-                new ChunkSummary(UUID.randomUUID().toString(), "另一篇文档的内容", Map.of(
-                        "doc_id", "doc-2",
-                        "chunk_type", "chunk",
-                        "chunk_index", 0,
-                        "source_path", "/data/sources/docs/b.md")));
-    }
-
-    private static String paul(String parent, String suffix) {
-        return UUID.nameUUIDFromBytes(("child:" + parent + ":" + suffix).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+        ChunkCatalog chunkCatalog = ChunkCatalogFixture.stub(mock(ChunkCatalog.class));
+        tools = new RagGraphTools(ragService, chunkCatalog, objectMapper);
     }
 
     @Test
-    void ragGraphExpandsFromDocumentSeed() {
-        // links_to 距离 seed 为 2（chunk → document），depth=1 只看本层
-        String json = tools.ragGraph("doc:doc-1", 2, null);
+    void ragGraphDepthControlsExpansionFrontier() throws Exception {
+        // doc:doc-1 种子：depth=0 只有种子节点；depth=1 展开该文档的 chunk；
+        // depth=2 才能经父块的 links_to 到达另一篇文档、并出现 section 节点
+        JsonNode depth0 = objectMapper.readTree(tools.ragGraph("doc:doc-1", 0, null));
+        assertThat(nodeIds(depth0)).containsExactly("document:doc-1");
+        assertThat(depth0.path("edges").size()).isZero();
 
-        assertThat(json).contains("\"edges\"")
-                .contains("contains")
-                .contains("parent_of")
-                .contains("links_to");
+        JsonNode depth1 = objectMapper.readTree(tools.ragGraph("doc:doc-1", 1, null));
+        assertThat(nodeIds(depth1)).containsExactlyInAnyOrder(
+                "document:doc-1", PARENT_POINT, CHILD_1_POINT, CHILD_2_POINT);
+        assertThat(edgeTypes(depth1)).contains("contains", "parent_of").doesNotContain("links_to");
+
+        JsonNode depth2 = objectMapper.readTree(tools.ragGraph("doc:doc-1", 2, null));
+        assertThat(edgeTypes(depth2)).contains("contains", "parent_of", "links_to", "section");
+        assertThat(nodeIds(depth2)).contains("document:doc-2");
+
+        // 越界 depth 由 ChunkGraph 钳制到 0..2
+        assertThat(objectMapper.readTree(tools.ragGraph("doc:doc-1", -1, null))).isEqualTo(depth0);
+        assertThat(objectMapper.readTree(tools.ragGraph("doc:doc-1", 99, null))).isEqualTo(depth2);
     }
 
     @Test
@@ -104,7 +66,7 @@ class RagGraphToolsTest {
         var nodes = root.path("nodes");
         // 全图 7 个节点，limit=3 必须恰好截断为 3 个
         assertThat(nodes.size()).isEqualTo(3);
-        var nodeIds = new java.util.HashSet<String>();
+        var nodeIds = new HashSet<String>();
         nodes.forEach(node -> nodeIds.add(node.path("id").stringValue()));
         // 边必须两端都在截断后的节点集合内，不能引用被截掉的节点
         assertThat(root.path("edges").size()).isPositive();
@@ -119,7 +81,7 @@ class RagGraphToolsTest {
         String json = tools.ragGraph("doc:不存在的文档-id", 1, null);
 
         // seed 未命中必须返回合法 JSON 且带回 seed（此前返回未拼接的字面量文本）
-        var node = new tools.jackson.databind.ObjectMapper().readTree(json);
+        var node = new ObjectMapper().readTree(json);
         assertThat(node.path("error").stringValue()).contains("不存在的文档-id");
     }
 
@@ -139,5 +101,17 @@ class RagGraphToolsTest {
         assertThat(tools.ragGraph("doc:missing", 1, null))
                 .contains("\"error\"")
                 .contains("seed 不匹配任何节点: doc:missing");
+    }
+
+    private static Set<String> nodeIds(JsonNode graph) {
+        Set<String> ids = new HashSet<>();
+        graph.path("nodes").forEach(node -> ids.add(node.path("id").stringValue()));
+        return ids;
+    }
+
+    private static Set<String> edgeTypes(JsonNode graph) {
+        Set<String> types = new HashSet<>();
+        graph.path("edges").forEach(edge -> types.add(edge.path("type").stringValue()));
+        return types;
     }
 }

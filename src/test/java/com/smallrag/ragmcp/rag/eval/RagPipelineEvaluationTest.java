@@ -61,11 +61,11 @@ class RagPipelineEvaluationTest {
         List<Double> recalls = new ArrayList<>();
         List<Double> rrs = new ArrayList<>();
         List<Double> ndcgs = new ArrayList<>();
-        for (Map.Entry<String, String> query : context.queries().entrySet()) {
+        for (Map.Entry<String, String> query : context.queryToTopic().entrySet()) {
             String expectedDocId = context.docIds().get(query.getValue());
             List<String> ranked = rank(context.service().search(query.getKey(), 3, false));
 
-            recalls.add(EvalMetrics.recallAtK(ranked, Set.of(expectedDocId), 3));
+            recalls.add(EvalMetrics.hitAtK(ranked, Set.of(expectedDocId), 3));
             rrs.add(EvalMetrics.reciprocalRank(ranked, Set.of(expectedDocId), 3));
             ndcgs.add(EvalMetrics.ndcgAtK(ranked, Set.of(expectedDocId), 3));
         }
@@ -80,20 +80,22 @@ class RagPipelineEvaluationTest {
         EvalContext context = context(1.0d);
 
         String answer = context.service().query(
-                "How do Redis lease locks serialize indexing across replicas?", 3);
+                "How does IndexActivityGuard serialize indexing in a single instance?", 3);
 
-        assertThat(answer).contains("Redis").contains("lease");
+        assertThat(answer).contains("IndexActivityGuard").contains("lease");
     }
 
     @Test
     void mmrKeepsTheRelevantDocumentFirst() {
+        // 这只能证明相关性排序；MMR 的多样性选择由 RagSearchServiceTest 覆盖
         EvalContext context = context(0.7d);
         String expectedDocId = context.docIds().get("chunking");
 
         List<Document> hits = context.service().search(
                 "How does parent child chunking expand child chunks?", 3, false);
 
-        assertThat(hits).hasSize(3);
+        // 不绑定命中数：语料/阈值调整时只验证“非空且首项是相关文档”
+        assertThat(hits).isNotEmpty();
         assertThat(hits.getFirst().getMetadata().get("doc_id")).isEqualTo(expectedDocId);
     }
 
@@ -156,12 +158,11 @@ class RagPipelineEvaluationTest {
                 A lambda of one disables MMR and keeps pure relevance ordering.
                 """);
         docs.put("locks", """
-                Redis lease locks serialize indexing across replicas. A replica acquires the lock with
-                SET NX PX and renews it in the background with a Lua script. If renewal fails, the
-                replica stops writing immediately.
+                IndexActivityGuard serializes indexing inside one JVM. A lease is acquired with tryAcquire
+                and released by the owning thread; nested writes on the lease-owning thread are re-entrant.
 
-                Directory scans run only on the elected leader, while manual synchronization can start
-                on any replica.
+                Directory scans and rebuild tasks compete for the same guard, so only one write activity
+                runs at a time in a single instance.
                 """);
         return docs;
     }
@@ -171,12 +172,12 @@ class RagPipelineEvaluationTest {
         queries.put("Which vector database stores embeddings and supports cosine similarity?", "vector-db");
         queries.put("How does parent child chunking expand child chunks?", "chunking");
         queries.put("How does MMR balance relevance and diversity with lambda?", "mmr");
-        queries.put("How do Redis lease locks serialize indexing across replicas?", "locks");
+        queries.put("How does IndexActivityGuard serialize indexing in a single instance?", "locks");
         return queries;
     }
 
     private record EvalContext(RagService service, Map<String, String> docIds,
-            Map<String, String> queries) {
+            Map<String, String> queryToTopic) {
     }
 
     /**

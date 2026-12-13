@@ -5,6 +5,7 @@ import com.smallrag.ragmcp.rag.chunking.MarkdownDocumentParser.BlockType;
 import com.smallrag.ragmcp.rag.chunking.MarkdownDocumentParser.ParsedDocument;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -114,8 +115,7 @@ class MarkdownDocumentParserTest {
     }
 
     @Test
-    void extractsFrontMatterMetadataAndExcludesItFromText() {
-        String markdown = """
+    void extractsFrontMatterMetadataAndExcludesItFromText() {        String markdown = """
                 ---
                 title: 测试笔记
                 tags: [rag, markdown]
@@ -136,5 +136,59 @@ class MarkdownDocumentParserTest {
                 .containsEntry("frontmatter_aliases", "知识库"));
         assertThat(document.blocks()).allSatisfy(block ->
                 assertThat(block.text()).doesNotContain("title: 测试笔记"));
+    }
+
+    @Test
+    void classifiesStructuralBlockTypes() {
+        String markdown = """
+                # 标题
+
+                - 列表项
+
+                > 引用
+
+                中间段落。
+
+                > [!NOTE]
+                > callout 内容
+
+                $$
+                x^2
+                $$
+
+                    indented code
+
+                ---
+
+                段落
+                """;
+
+        List<BlockType> types = MarkdownDocumentParser.parse(markdown, " > ", Map.of())
+                .blocks().stream().map(Block::type).toList();
+
+        // 区分度：块分支顺序被改坏（如列表/引用落入段落）时缺失对应类型
+        assertThat(types).contains(BlockType.HEADING, BlockType.LIST_ITEM, BlockType.QUOTE,
+                BlockType.CALLOUT, BlockType.MATH, BlockType.CODE, BlockType.HR,
+                BlockType.PARAGRAPH);
+    }
+
+    @Test
+    void setextUnderlineTakesPrecedenceOverHorizontalRule() {
+        ParsedDocument document = MarkdownDocumentParser.parse("标题行\n---\n正文", " > ", Map.of());
+
+        // “段落行 + ---”先按 Setext 二级标题解析，而不是段落 + 水平线
+        Block first = document.blocks().getFirst();
+        assertThat(first.type()).isEqualTo(BlockType.HEADING);
+        assertThat(first.headingLevel()).isEqualTo(2);
+        assertThat(first.headingText()).isEqualTo("标题行");
+    }
+
+    @Test
+    void quoteFollowedByDashStaysQuotePlusHorizontalRule() {
+        ParsedDocument document = MarkdownDocumentParser.parse("> 引用\n---\n正文", " > ", Map.of());
+
+        // 与 Setext 互斥的反例：引用行不是标题候选
+        assertThat(document.blocks()).extracting(Block::type)
+                .contains(BlockType.QUOTE, BlockType.HR);
     }
 }

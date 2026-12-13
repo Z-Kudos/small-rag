@@ -14,7 +14,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class TextChunkTest {
 
     @Test
-    void metadataIsImmutableButOrdered() {
+    void metadataMapIsShallowlyImmutableAndOrdered() {
+        // 只冻结顶层 Map：嵌套值不做防御性拷贝（见 TextChunk Javadoc）
         Map<String, Object> source = new LinkedHashMap<>();
         source.put("b", 1);
         source.put("a", 2);

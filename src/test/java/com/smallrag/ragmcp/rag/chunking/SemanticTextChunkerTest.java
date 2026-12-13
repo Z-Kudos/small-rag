@@ -253,4 +253,33 @@ class SemanticTextChunkerTest {
                 .hasMessageContaining("期望维度=2")
                 .hasMessageContaining("实际维度=1");
     }
+
+    @Test
+    void cosineHandlesNullEmptyMismatchedAndZeroVectors() {
+        // 区分度：删掉任一守卫（null/空/维度不一致/零向量）都会得到 NaN 或异常而不是 0
+        assertThat(SemanticTextChunker.cosine(null, new float[]{1f})).isZero();
+        assertThat(SemanticTextChunker.cosine(new float[]{1f}, null)).isZero();
+        assertThat(SemanticTextChunker.cosine(new float[]{}, new float[]{})).isZero();
+        assertThat(SemanticTextChunker.cosine(new float[]{1f, 0f}, new float[]{1f})).isZero();
+        assertThat(SemanticTextChunker.cosine(new float[]{0f, 0f}, new float[]{1f, 0f})).isZero();
+
+        assertThat(SemanticTextChunker.cosine(new float[]{1f, 0f}, new float[]{0f, 1f})).isZero();
+        assertThat(SemanticTextChunker.cosine(new float[]{1f, 0f}, new float[]{2f, 0f})).isEqualTo(1d);
+        assertThat(SemanticTextChunker.cosine(new float[]{1f, 0f}, new float[]{-1f, 0f})).isEqualTo(-1d);
+    }
+
+    @Test
+    void percentileInterpolatesAndHandlesBoundaries() {
+        assertThat(SemanticTextChunker.percentile(null, 0.5)).isNaN();
+        assertThat(SemanticTextChunker.percentile(List.of(), 0.5)).isNaN();
+        assertThat(SemanticTextChunker.percentile(List.of(7d), 0.9)).isEqualTo(7d);
+
+        List<Double> values = List.of(4d, 1d, 3d, 2d); // 排序后 1,2,3,4
+        assertThat(SemanticTextChunker.percentile(values, 0d)).isEqualTo(1d);
+        assertThat(SemanticTextChunker.percentile(values, 1d)).isEqualTo(4d);
+        // pos = 0.5 * 3 = 1.5 → 2 + (3 - 2) * 0.5
+        assertThat(SemanticTextChunker.percentile(values, 0.5)).isEqualTo(2.5d);
+        assertThat(SemanticTextChunker.percentile(values, -1d)).isEqualTo(1d);
+        assertThat(SemanticTextChunker.percentile(values, 2d)).isEqualTo(4d);
+    }
 }

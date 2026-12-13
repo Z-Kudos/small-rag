@@ -176,6 +176,28 @@ class QdrantDocumentPointsPortTest {
     }
 
     @Test
+    void fetchParentsBatchesRequestsAtPortBatchSize() throws Exception {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        when(client.retrieveAsync(anyString(), anyList(), eq(true), eq(true), isNull()))
+                .thenReturn(Futures.immediateFuture(List.of()));
+        QdrantDocumentPointsPort port = new QdrantDocumentPointsPort(client, properties);
+        Set<String> parentIds = new java.util.LinkedHashSet<>();
+        for (int i = 0; i < 501; i++) {
+            parentIds.add("doc-1#p" + i);
+        }
+
+        assertThat(port.fetchParents(parentIds)).isEmpty();
+
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        ArgumentCaptor<List<PointId>> batches = ArgumentCaptor.forClass((Class) List.class);
+        verify(client, org.mockito.Mockito.times(2)).retrieveAsync(
+                eq(properties.getCollectionName()), batches.capture(), eq(true), eq(true), isNull());
+        // 501 个父块按端口批量上限 500 分两批，不得一次请求全部
+        assertThat(batches.getAllValues()).extracting(List::size).containsExactly(500, 1);
+    }
+
+    @Test
     void findPointIdsConsumesAllPagesAndPassesOffset() throws Exception {
         QdrantClient client = mock(QdrantClient.class);
         QdrantProperties properties = new QdrantProperties();

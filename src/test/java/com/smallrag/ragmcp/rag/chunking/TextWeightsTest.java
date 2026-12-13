@@ -122,8 +122,7 @@ class TextWeightsTest {
     }
 
     @Test
-    void wideFormsAndExtendedRangesAreWide() {
-        // 全角形式只保留 0xFF01–0xFF60 与 0xFFE0–0xFFE6
+    void wideFormsAndExtendedRangesAreWide() {        // 全角形式只保留 0xFF01–0xFF60 与 0xFFE0–0xFFE6
         assertThat(TextWeights.weight("\uFF01")).isEqualTo(1.0);
         assertThat(TextWeights.weight("\uFF60")).isEqualTo(1.0);
         assertThat(TextWeights.weight("\uFFE0")).isEqualTo(1.0);
@@ -143,5 +142,33 @@ class TextWeightsTest {
         assertThat(TextWeights.weight("\uA97F")).isEqualTo(1.0);
         assertThat(TextWeights.weight("\uD7B0")).isEqualTo(1.0);
         assertThat(TextWeights.weight("\uD7FF")).isEqualTo(1.0);
+    }
+
+    @Test
+    void nullAndEmptyTextWeighZero() {
+        assertThat(TextWeights.weight(null)).isZero();
+        assertThat(TextWeights.weight("")).isZero();
+    }
+
+    @Test
+    void fitCharsRejectsOutOfRangeAndNonPositiveBudget() {
+        String text = "abc";
+
+        assertThat(TextWeights.fitChars(null, 1)).isZero();
+        assertThat(TextWeights.fitChars(text, -1)).isZero();
+        assertThat(TextWeights.fitChars(text, text.length(), 1)).isZero();
+        assertThat(TextWeights.fitChars(text, 0)).isZero();
+        assertThat(TextWeights.fitChars(text, 1, -0.5)).isZero();
+        assertThat(TextWeights.fitChars(text, 1, 0)).isZero();
+    }
+
+    @Test
+    void fitCharsBeforeClampsEndIndexAboveLength() {
+        String text = "😀a"; // 0.5 + 0.25
+
+        // 超长 endIndex 先钳制到 text.length()，语义与合法末尾一致
+        assertThat(TextWeights.fitCharsBefore(text, 100, 0.75)).isZero();
+        assertThat(TextWeights.fitCharsBefore(text, 100, 0.5)).isEqualTo(2);
+        assertThat(TextWeights.fitCharsBefore(text, 100, 0.25)).isEqualTo(2);
     }
 }

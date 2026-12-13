@@ -36,56 +36,8 @@ class RagRetrievalToolsTest {
     void setUp() {
         ragService = mock(RagService.class);
         chunkEditService = mock(ChunkEditService.class);
-        chunkCatalog = mock(ChunkCatalog.class);
-        when(chunkCatalog.listChunks(null)).thenReturn(sampleChunks());
-        when(chunkCatalog.listChunks("doc-1")).thenReturn(sampleChunks().stream()
-                .filter(chunk -> "doc-1".equals(chunk.metadata().get("doc_id"))).toList());
-        when(chunkCatalog.findByPointId(PARENT_POINT)).thenReturn(sampleChunks().stream()
-                .filter(chunk -> PARENT_POINT.equals(chunk.pointId())).findFirst());
-        when(chunkCatalog.findByParentId(PARENT_ID)).thenReturn(sampleChunks().stream()
-                .filter(chunk -> PARENT_ID.equals(chunk.metadata().get("parent_id"))).toList());
-        when(chunkCatalog.findByHeadingPath("doc-1", "指南 > 安装")).thenReturn(sampleChunks().stream()
-                .filter(chunk -> "doc-1".equals(chunk.metadata().get("doc_id"))
-                        && "指南 > 安装".equals(chunk.metadata().get("heading_path"))).toList());
+        chunkCatalog = ChunkCatalogFixture.stub(mock(ChunkCatalog.class));
         tools = new RagRetrievalTools(ragService, chunkEditService, chunkCatalog, new ObjectMapper());
-    }
-
-    private static List<ChunkSummary> sampleChunks() {
-        String p = PARENT_POINT;
-        return List.of(
-                new ChunkSummary(p, "父块正文内容在此", Map.of(
-                        "doc_id", "doc-1",
-                        "chunk_type", "parent",
-                        "parent_id", PARENT_ID,
-                        "parent_index", 0,
-                        "heading_path", "指南 > 安装",
-                        "source_path", "/data/sources/docs/a.md",
-                        "links", List.of("b.md"))),
-                new ChunkSummary(paul(p, "child-1"), "子块一内容", Map.of(
-                        "doc_id", "doc-1",
-                        "chunk_type", "child",
-                        "parent_id", PARENT_ID,
-                        "parent_index", 0,
-                        "chunk_index", 0,
-                        "heading_path", "指南 > 安装",
-                        "source_path", "/data/sources/docs/a.md")),
-                new ChunkSummary(paul(p, "child-2"), "子块二内容", Map.of(
-                        "doc_id", "doc-1",
-                        "chunk_type", "child",
-                        "parent_id", PARENT_ID,
-                        "parent_index", 0,
-                        "chunk_index", 1,
-                        "heading_path", "指南 > 安装",
-                        "source_path", "/data/sources/docs/a.md")),
-                new ChunkSummary(UUID.randomUUID().toString(), "另一篇文档的内容", Map.of(
-                        "doc_id", "doc-2",
-                        "chunk_type", "chunk",
-                        "chunk_index", 0,
-                        "source_path", "/data/sources/docs/b.md")));
-    }
-
-    private static String paul(String parent, String suffix) {
-        return UUID.nameUUIDFromBytes(("child:" + parent + ":" + suffix).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
     }
 
     @Test
@@ -172,12 +124,15 @@ class RagRetrievalToolsTest {
     }
 
     @Test
-    void editChunkDescriptionRejectsNull() throws Exception {
-        java.lang.reflect.Method method = RagRetrievalTools.class.getMethod(
-                "ragEditChunk", String.class, String.class, String.class);
+    void ragEditChunkPassesNullNewTextToServiceAndSurfacesItsRejection() {
+        // null 拒绝发生在服务层：工具只负责委托并把 IllegalArgumentException 收敛为 error JSON
+        org.mockito.Mockito.doThrow(new IllegalArgumentException("newText 不能为空"))
+                .when(chunkEditService).editChunk(PARENT_POINT, null, null);
 
-        assertThat(method.getAnnotation(org.springframework.ai.mcp.annotation.McpTool.class).description())
-                .contains("空串清空、null 拒绝");
+        String json = tools.ragEditChunk(PARENT_POINT, null, null);
+
+        assertThat(json).contains("newText 不能为空");
+        org.mockito.Mockito.verify(chunkEditService).editChunk(PARENT_POINT, null, null);
     }
 
     @Test

@@ -355,4 +355,25 @@ class MarkdownChunkerTest {
         assertThat(chunks).hasSize(1);
         assertThat(chunks.get(0).text()).contains("# 标题").contains("## 子标题");
     }
+
+    @Test
+    void percentileBreakpointFallsBackToAbsoluteThresholdWithoutAdjacentPairs() {
+        EmbeddingModel embeddingModel = mock(EmbeddingModel.class);
+        when(embeddingModel.embed(anyList())).thenAnswer(invocation -> {
+            List<String> texts = invocation.getArgument(0);
+            List<float[]> vectors = new ArrayList<>(texts.size());
+            for (String text : texts) {
+                vectors.add(text.contains("甲") ? new float[] { 1f, 0f } : new float[] { 0.5f, 0.866f });
+            }
+            return vectors;
+        });
+
+        // 水平线（vector=null）把甲乙隔开：没有相邻相似度样本 → 分位数模式回落到绝对阈值 0.75。
+        // cos(甲,乙)=0.5 < 0.75 → 断开。若回落缺失（阈值 NaN），比较恒为 false 会合并成一块。
+        List<TextChunk> chunks = MarkdownChunker.chunkSemantic(
+                "# 主题\n\n甲段落。\n\n---\n\n乙段落。",
+                800, 0, " > ", Map.of(), embeddingModel, 0.75d, 0.5d, 64);
+
+        assertThat(chunks).hasSize(2);
+    }
 }

@@ -129,8 +129,11 @@ class TextChunkerTest {
 
     @Test
     void overlapGreaterThanSizeFallsBackToTenPercent() {
-        assertThat(TextChunker.chunk("字".repeat(1000), 100, 200))
-                .hasSizeGreaterThan(1);
+        String text = "字".repeat(1000);
+        // 区分度：删除 10% 回落（overlap 保持 200）时块边界与块数都会不同，
+        // 旧断言 hasSizeGreaterThan(1) 在两种行为下都通过。
+        assertThat(TextChunker.chunk(text, 100, 200))
+                .isEqualTo(TextChunker.chunk(text, 100, 10));
     }
 
     @Test

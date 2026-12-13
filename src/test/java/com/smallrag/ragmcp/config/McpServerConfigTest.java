@@ -1,6 +1,7 @@
 package com.smallrag.ragmcp.config;
 
 import com.smallrag.ragmcp.rag.RagService;
+import com.smallrag.ragmcp.rag.chat.ChatService;
 import com.smallrag.ragmcp.rag.edit.ChunkEditService;
 import com.smallrag.ragmcp.rag.metadata.TagService;
 import com.smallrag.ragmcp.rag.retention.RetentionCleanupService;
@@ -9,6 +10,7 @@ import com.smallrag.ragmcp.rag.sources.SourceSyncService;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.mcp.annotation.McpTool;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.Arrays;
@@ -60,6 +62,27 @@ class McpServerConfigTest {
         assertThat(names).hasSize(23)
                 .contains("rag_set_tags", "rag_list_tags",
                         "rag_cleanup_expired", "rag_retention_status");
+    }
+
+    @Test
+    void chatRegistrationAddsTheTwentyFourthToolOnlyBehindItsCondition() throws Exception {
+        List<String> names = toolNames(
+                config.ragRetrievalTools(ragService, mock(ChunkEditService.class), chunkCatalog, objectMapper),
+                config.ragTaskTools(ragService, mock(ReindexTaskService.class), objectMapper),
+                config.ragSourceTools(ragService, mock(SourceSyncService.class), objectMapper),
+                config.ragGraphTools(ragService, chunkCatalog, objectMapper),
+                config.tagMcpTools(mock(TagService.class), objectMapper),
+                config.retentionMcpTools(mock(RetentionCleanupService.class), objectMapper),
+                config.ragChatMcpTools(mock(ChatService.class), objectMapper));
+
+        assertThat(names).hasSize(24).contains("rag_chat");
+        // 区分度：删掉 @ConditionalOnProperty 或改错 havingValue 时，下面断言失败
+        ConditionalOnProperty condition = McpServerConfig.class
+                .getMethod("ragChatMcpTools", ChatService.class, ObjectMapper.class)
+                .getAnnotation(ConditionalOnProperty.class);
+        assertThat(condition).isNotNull();
+        assertThat(condition.name()).containsExactly("rag.chat.enabled");
+        assertThat(condition.havingValue()).isEqualTo("true");
     }
 
     private static List<String> toolNames(Object... tools) {

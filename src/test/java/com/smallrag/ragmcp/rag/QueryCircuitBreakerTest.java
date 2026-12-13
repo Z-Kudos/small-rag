@@ -8,12 +8,18 @@ import java.time.Duration;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+/**
+ * {@link QueryCircuitBreaker} 的打开/半开/关闭状态迁移与诊断指标。
+ *
+ * @author zjk
+ */
 class QueryCircuitBreakerTest {
 
     @Test
     void opensAfterFailureThresholdAndFailsFast() {
         QueryCircuitBreaker breaker = new QueryCircuitBreaker(config(true));
 
+        assertThat(breaker.failureRate()).isEqualTo(-1f);
         assertThatThrownBy(() -> breaker.execute(failing()))
                 .isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> breaker.execute(failing()))
@@ -21,6 +27,8 @@ class QueryCircuitBreakerTest {
 
         assertThat(breaker.isOpen()).isTrue();
         assertThat(breaker.state()).isEqualTo("OPEN");
+        // 滑动窗口 2 次调用全部失败：失败率 100%
+        assertThat(breaker.failureRate()).isEqualTo(100f);
         assertThatThrownBy(() -> breaker.execute(failing()))
                 .isInstanceOf(QueryUnavailableException.class)
                 .hasMessageContaining("熔断");
@@ -41,6 +49,7 @@ class QueryCircuitBreakerTest {
 
         assertThat(breaker.execute(() -> "ok")).isEqualTo("ok");
         assertThat(breaker.state()).isEqualTo("DISABLED");
+        assertThat(breaker.failureRate()).isEqualTo(-1f);
         assertThatThrownBy(() -> breaker.execute(failing()))
                 .isInstanceOf(IllegalStateException.class);
     }
@@ -56,8 +65,9 @@ class QueryCircuitBreakerTest {
         assertThatThrownBy(() -> breaker.execute(failing())).isInstanceOf(IllegalStateException.class);
         assertThat(breaker.isOpen()).isTrue();
 
-        // 等待超过 waitDurationInOpenState：自动转入 HALF_OPEN，一次成功探测后关闭
-        Thread.sleep(250);
+        // 等待超过 waitDurationInOpenState：自动转入 HALF_OPEN，一次成功探测后关闭。
+        // 轮询状态而不是固定 sleep，CI 高负载下不会因睡不够而假失败。
+        awaitState(breaker, "HALF_OPEN");
 
         assertThat(breaker.execute(() -> "ok")).isEqualTo("ok");
         assertThat(breaker.isOpen()).isFalse();
@@ -91,6 +101,18 @@ class QueryCircuitBreakerTest {
         assertThatThrownBy(() -> breaker.execute(failing()))
                 .isInstanceOf(QueryUnavailableException.class)
                 .hasMessageContaining("自定义熔断提示");
+    }
+
+    /** 轮询等待熔断进入目标状态：固定 sleep 在高负载 CI 上可能睡不够。 */
+    private static void awaitState(QueryCircuitBreaker breaker, String expected) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (System.nanoTime() < deadline) {
+            if (expected.equals(breaker.state())) {
+                return;
+            }
+            Thread.sleep(10);
+        }
+        assertThat(breaker.state()).as("等待熔断状态 %s 超时", expected).isEqualTo(expected);
     }
 
     private static RagProperties.QueryBreaker config(boolean enabled) {

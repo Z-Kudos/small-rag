@@ -252,7 +252,26 @@ class RetentionCleanupServiceTest {
 
     @Test
     void statusIncludesStartupDelaySeconds() {
-        assertThat(service.status()).containsEntry("startupDelaySeconds", 120L);
+        // 显式配置值：断言 status() 的映射，而不是 RagProperties 的默认值
+        properties.getRetention().setStartupDelaySeconds(7);
+
+        assertThat(service.status()).containsEntry("startupDelaySeconds", 7L);
+    }
+
+    @Test
+    void onApplicationReadySchedulesImmediateCleanupWhenDelayIsZero() throws Exception {
+        properties.getRetention().setStartupDelaySeconds(0);
+        properties.getRetention().setScanIntervalSeconds(0);
+        when(archive.listSummaries()).thenReturn(List.of());
+
+        service.onApplicationReady();
+
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline && service.status().get("lastRun") == null) {
+            Thread.sleep(10);
+        }
+        assertThat(service.status().get("lastRun")).isNotNull();
+        service.shutdown();
     }
 
     @Test

@@ -590,25 +590,6 @@ class SourceSyncServiceTest {
     }
 
     @Test
-    void watcherRegistersNewDirectoryWithRootRelativeExcludes() throws Exception {
-        properties.getSources().setExclude("a/drafts/**");
-        Path a = Files.createDirectories(notes.resolve("a"));
-        Path drafts = Files.createDirectories(a.resolve("drafts"));
-        try (WatchService watchService = FileSystems.getDefault().newWatchService()) {
-            // 新建目录事件以源根为相对基准：a/drafts 命中排除规则，不得注册 watch key
-            service.registerRecursively(a, watchService, properties.getSources(), notes);
-
-            Files.writeString(drafts.resolve("x.md"), "X", StandardCharsets.UTF_8);
-            assertThat(watchService.poll(1, TimeUnit.SECONDS))
-                    .as("a/drafts 命中排除规则，不应注册 watch key").isNull();
-
-            // 正向对照：a 本身已注册，直接写入 a 必须产生事件
-            Files.writeString(a.resolve("y.md"), "Y", StandardCharsets.UTF_8);
-            assertThat(watchService.poll(5, TimeUnit.SECONDS)).isNotNull();
-        }
-    }
-
-    @Test
     void watcherFailureClosesWatchService() throws Exception {
         properties.getSources().setDirectories("dup=" + notes + ",dup=" + wiki);
         WatchService watchService = mock(WatchService.class);

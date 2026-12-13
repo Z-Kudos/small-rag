@@ -84,4 +84,41 @@ class ContextAssemblerTest {
         assertThat(new ContextAssembler(properties).buildContext(List.of(document)))
                 .isEqualTo(properties.getEmptyContextAnswer());
     }
+
+    @Test
+    void headTruncationWithoutAnchorKeepsPrefixWithinChunkBudget() {
+        RagProperties properties = new RagProperties();
+        properties.setMaxChunkChars(10);
+
+        String context = new ContextAssembler(properties)
+                .buildContext(List.of(document("字".repeat(100), null)));
+
+        // 无锚点：保留预算内的头部前缀（maxChunkChars-1 个全宽字符 + 省略号）
+        assertThat(context).isEqualTo("[1] " + "字".repeat(9) + "…\n");
+    }
+
+    @Test
+    void blankChunksAreSkippedWithoutConsumingBudgetOrNumbering() {
+        RagProperties properties = new RagProperties();
+
+        String context = new ContextAssembler(properties)
+                .buildContext(List.of(document("   ", null), document("正文", null)));
+
+        assertThat(context).isEqualTo("[1] 正文\n");
+    }
+
+    @Test
+    void entryWeightExactlyEqualToBudgetIsIncluded() {
+        RagProperties properties = new RagProperties();
+        // "[1] " (1.0) + "abc" (0.75) + 换行 (0.25) = 2.0：恰好等于预算时必须装入
+        properties.setMaxContextChars(2);
+        Document doc = document("abc", null);
+        assertThat(new ContextAssembler(properties).buildContext(List.of(doc)))
+                .isEqualTo("[1] abc\n");
+
+        // 少 1 个当量则装不下：回退空上下文提示
+        properties.setMaxContextChars(1);
+        assertThat(new ContextAssembler(properties).buildContext(List.of(doc)))
+                .isEqualTo(properties.getEmptyContextAnswer());
+    }
 }

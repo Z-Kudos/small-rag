@@ -262,6 +262,17 @@ class ChunkCatalogTest {
             return Futures.immediateFuture(
                     ScrollResponse.newBuilder().addAllResult(matching).build());
         });
+        when(client.retrieveAsync(anyString(), anyList(), eq(true), eq(false), isNull()))
+                .thenAnswer(invocation -> {
+                    @SuppressWarnings("unchecked")
+                    List<io.qdrant.client.grpc.Common.PointId> ids = invocation.getArgument(1);
+                    List<RetrievedPoint> matching = documents.stream()
+                            .filter(document -> ids.stream().anyMatch(id ->
+                                    id.getUuid().equals(document.getId())))
+                            .map(ChunkCatalogTest::qdrantPoint)
+                            .toList();
+                    return Futures.immediateFuture(matching);
+                });
         QdrantChunkCatalog qdrant = new QdrantChunkCatalog(client, new QdrantProperties());
 
         // 同一数据集、同一查询在两个后端得到相同的摘要（id/正文/metadata）
@@ -271,6 +282,11 @@ class ChunkCatalogTest {
                 .isEqualTo(sortedById(sqlite.listChunks("doc-1")));
         assertThat(sortedById(qdrant.findByParentId("doc-1#p0")))
                 .isEqualTo(sortedById(sqlite.findByParentId("doc-1#p0")));
+        assertThat(sortedById(qdrant.findByHeadingPath("doc-1", "指南 > 安装")))
+                .isEqualTo(sortedById(sqlite.findByHeadingPath("doc-1", "指南 > 安装")));
+        assertThat(qdrant.findByPointId(C1)).isEqualTo(sqlite.findByPointId(C1));
+        assertThat(qdrant.findByPointId(UUID.randomUUID().toString())).isEmpty();
+        assertThat(sqlite.findByPointId(UUID.randomUUID().toString())).isEmpty();
     }
 
     @Test

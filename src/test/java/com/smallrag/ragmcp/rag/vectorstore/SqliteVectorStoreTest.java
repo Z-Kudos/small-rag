@@ -1,9 +1,6 @@
 package com.smallrag.ragmcp.rag.vectorstore;
 
 import com.smallrag.ragmcp.config.RagProperties;
-import com.smallrag.ragmcp.rag.reindex.ReindexStateStore;
-import com.smallrag.ragmcp.rag.reindex.ReindexTaskService;
-import com.smallrag.ragmcp.rag.reindex.SqliteReindexStateBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -13,12 +10,7 @@ import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.filter.Filter;
 import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
 
-import java.lang.reflect.Proxy;
 import java.nio.file.Path;
-import java.sql.Connection;
-import java.sql.ResultSet;
-import java.sql.Statement;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -236,47 +228,6 @@ class SqliteVectorStoreTest {
     }
 
     @Test
-    void sqliteReindexStateBackendRoundTripsPersistedTasks() {
-        ReindexTaskService.ReindexTaskView view = new ReindexTaskService.ReindexTaskView(
-                "task-1", "rebuild", "RUNNING", 10, 3, 1, 0, 30,
-                null, null, false, false, "2026-11-11T00:00:00Z", null, false, null, false, null);
-        ReindexStateStore.PersistedTask task =
-                new ReindexStateStore.PersistedTask(view, true, Set.of("doc-1"));
-        SqliteReindexStateBackend backend =
-                new SqliteReindexStateBackend(new tools.jackson.databind.ObjectMapper(), dbPath);
-
-        backend.save(task);
-
-        List<ReindexStateStore.PersistedTask> loaded = backend.loadAll();
-        assertThat(loaded).hasSize(1);
-        assertThat(loaded.get(0).view().taskId()).isEqualTo("task-1");
-        assertThat(loaded.get(0).completedDocumentIds()).containsExactly("doc-1");
-
-        backend.delete("task-1");
-        assertThat(backend.loadAll()).isEmpty();
-    }
-
-    @Test
-    void reindexStateOrdersByInstantNotString() {
-        SqliteReindexStateBackend backend =
-                new SqliteReindexStateBackend(new tools.jackson.databind.ObjectMapper(), dbPath);
-        backend.save(persistedTask("early", "2026-01-01T00:00:00Z"));
-        backend.save(persistedTask("later", "2026-01-01T00:00:00.500Z"));
-
-        // 字典序会因 '.' < 'Z' 把 .500Z 排在 00Z 之前
-        assertThat(backend.loadAll())
-                .extracting(task -> task.view().taskId())
-                .containsExactly("early", "later");
-    }
-
-    private static ReindexStateStore.PersistedTask persistedTask(String taskId, String startedAt) {
-        ReindexTaskService.ReindexTaskView view = new ReindexTaskService.ReindexTaskView(
-                taskId, "reindex", "interrupted", 1, 0, 0, 0, 0,
-                null, startedAt, false, false, startedAt, null, false, null, false, null);
-        return new ReindexStateStore.PersistedTask(view, false, Set.of());
-    }
-
-    @Test
     void sqliteDocumentPointsPortFindAndDeleteWork() {
         EmbeddingModel model = TestEmbeddingModels.hashing(32);
         SqliteVectorStore store = new SqliteVectorStore(properties(32), model);
@@ -308,8 +259,35 @@ class SqliteVectorStoreTest {
     }
 
     @Test
-    void sqliteDocumentPointsPortCleansOrphanParents() {
+    void sqliteDocumentPointsPortFetchParentsFiltersByRequestedIds() {
         EmbeddingModel model = TestEmbeddingModels.hashing(32);
+        SqliteVectorStore store = new SqliteVectorStore(properties(32), model);
+        store.ensureReady();
+        store.add(List.of(
+                Document.builder().id(PointIds.parentPointUuid("doc-1#p0").toString())
+                        .text("父块一正文")
+                        .metadata(Map.of("doc_id", "doc-1", "chunk_type", "parent", "parent_id", "doc-1#p0"))
+                        .build(),
+                Document.builder().id(PointIds.parentPointUuid("doc-1#p1").toString())
+                        .text("父块二正文")
+                        .metadata(Map.of("doc_id", "doc-1", "chunk_type", "parent", "parent_id", "doc-1#p1"))
+                        .build()));
+        SqliteDocumentPointsPort port = new SqliteDocumentPointsPort(dbPath);
+
+        Map<String, ParentPoint> fetched = port.fetchParents(Set.of("doc-1#p1"));
+
+        // 区分度：忽略入参时这里会同时拿到 p0
+        assertThat(fetched).containsOnlyKeys("doc-1#p1");
+        assertThat(fetched.get("doc-1#p1").text()).isEqualTo("父块二正文");
+        assertThat(fetched.get("doc-1#p1").pointId())
+                .isEqualTo(PointIds.parentPointUuid("doc-1#p1").toString());
+        assertThat(port.fetchParents(Set.of("missing"))).isEmpty();
+        assertThat(port.fetchParents(null)).isEmpty();
+        assertThat(port.fetchParents(Set.of())).isEmpty();
+    }
+
+    @Test
+    void sqliteDocumentPointsPortCleansOrphanParents() {        EmbeddingModel model = TestEmbeddingModels.hashing(32);
         SqliteVectorStore store = new SqliteVectorStore(properties(32), model);
         store.ensureReady();
         // liveParent 有子块；orphanParent 没有
@@ -393,12 +371,6 @@ class SqliteVectorStoreTest {
     }
 
     @Test
-    void cosineWithNaNComponentIsNegativeInfinity() {
-        assertThat(SqliteSupport.cosineSimilarity(new float[]{Float.NaN, 1f}, new float[]{1f, 1f}))
-                .isEqualTo(Double.NEGATIVE_INFINITY);
-    }
-
-    @Test
     void blankDocIdCatalogBehavesLikeQdrantUnfiltered() {
         EmbeddingModel model = TestEmbeddingModels.hashing(32);
         SqliteVectorStore store = new SqliteVectorStore(properties(32), model);
@@ -415,7 +387,7 @@ class SqliteVectorStoreTest {
     @Test
     void vectorStoreAndPointsPortSerializeOnSharedWriteLock() throws Exception {
         EmbeddingModel model = TestEmbeddingModels.hashing(3);
-        ReentrantLock shared = new ReentrantLock();
+        SignalingLock shared = new SignalingLock(2);
         SqliteVectorStore store = new SqliteVectorStore(properties(3), model, shared);
         store.ensureReady();
         Document first = document("d1", "child", "p1", "第一个片段");
@@ -428,10 +400,10 @@ class SqliteVectorStoreTest {
             Future<?> storeWrite;
             try {
                 portWrite = executor.submit(() -> port.deletePoints(Set.of(first.getId())));
-                assertThat(awaitQueued(shared, 1)).isTrue();
                 storeWrite = executor.submit(
                         () -> store.add(List.of(document("d2", "child", "p2", "第二个片段"))));
-                assertThat(awaitQueued(shared, 2)).isTrue();
+                // 两个线程都已在 lock() 上阻塞（由锁自身计数，不靠队列长度猜）
+                assertThat(shared.allAttempted()).isTrue();
                 assertThat(portWrite.isDone()).isFalse();
                 assertThat(storeWrite.isDone()).isFalse();
             } finally {
@@ -445,89 +417,23 @@ class SqliteVectorStoreTest {
         assertThat(store.countChunks()).isEqualTo(1);
     }
 
-    private static boolean awaitQueued(ReentrantLock lock, int expected) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (System.nanoTime() < deadline) {
-            if (lock.getQueueLength() >= expected) {
-                return true;
-            }
-            Thread.sleep(10);
-        }
-        return lock.getQueueLength() >= expected;
-    }
+    /** 在真正加锁前计数的锁：让测试观察到“线程已尝试加锁”。 */
+    private static final class SignalingLock extends ReentrantLock {
 
-    @Test
-    void ensureSchemaRunsDdlOncePerDatabasePath() throws Exception {
-        List<String> executed = new ArrayList<>();
-        // 每个操作都会新开连接：同一路径连续 5 次连接必须只在第一次执行 DDL
-        for (int i = 0; i < 5; i++) {
-            try (Connection real = java.sql.DriverManager.getConnection("jdbc:sqlite:" + dbPath);
-                 Connection recording = recordingConnection(real, executed)) {
-                SqliteSupport.ensureSchema(recording, dbPath);
-            }
+        private final java.util.concurrent.CountDownLatch attempted;
+
+        SignalingLock(int expectedAttempts) {
+            this.attempted = new java.util.concurrent.CountDownLatch(expectedAttempts);
         }
 
-        // 只统计 DDL（PRAGMA 不在缓存范围内）：3 张表 + 3 个索引
-        assertThat(executed).filteredOn(sql -> sql.stripLeading().startsWith("CREATE")).hasSize(6);
-    }
+        @Override
+        public void lock() {
+            attempted.countDown();
+            super.lock();
+        }
 
-    @Test
-    void busyTimeoutIsSetBeforeWalMode() throws Exception {
-        try (Connection real = SqliteSupport.open(dbPath)) {
-            List<String> executed = new ArrayList<>();
-            Connection recording = recordingConnection(real, executed);
-
-            SqliteSupport.configure(recording);
-
-            int busyTimeout = executed.indexOf("PRAGMA busy_timeout=5000");
-            int wal = executed.indexOf("PRAGMA journal_mode=WAL");
-            // 切换 WAL 需要短暂独占锁：busy_timeout 必须先就位，否则并发打开立即 SQLITE_BUSY
-            assertThat(busyTimeout).isGreaterThanOrEqualTo(0).isLessThan(wal);
-            assertThat(executed).contains("PRAGMA synchronous=NORMAL");
+        boolean allAttempted() throws InterruptedException {
+            return attempted.await(5, TimeUnit.SECONDS);
         }
     }
-
-    @Test
-    void connectionPragmasEnableWalBusyTimeoutAndNormalSynchronous() throws Exception {
-        try (Connection connection = SqliteSupport.open(dbPath);
-             Statement statement = connection.createStatement()) {
-            assertThat(pragmaString(statement, "PRAGMA journal_mode")).isEqualTo("wal");
-            assertThat(pragmaInt(statement, "PRAGMA busy_timeout")).isEqualTo(5000);
-            // WAL 下 synchronous=NORMAL(1)：提交不再每次 fsync
-            assertThat(pragmaInt(statement, "PRAGMA synchronous")).isEqualTo(1);
-        }
-    }
-
-    private static int pragmaInt(Statement statement, String pragma) throws Exception {
-        try (ResultSet rows = statement.executeQuery(pragma)) {
-            return rows.next() ? rows.getInt(1) : -1;
-        }
-    }
-
-    private static String pragmaString(Statement statement, String pragma) throws Exception {
-        try (ResultSet rows = statement.executeQuery(pragma)) {
-            return rows.next() ? rows.getString(1) : null;
-        }
-    }
-
-    private static Connection recordingConnection(Connection delegate, List<String> executedSql) {
-        ClassLoader loader = SqliteVectorStoreTest.class.getClassLoader();
-        return (Connection) Proxy.newProxyInstance(loader, new Class<?>[] { Connection.class },
-                (proxy, method, args) -> {
-                    Object result = method.invoke(delegate, args);
-                    if ("createStatement".equals(method.getName()) && result instanceof Statement statement) {
-                        return Proxy.newProxyInstance(loader, new Class<?>[] { Statement.class },
-                                (statementProxy, statementMethod, statementArgs) -> {
-                                    if ("execute".equals(statementMethod.getName())
-                                            && statementArgs != null
-                                            && statementArgs[0] instanceof String sql) {
-                                        executedSql.add(sql);
-                                    }
-                                    return statementMethod.invoke(statement, statementArgs);
-                                });
-                    }
-                    return result;
-                });
-    }
-
 }

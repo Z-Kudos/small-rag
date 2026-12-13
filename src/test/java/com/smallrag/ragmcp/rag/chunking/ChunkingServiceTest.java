@@ -198,6 +198,58 @@ class ChunkingServiceTest {
         assertThat(result.chunks().get(1).text()).contains("丙段落");
     }
 
+    @Test
+    void fixedStrategyUsesPlainWindowChunkingIgnoringMarkdownStructure() {
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.FIXED);
+        properties.setChunkSize(8);
+        properties.setChunkOverlap(0);
+
+        ChunkingService service = new ChunkingService(properties, mock(EmbeddingModel.class));
+        ChunkingService.ChunkingResult result = service.chunk(
+                "# 标题\n\n段落内容一。\n\n- 列表项\n\n> 引用", "doc-1");
+
+        assertThat(result.parentCount()).isZero();
+        assertThat(result.chunks()).hasSizeGreaterThan(1);
+        assertThat(result.chunks()).allSatisfy(chunk -> {
+            assertThat(TextWeights.weight(chunk.text())).isLessThanOrEqualTo(8);
+            // 区分：FIXED 走纯滑窗，不产出 Markdown 结构元数据
+            assertThat(chunk.metadata())
+                    .containsEntry("chunk_type", "chunk")
+                    .doesNotContainKey("content_format")
+                    .doesNotContainKey("heading_path")
+                    .doesNotContainKey("markdown_block_types");
+        });
+    }
+
+    @Test
+    void linksMetadataIsExtractedIntoChunks() {
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.RECURSIVE);
+        properties.setChunkSize(500);
+        properties.setChunkOverlap(0);
+
+        ChunkingService service = new ChunkingService(properties, mock(EmbeddingModel.class));
+        ChunkingService.ChunkingResult result = service.chunk(
+                "参见 [设计](design.md) 与 [[笔记]]，外链 https://example.com 忽略。", "doc-1");
+
+        assertThat(result.chunks()).hasSize(1);
+        assertThat(result.chunks().getFirst().metadata())
+                .containsEntry("links", List.of("design.md", "笔记"));
+    }
+
+    @Test
+    void chunksWithoutLinksDoNotCarryLinksMetadata() {
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.RECURSIVE);
+
+        ChunkingService service = new ChunkingService(properties, mock(EmbeddingModel.class));
+        ChunkingService.ChunkingResult result = service.chunk("没有链接的正文。", "doc-1");
+
+        assertThat(result.chunks()).isNotEmpty()
+                .allSatisfy(chunk -> assertThat(chunk.metadata()).doesNotContainKey("links"));
+    }
+
     private static float[] unitVector(double angleDegrees) {
         double radians = Math.toRadians(angleDegrees);
         return new float[] { (float) Math.cos(radians), (float) Math.sin(radians) };

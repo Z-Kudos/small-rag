@@ -3,6 +3,7 @@ package com.smallrag.ragmcp.rag.vectorstore;
 import com.smallrag.ragmcp.config.QdrantProperties;
 import com.smallrag.ragmcp.config.RagProperties;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -81,5 +82,18 @@ class IndexNamespacesTest {
 
         assertThat(IndexNamespaces.of(properties, second))
                 .isNotEqualTo(IndexNamespaces.of(properties, first));
+    }
+
+    @Test
+    void sqliteNamespaceResolvesSymlinkedDirectory(@TempDir java.nio.file.Path tempDir) throws Exception {
+        java.nio.file.Path real = java.nio.file.Files.createDirectories(tempDir.resolve("real"));
+        java.nio.file.Files.createFile(real.resolve("smallrag.sqlite"));
+        java.nio.file.Path link = tempDir.resolve("link");
+        java.nio.file.Files.createSymbolicLink(link, real);
+        QdrantProperties qdrant = new QdrantProperties();
+
+        // 区分度：去掉 toRealPath 时两种拼写得到不同命名空间，触发多余的全量重切
+        assertThat(IndexNamespaces.of(sqlite(link.resolve("smallrag.sqlite").toString()), qdrant))
+                .isEqualTo(IndexNamespaces.of(sqlite(real.resolve("smallrag.sqlite").toString()), qdrant));
     }
 }

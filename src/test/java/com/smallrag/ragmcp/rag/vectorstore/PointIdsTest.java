@@ -50,8 +50,10 @@ class PointIdsTest {
 
     @Test
     void parentAndChunkNamespacesDoNotCollide() {
-        // 前缀不同：即使业务 id 与 (documentId, signature, index) 拼接结果相同也不相交
-        assertThat(PointIds.parentPointUuid("x"))
-                .isNotEqualTo(PointIds.chunkPointUuid("x", "", 0));
+        // 区分度：去掉前缀时两条 UUID 与无前缀输入完全相同
+        assertThat(PointIds.parentPointUuid("x")).isNotEqualTo(
+                UUID.nameUUIDFromBytes("x".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        assertThat(PointIds.chunkPointUuid("x", "", 0)).isNotEqualTo(
+                UUID.nameUUIDFromBytes("x::0".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
 }

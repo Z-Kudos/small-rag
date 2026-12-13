@@ -17,6 +17,7 @@ import org.springframework.ai.vectorstore.filter.Filter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -24,6 +25,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -181,6 +183,111 @@ class RagSearchServiceTest {
                 .contains("arch").doesNotContain("Arch");
         // 非 Parent-Child 策略也排除父块点（过滤与数据形态绑定）
         assertThat(request.getValue().getFilterExpression().toString()).contains("chunk_type");
+    }
+
+    @Test
+    void searchTopKIsClampedToConfiguredMaxAndFallsBackToDefault() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.FIXED);
+        properties.setMaxTopK(2);
+        properties.setDefaultTopK(1);
+        // 关闭 MMR，让 fetchTopK 只由 requestedTopK 决定（MMR 会放大候选）
+        properties.setMmrLambda(1d);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(
+                plainHit("甲", 0.9), plainHit("乙", 0.8), plainHit("丙", 0.7)));
+        RagSearchService service = searchService(vectorStore, properties,
+                new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+
+        assertThat(service.search("问题", 99, true, null, null)).hasSize(2);
+        ArgumentCaptor<SearchRequest> request = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(vectorStore).similaritySearch(request.capture());
+        assertThat(request.getValue().getTopK()).isEqualTo(2);
+
+        // null / 非正数回退默认 topK，再被 maxTopK 钳制
+        assertThat(service.search("问题", null, true, null, null)).hasSize(1);
+        assertThat(service.search("问题", -5, true, null, null)).hasSize(1);
+    }
+
+    @Test
+    void parentChildSearchFiltersChildrenAndExpandsWithMatchedTextAnchor() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        FakeDocumentPointsPort pointsPort = new FakeDocumentPointsPort();
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.PARENT_CHILD);
+        Document child = Document.builder()
+                .id(UUID.randomUUID().toString())
+                .text("指南 > 安装\n命中的子块")
+                .metadata(Map.of("chunk_type", "child", "parent_id", "doc-1#p0",
+                        "heading_path", "指南 > 安装"))
+                .score(0.9)
+                .build();
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(child));
+        pointsPort.parents = Map.of("doc-1#p0",
+                new ParentPoint("doc-1#p0", "uuid-1", "父块完整正文", null));
+        RagSearchService service = searchService(vectorStore, properties, pointsPort, mock(EmbeddingModel.class));
+
+        List<Document> results = service.search("问题", 2, true, null, null);
+
+        // 区分度：不按 parent_id 取回父块时，结果会是子块原文
+        assertThat(results).extracting(Document::getText).containsExactly("父块完整正文");
+        assertThat(results.getFirst().getMetadata()).containsEntry("matched_text", "命中的子块");
+        assertThat(pointsPort.fetchParentsCalls).containsExactly(Set.of("doc-1#p0"));
+
+        ArgumentCaptor<SearchRequest> request = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(vectorStore).similaritySearch(request.capture());
+        // Parent-Child 只召回子块
+        assertThat(request.getValue().getFilterExpression().toString()).contains("child");
+    }
+
+    @Test
+    void parentChildSearchFallsBackToChildTextWhenParentPointIsMissing() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.PARENT_CHILD);
+        Document child = Document.builder()
+                .id(UUID.randomUUID().toString())
+                .text("指南 > 安装\n命中的子块")
+                .metadata(Map.of("chunk_type", "child", "parent_id", "doc-1#p0"))
+                .score(0.9)
+                .build();
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(child));
+        RagSearchService service = searchService(vectorStore, properties,
+                new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+
+        List<Document> results = service.search("问题", 2, true, null, null);
+
+        // 父块 point 缺失（旧数据/取回失败）时回退子块原文，检索不中断
+        assertThat(results).extracting(Document::getText).containsExactly("指南 > 安装\n命中的子块");
+    }
+
+    @Test
+    void mmrEmbeddingFailureFallsBackToRelevanceOrder() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        EmbeddingModel embeddingModel = mock(EmbeddingModel.class);
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.FIXED);
+        properties.setMmrLambda(0.5);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(
+                plainHit("甲", 0.95), plainHit("乙", 0.94), plainHit("丙", 0.90)));
+        when(embeddingModel.embed(anyList())).thenThrow(new IllegalStateException("embedding down"));
+        RagSearchService service = searchService(vectorStore, properties,
+                new FakeDocumentPointsPort(), embeddingModel);
+
+        // 向量化失败：回退为输入的相关性顺序，而不是抛错或空结果
+        assertThat(service.search("问题", 2, true, null, null))
+                .extracting(Document::getText).containsExactly("甲", "乙");
+    }
+
+    @Test
+    void blankQueryShortCircuitsBeforeVectorSearch() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        RagSearchService service = searchService(vectorStore, properties,
+                new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+
+        assertThat(service.search("  ", 3, true, null, null)).isEmpty();
+        verifyNoInteractions(vectorStore);
     }
 
     private static Document childHit(String parentId, String text, double score) {

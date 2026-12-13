@@ -12,7 +12,9 @@ import java.util.Set;
  * 测试用内存实现 {@link DocumentPointsPort}：记录调用历史，可配置返回值。
  *
  * <p>null / 空集合语义与真实实现一致：{@code deletePoints(null)} 与
- * {@code deletePoints(Set.of())} 都是空操作（不触发配置的失败）。
+ * {@code deletePoints(Set.of())} 都是空操作（不触发配置的失败）；
+ * {@code findPointIds(null/空白)} 返回空集；{@code fetchParents(null/空集合)} 返回空 map，
+ * 其余情况只返回被请求的父块。所有入参都会记录，供测试断言调用方传值。
  *
  * @author zjk
  */
@@ -40,13 +42,20 @@ public final class FakeDocumentPointsPort implements DocumentPointsPort {
     public IllegalStateException cleanupFailure;
 
     public final List<Set<String>> deletedBatches = new ArrayList<>();
+
+    /** fetchParents 收到的 parentIds 调用顺序（null 原样记录，空集合记录为空集合）。 */
+    public final List<Set<String>> fetchParentsCalls = new ArrayList<>();
+
     public int cleanupCalls;
-    public int fetchParentsCalls;
 
     @Override
     public Optional<Set<String>> findPointIds(String docId) {
         findPointIdsCalls.add(docId);
-        if (docId != null && findPointIdsResults.containsKey(docId)) {
+        // 契约：null / 空白 docId 返回空集（不查库），不得回退到配置的默认结果
+        if (docId == null || docId.isBlank()) {
+            return Optional.of(Set.of());
+        }
+        if (findPointIdsResults.containsKey(docId)) {
             return findPointIdsResults.get(docId);
         }
         return findPointIdsResult;
@@ -75,7 +84,18 @@ public final class FakeDocumentPointsPort implements DocumentPointsPort {
 
     @Override
     public Map<String, ParentPoint> fetchParents(Set<String> parentIds) {
-        fetchParentsCalls++;
-        return parents == null ? Map.of() : Map.copyOf(parents);
+        fetchParentsCalls.add(parentIds == null ? null : new LinkedHashSet<>(parentIds));
+        // 契约：null / 空集合返回空 map；否则只返回被请求的父块
+        if (parentIds == null || parentIds.isEmpty() || parents == null) {
+            return Map.of();
+        }
+        Map<String, ParentPoint> requested = new LinkedHashMap<>();
+        for (String parentId : parentIds) {
+            ParentPoint parent = parents.get(parentId);
+            if (parent != null) {
+                requested.put(parentId, parent);
+            }
+        }
+        return Map.copyOf(requested);
     }
 }

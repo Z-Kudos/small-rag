@@ -58,13 +58,17 @@ class McpToolSupportTest {
 
     @Test
     void snippetNeverSplitsSurrogatePairAndRejectsNonPositiveLength() {
-        String text = "😀".repeat(20);
-        String snippet = McpToolSupport.snippet(text, 5);
-
-        assertThat(snippet).endsWith("…");
-        assertThat(snippet.codePoints().noneMatch(cp -> Character.isSurrogate((char) cp))).isTrue();
-        assertThat(McpToolSupport.snippet(text, 0)).isEmpty();
-        assertThat(McpToolSupport.snippet(text, -1)).isEmpty();
+        // 5 个 emoji（10 个 char）截到 5：第 5 个 char 是高代理项，必须回退一位
+        assertThat(McpToolSupport.snippet("😀".repeat(20), 5)).isEqualTo("😀😀…");
+        // 混合文本：截断点恰好落在代理对之后，前缀仍是完整码点
+        assertThat(McpToolSupport.snippet("😀".repeat(3) + "abcdef", 4)).isEqualTo("😀😀…");
+        assertThat(McpToolSupport.snippet("a   b\n\tc", 10)).isEqualTo("a b c");
+        assertThat(McpToolSupport.snippet("abc", 2)).isEqualTo("ab…");
+        assertThat(McpToolSupport.snippet("abc", 3)).isEqualTo("abc");
+        assertThat(McpToolSupport.snippet("😀".repeat(20), 5).codePoints()
+                .noneMatch(cp -> Character.isSurrogate((char) cp))).isTrue();
+        assertThat(McpToolSupport.snippet("😀".repeat(20), 0)).isEmpty();
+        assertThat(McpToolSupport.snippet("😀".repeat(20), -1)).isEmpty();
         assertThat(McpToolSupport.snippet(null, 10)).isEmpty();
     }
 }

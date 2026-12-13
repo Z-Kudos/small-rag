@@ -15,6 +15,8 @@ import java.nio.file.Path;
  * @author zjk
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@org.springframework.test.annotation.DirtiesContext(
+        classMode = org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 class SmallRagApplicationTest {
 
     @TempDir
@@ -23,6 +25,8 @@ class SmallRagApplicationTest {
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
         registry.add("rag.archive-dir", () -> tempDir.resolve("archive").toString());
+        // 没有真实 Qdrant：把初始化超时压到最小，避免冒烟测试每次空等 5 秒
+        registry.add("rag.qdrant.init-timeout-ms", () -> "1");
     }
 
     @Test

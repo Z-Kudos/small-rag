@@ -56,7 +56,7 @@ class RagQdrantContainerIT {
     private static EmbeddingModel embeddingModel;
 
     @TempDir
-    static Path archiveDir;
+    Path archiveDir;
 
     private RagService ragService;
 
@@ -85,11 +85,14 @@ class RagQdrantContainerIT {
 
     @AfterAll
     static void stopQdrant() {
-        if (client != null) {
-            client.close();
-        }
-        if (qdrant != null) {
-            qdrant.stop();
+        try {
+            if (client != null) {
+                client.close();
+            }
+        } finally {
+            if (qdrant != null) {
+                qdrant.stop();
+            }
         }
     }
 
@@ -132,6 +135,8 @@ class RagQdrantContainerIT {
         long second = upsertAndCount(documentId, text);
         long third = upsertAndCount(documentId, text);
 
+        // 切分/写入回归导致一个 point 都没写时，0==0==0 不能真空通过
+        assertThat(first).isPositive();
         assertThat(second).isEqualTo(first);
         assertThat(third).isEqualTo(first);
     }
@@ -157,6 +162,9 @@ class RagQdrantContainerIT {
         CleanupResult result = ragService.cleanupOrphans();
 
         assertThat(result.orphanParents()).isEqualTo(1);
+        // 用例名承诺 legacy 清理：只断言总数时，误删别的点又漏删 legacy 仍可能相等
+        assertThat(result.legacyPoints()).isEqualTo(1);
+        assertThat(result.parentPoints()).isPositive();
         assertThat(countPoints()).isEqualTo(before);
     }
 

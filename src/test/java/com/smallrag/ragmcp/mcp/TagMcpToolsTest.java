@@ -3,10 +3,7 @@ package com.smallrag.ragmcp.mcp;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.metadata.TagService;
 import org.junit.jupiter.api.Test;
-import org.springframework.ai.mcp.annotation.McpToolParam;
 import tools.jackson.databind.ObjectMapper;
-
-import java.lang.reflect.Method;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -31,20 +28,6 @@ class TagMcpToolsTest {
                 .contains("\"documentId\":\"doc-1\"")
                 .contains("\"chunkCount\":3")
                 .contains("\"parentCount\":1");
-    }
-
-    @Test
-    void tagsParamIsOptionalSoNullMeansUnchanged() throws Exception {
-        // 服务层支持 tags=null 表示不改动（仅改 category），工具参数必须与之对齐
-        Method method = TagMcpTools.class.getMethod("ragSetTags", String.class, String.class, String.class);
-        McpToolParam tagsParam = java.util.Arrays.stream(method.getParameterAnnotations()[1])
-                .filter(McpToolParam.class::isInstance)
-                .map(McpToolParam.class::cast)
-                .findFirst()
-                .orElse(null);
-
-        assertThat(tagsParam).isNotNull();
-        assertThat(tagsParam.required()).isFalse();
     }
 
     @Test

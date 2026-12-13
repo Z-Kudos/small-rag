@@ -31,6 +31,17 @@ class FakeDocumentPointsPortTest {
     }
 
     @Test
+    void findPointIdsReturnsEmptySetForNullOrBlankWithoutFallingBackToConfiguredResult() {
+        FakeDocumentPointsPort port = new FakeDocumentPointsPort();
+        port.findPointIdsResult = Optional.of(Set.of("stale"));
+
+        // 区分度：删掉 fake 的空值分支后，这里会拿到配置的 "stale" 或 Optional.empty
+        assertThat(port.findPointIds(null)).contains(Set.of());
+        assertThat(port.findPointIds("  ")).contains(Set.of());
+        assertThat(port.findPointIdsCalls).containsExactly(null, "  ");
+    }
+
+    @Test
     void deletePointsIgnoresNullAndEmptyLikeRealPorts() {
         FakeDocumentPointsPort port = new FakeDocumentPointsPort();
         port.deleteFailure = new IllegalStateException("backend down");
@@ -62,15 +73,32 @@ class FakeDocumentPointsPortTest {
     void fetchParentsRecordsCallsAndReturnsDefensiveCopy() {
         FakeDocumentPointsPort port = new FakeDocumentPointsPort();
         ParentPoint parent = new ParentPoint("doc-1#p0", "uuid-1", "父块正文", null);
-        port.parents = Map.of("doc-1#p0", parent);
+        // 可变 map：若 fake 直接返回字段，下面的“调用后修改字段”会污染返回值
+        port.parents = new java.util.LinkedHashMap<>(Map.of("doc-1#p0", parent));
 
         Map<String, ParentPoint> result = port.fetchParents(Set.of("doc-1#p0"));
+        port.parents.put("doc-2#p0", new ParentPoint("doc-2#p0", "uuid-2", "另一个父块", null));
 
-        assertThat(port.fetchParentsCalls).isEqualTo(1);
-        assertThat(result).containsEntry("doc-1#p0", parent);
-        // 区分度：直接返回字段时调用方可修改 fake 状态
-        assertThatThrownBy(() -> result.put("x", parent))
-                .isInstanceOf(UnsupportedOperationException.class);
-        assertThat(port.parents).containsOnlyKeys("doc-1#p0");
+        assertThat(port.fetchParentsCalls).containsExactly(Set.of("doc-1#p0"));
+        assertThat(result).containsOnlyKeys("doc-1#p0");
+        // 区分度：直接返回字段时，result 会看到上面新增的 doc-2#p0
+        assertThat(result.get("doc-2#p0")).isNull();
+    }
+
+    @Test
+    void fetchParentsFiltersByRequestedIdsAndTreatsNullOrEmptyAsEmptyMap() {
+        FakeDocumentPointsPort port = new FakeDocumentPointsPort();
+        ParentPoint first = new ParentPoint("doc-1#p0", "uuid-1", "父块一", null);
+        ParentPoint second = new ParentPoint("doc-1#p1", "uuid-2", "父块二", null);
+        port.parents = Map.of("doc-1#p0", first, "doc-1#p1", second);
+
+        // 区分度：不按入参过滤时，下面两个断言都会拿到全部父块
+        assertThat(port.fetchParents(Set.of("doc-1#p0"))).containsOnlyKeys("doc-1#p0");
+        assertThat(port.fetchParents(Set.of("doc-1#p1"))).containsOnlyKeys("doc-1#p1");
+        assertThat(port.fetchParents(Set.of("missing"))).isEmpty();
+        assertThat(port.fetchParents(null)).isEmpty();
+        assertThat(port.fetchParents(Set.of())).isEmpty();
+        assertThat(port.fetchParentsCalls).containsExactly(
+                Set.of("doc-1#p0"), Set.of("doc-1#p1"), Set.of("missing"), null, Set.of());
     }
 }

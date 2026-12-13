@@ -4,6 +4,8 @@ import com.smallrag.ragmcp.rag.chunking.MarkdownDocumentParser.Block;
 import com.smallrag.ragmcp.rag.chunking.MarkdownDocumentParser.BlockType;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -23,63 +25,79 @@ class OversizedBlockSplitterTest {
         assertThat(pieces).isNotEmpty();
         assertThat(pieces).allSatisfy(piece -> {
             assertThat(piece).isNotBlank();
-            assertThat(piece.length()).isLessThanOrEqualTo(120);
+            // 用切分器自己的度量断言上限，而不是 UTF-16 长度
+            assertThat(TextWeights.weight(piece)).isLessThanOrEqualTo(120);
         });
     }
 
     @Test
-    void oversizedTableSlicesRepeatHeaderRow() {
-        String table = "| 名称 | 值 |\n| --- | --- |\n"
+    void oversizedTableSlicesRepeatHeaderRowAndKeepEverySourceRow() {
+        String header = "| 名称 | 值 |\n| --- | --- |";
+        String table = header + "\n"
                 + "| alpha | 1 |\n| beta | 2 |\n| gamma | 3 |";
 
         List<String> pieces = OversizedBlockSplitter.split(
-                new Block(BlockType.TABLE, table, 0, null), 12, 0);
+                new Block(BlockType.TABLE, table, 0, null), 13, 0);
 
-        // 表格超长被切分时，每个切片都带表头与分隔行
+        // 每个切片都带表头与分隔行，且权重不超上限
         assertThat(pieces.size()).isGreaterThan(1);
-        assertThat(pieces.stream().anyMatch(piece -> piece.contains("|")))
-                .as("守卫：至少应有一块包含表格分隔行").isTrue();
         assertThat(pieces).allSatisfy(piece -> {
-            if (piece.contains("|")) {
-                assertThat(piece).startsWith("| 名称 | 值 |\n| --- | --- |");
-            }
-            assertThat(TextWeights.weight(piece)).isLessThanOrEqualTo(12);
+            assertThat(piece).startsWith(header);
+            assertThat(TextWeights.weight(piece)).isLessThanOrEqualTo(13);
         });
+        // 区分度：只断言“含表头”时，数据行被丢弃/重排仍会通过；
+        // 这里按序拼回数据行必须与原文完全一致
+        List<String> dataGroups = new ArrayList<>();
+        for (String piece : pieces) {
+            dataGroups.add(piece.substring(header.length() + 1));
+        }
+        assertThat(String.join("\n", dataGroups))
+                .isEqualTo("| alpha | 1 |\n| beta | 2 |\n| gamma | 3 |");
     }
 
     @Test
-    void oversizedFencedCodeSlicesRepeatFence() {
-        String code = "```java\n"
-                + "lineOne();\nlineTwo();\nlineThree();\nlineFour();\n"
-                + "```";
+    void oversizedFencedCodeSlicesRepeatFenceAndKeepEverySourceLine() {
+        String inner = "lineOne();\nlineTwo();\nlineThree();\nlineFour();";
+        String code = "```java\n" + inner + "\n```";
 
         List<String> pieces = OversizedBlockSplitter.split(
                 new Block(BlockType.CODE, code, 0, null), 10, 0);
 
         assertThat(pieces.size()).isGreaterThan(1);
-        assertThat(pieces.stream().anyMatch(piece ->
-                piece.contains("lineOne") || piece.contains("lineThree")))
-                .as("守卫：至少应有一块包含首尾行").isTrue();
+        // 每个切片（不只是含首尾行的）都必须补齐围栏
         assertThat(pieces).allSatisfy(piece -> {
-            if (piece.contains("lineOne") || piece.contains("lineThree")) {
-                assertThat(piece).startsWith("```java").endsWith("```");
-            }
+            assertThat(piece).startsWith("```java").endsWith("```");
             assertThat(TextWeights.weight(piece)).isLessThanOrEqualTo(10);
         });
+        // 区分度：代码行被丢弃时这里失败
+        List<String> contents = pieces.stream()
+                .map(piece -> piece.substring("```java\n".length(),
+                        piece.length() - "\n```".length()))
+                .toList();
+        assertThat(String.join("\n", contents)).isEqualTo(inner);
     }
 
     @Test
     void oversizedMathBlockWithBlankInnerLinesIsKept() {
-        // brief 指定值：块未超长，整块保留（回归守卫）
-        assertThat(OversizedBlockSplitter.split(
-                new Block(BlockType.MATH, "$$\n\n\n$$", 0, null), 3, 0)).isNotEmpty();
+        // 块未超长：整块原样保留（回归守卫）
+        Block small = new Block(BlockType.MATH, "$$\n\n\n$$", 0, null);
+        assertThat(OversizedBlockSplitter.split(small, 3, 0)).containsExactly(small.text());
 
-        // 真正触发空行组丢弃：内层全为空行、块超长（weight > 3）且 splitMath 预算为正
+        // 真正触发空行组拆分：内层全为空行、块超长（weight > 3）且 splitMath 预算为正
         String oversized = "$$" + "\n".repeat(9) + "$$";
         assertThat(TextWeights.weight(oversized)).isGreaterThan(3);
-        assertThat(OversizedBlockSplitter.split(
-                new Block(BlockType.MATH, oversized, 0, null), 3, 0))
-                .isNotEmpty()
-                .allSatisfy(piece -> assertThat(piece).contains("$$"));
+
+        List<String> pieces = OversizedBlockSplitter.split(
+                new Block(BlockType.MATH, oversized, 0, null), 3, 0);
+
+        assertThat(pieces).isNotEmpty().allSatisfy(piece ->
+                assertThat(piece).startsWith("$$\n").endsWith("\n$$"));
+        // 区分度：空行组被丢弃时拼接结果比原文短
+        List<String> lines = Arrays.asList(oversized.split("\n", -1));
+        String expectedInner = String.join("\n", lines.subList(1, lines.size() - 1));
+        List<String> groups = pieces.stream()
+                .map(piece -> piece.substring("$$\n".length(), piece.length() - "\n$$".length()))
+                .toList();
+        assertThat(String.join("\n", groups)).isEqualTo(expectedInner);
     }
 }

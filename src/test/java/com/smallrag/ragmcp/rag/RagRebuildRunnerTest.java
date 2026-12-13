@@ -276,6 +276,41 @@ class RagRebuildRunnerTest {
         assertThat(events.getLast().stage()).isEqualTo(ReindexProgress.Stage.COMPLETED);
     }
 
+    @Test
+    void consecutiveFailuresAbortTaskAndStopProcessingRemainingDocuments() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        when(archive.isEnabled()).thenReturn(true);
+
+        String first = UUID.randomUUID().toString();
+        String second = UUID.randomUUID().toString();
+        String third = UUID.randomUUID().toString();
+        String untouched = UUID.randomUUID().toString();
+        when(archive.listSummaries()).thenReturn(List.of(
+                summary(first), summary(second), summary(third), summary(untouched)));
+        when(archive.find(anyString())).thenReturn(Optional.empty());
+
+        RagService service = service(vectorStore, properties, archive, new FakeDocumentPointsPort());
+        RagRebuildRunner runner = runner(service, archive, vectorStore);
+        List<ReindexProgress> events = new ArrayList<>();
+
+        RagService.RebuildResult result = runner.reindexArchived(false, events::add, Set.of());
+
+        // 连续 3 篇失败触发 ABORTED：提前返回，第 4 篇不处理
+        assertThat(result.aborted()).isTrue();
+        assertThat(result.failed()).isEqualTo(3);
+        assertThat(result.succeeded()).isZero();
+        ReindexProgress last = events.getLast();
+        assertThat(last.stage()).isEqualTo(ReindexProgress.Stage.ABORTED);
+        assertThat(last.aborted()).isTrue();
+        assertThat(last.processed()).isEqualTo(3);
+        assertThat(last.currentDocumentId()).isEqualTo(third);
+        // 区分度：去掉提前返回后，第 4 篇会产生自己的 REINDEXING 事件
+        assertThat(events).noneMatch(event -> untouched.equals(event.currentDocumentId()));
+        assertThat(events).noneMatch(event -> event.stage() == ReindexProgress.Stage.COMPLETED);
+    }
+
     private static ArchivedDocumentSummary summary(String documentId) {
         return ArchivedDocumentSummary.of(new ArchivedDocument(
                 documentId, "归档正文", Map.of(), null, "t1"));

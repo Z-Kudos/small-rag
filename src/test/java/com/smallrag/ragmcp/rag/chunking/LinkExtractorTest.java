@@ -75,8 +75,8 @@ class LinkExtractorTest {
     }
 
     @Test
-    void inlineLinkWithTitleIsUnsupportedButTargetParsed() {
-        // 带 title 的链接目标部分也会被提取；title 部分被正则排除在括号外
+    void inlineLinkWithTitleIsParsed() {
+        // title 由正则的可选分组排除在目标之外，目标本身正常提取
         List<String> links = LinkExtractor.extract("[a](a.md \"title\")");
 
         assertThat(links).containsExactly("a.md");

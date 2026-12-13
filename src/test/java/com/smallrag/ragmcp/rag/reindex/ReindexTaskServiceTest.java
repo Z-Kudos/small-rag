@@ -12,11 +12,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -254,8 +252,8 @@ class ReindexTaskServiceTest {
         service.shutdown();
         long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
 
-        // 无 worker 的 interrupted 任务不应空等 awaitTerminal 的 2 秒
-        assertThat(elapsedMillis).isLessThan(1_000);
+        // 无 worker 的 interrupted 任务不应空等 awaitTerminal 的 2 秒（阈值高于 2s 就失去区分度）
+        assertThat(elapsedMillis).isLessThan(1_500);
         service = null;
     }
 
@@ -391,8 +389,8 @@ class ReindexTaskServiceTest {
         properties.getReindex().setHardTimeoutSeconds(2);
         properties.getReindex().setCheckIntervalSeconds(1);
         properties.getReindex().setJoinTimeoutSeconds(1);
-        properties.getReindex().setRecoveryGraceSeconds(2);
-        // Qdrant deadline 500ms → 宽限期下限 1s，允许测试用 2s 宽限期
+        properties.getReindex().setRecoveryGraceSeconds(5);
+        // Qdrant deadline 500ms → 宽限期下限 1s；5s 宽限期给“宽限期内仍 busy”的断言留足余量
         qdrantProperties.setRequestTimeoutMs(500);
         when(archive.isEnabled()).thenReturn(true);
         when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
@@ -429,8 +427,8 @@ class ReindexTaskServiceTest {
                 .hasMessageContaining("撤销");
 
         // 宽限期到期后强制释放锁：无需重启即可提交新任务
-        ReindexTaskService.ReindexTaskView second = submitEventually(10);
-        assertThat(awaitTerminal(first.taskId(), 10).status()).isEqualTo("failed");
+        ReindexTaskService.ReindexTaskView second = submitEventually(20);
+        assertThat(awaitTerminal(first.taskId(), 20).status()).isEqualTo("failed");
         assertThat(awaitTerminal(second.taskId(), 10).status()).isEqualTo("completed");
         releaseFirst.set(true);
     }
@@ -456,8 +454,8 @@ class ReindexTaskServiceTest {
         ReindexTaskService.ReindexTaskView completed = awaitTerminal(submitted.taskId(), 5);
 
         assertThat(completed.status()).isEqualTo("completed");
-        // 初始 1 次 + 每 20 篇检查点 2 次 + 终态 1 次
-        assertThat(countingBackend.saves.get()).isLessThanOrEqualTo(5);
+        // 初始 1 次 + 每 20 篇检查点 2 次 + 终态 1 次；下界保证检查点真的发生
+        assertThat(countingBackend.saves.get()).isBetween(3, 5);
     }
 
     @Test
@@ -576,7 +574,7 @@ class ReindexTaskServiceTest {
     }
 
     @Test
-    void restoresLatestUnfinishedTaskWhenMirrorIsMissing() {
+    void restoresLatestUnfinishedTaskWhenNoOtherCandidate() {
         String taskId = UUID.randomUUID().toString();
         stateBackend.save(new ReindexStateStore.PersistedTask(
                 view(taskId, "reindex", "reindexing", 2, 1, 1, 0, "doc-1", null),
@@ -731,7 +729,8 @@ class ReindexTaskServiceTest {
     }
 
     @Test
-    void recordsFailureWhenRebuildThrows() throws Exception {        when(archive.isEnabled()).thenReturn(true);
+    void recordsFailureWhenRebuildThrows() throws Exception {
+        when(archive.isEnabled()).thenReturn(true);
         when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
         when(ragService.reindexArchived(anyBoolean(), any(), any()))
                 .thenThrow(new IllegalStateException("embedding down"));

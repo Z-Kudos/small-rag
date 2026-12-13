@@ -18,14 +18,17 @@ final class EvalMetrics {
     }
 
     /**
-     * recall@k：前 k 个结果中是否至少命中一个相关文档。
+     * hit@k：前 k 个结果中是否至少命中一个相关文档。
+     *
+     * <p>注意：当相关文档多于一个时这不是标准 recall@k（命中数/相关数），而是
+     * 0/1 的命中率；需要真正的 recall 请另行实现。
      *
      * @param ranked   按相关性排序的文档 id
      * @param relevant 相关文档 id
      * @param k        截断位置
      * @return 0 或 1
      */
-    static double recallAtK(List<String> ranked, Set<String> relevant, int k) {
+    static double hitAtK(List<String> ranked, Set<String> relevant, int k) {
         return firstRelevantRank(ranked, relevant, k) > 0 ? 1d : 0d;
     }
 
