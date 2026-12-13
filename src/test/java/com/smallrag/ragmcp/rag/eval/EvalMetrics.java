@@ -76,12 +76,10 @@ final class EvalMetrics {
 
     /**
      * @param values 指标值
-     * @return 平均值；空集合返回 0
+     * @return 平均值；空集合显式约定为 0（与“所有指标都是 0”不可区分，需要区分请返回 Optional）
      */
     static double mean(Collection<Double> values) {
-        return values.isEmpty()
-                ? 0d
-                : values.stream().mapToDouble(Double::doubleValue).average().orElse(0d);
+        return values.stream().mapToDouble(Double::doubleValue).average().orElse(0d);
     }
 
     private static int firstRelevantRank(List<String> ranked, Set<String> relevant, int k) {

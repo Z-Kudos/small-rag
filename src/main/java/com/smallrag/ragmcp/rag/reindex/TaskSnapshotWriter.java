@@ -41,8 +41,8 @@ final class TaskSnapshotWriter {
      * {@code lastSavedSequence}：保存失败时磁盘仍是更早的状态，后续旧快照不会被误判为“已更新”。
      *
      * @param snapshot 监视器外取得的快照，可为 null（快照构建失败）
-     * @return true 表示确实尝试了落盘（无论成功失败），调用方应据此释放终态内存；
-     *         false 表示快照为空、已被摘除或序号过期
+     * @return true 表示落盘成功；false 表示快照为空、已被摘除、序号过期或落盘失败
+     *         （调用方据此保留终态内存，等待后续重试）
      */
     boolean save(ReindexTask.SequencedSnapshot snapshot) {
         if (snapshot == null) {
@@ -61,11 +61,12 @@ final class TaskSnapshotWriter {
             try {
                 stateStore.save(snapshot.persisted());
                 lastSavedSequence = snapshot.sequence();
+                return true;
             } catch (Exception e) {
                 log.warn("重建任务状态持久化失败: taskId={}, 原因={}", taskId, e.toString());
+                return false;
             }
         }
-        return true;
     }
 
     /**

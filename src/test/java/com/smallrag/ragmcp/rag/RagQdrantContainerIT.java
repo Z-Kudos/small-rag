@@ -64,6 +64,7 @@ class RagQdrantContainerIT {
     static void startQdrant() throws Exception {
         // 默认按 digest 钉版保证可复现；本地镜像可用 -Dsmallrag.qdrant.image 或
         // SMALL_RAG_QDRANT_IMAGE 覆盖（如 qdrant/qdrant:latest）。
+        // 升级 Qdrant 时同步更新 Dockerfile / compose.yaml / CI 工作流中的同一 digest。
         String image = System.getProperty("smallrag.qdrant.image",
                 System.getenv().getOrDefault("SMALL_RAG_QDRANT_IMAGE",
                         "docker.io/qdrant/qdrant@sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649"));
@@ -146,6 +147,7 @@ class RagQdrantContainerIT {
         String text = "# 标题\n\n" + "孤儿清理测试正文。".repeat(60);
         ragService.ingest(text, Map.of());
         long before = countPoints();
+        long parentsBefore = countParentPoints();
 
         UUID orphanParent = UUID.randomUUID();
         UUID legacy = UUID.randomUUID();
@@ -158,14 +160,29 @@ class RagQdrantContainerIT {
                         "doc_id", UUID.randomUUID().toString()))))
                 .get(30, TimeUnit.SECONDS);
         assertThat(countPoints()).isEqualTo(before + 2);
+        assertThat(countParentPoints()).isEqualTo(parentsBefore + 1);
 
         CleanupResult result = ragService.cleanupOrphans();
 
+        // 逐字段断言：误删别的点又漏删 legacy 时，总数相等不能掩盖
         assertThat(result.orphanParents()).isEqualTo(1);
-        // 用例名承诺 legacy 清理：只断言总数时，误删别的点又漏删 legacy 仍可能相等
         assertThat(result.legacyPoints()).isEqualTo(1);
-        assertThat(result.parentPoints()).isPositive();
+        assertThat(result.parentPoints()).isEqualTo((int) (parentsBefore + 1));
         assertThat(countPoints()).isEqualTo(before);
+        assertThat(countParentPoints()).isEqualTo(parentsBefore);
+    }
+
+    private long countParentPoints() throws Exception {
+        return client.countAsync(COLLECTION,
+                io.qdrant.client.grpc.Common.Filter.newBuilder()
+                        .addMust(io.qdrant.client.grpc.Common.Condition.newBuilder()
+                                .setField(io.qdrant.client.grpc.Common.FieldCondition.newBuilder()
+                                        .setKey("chunk_type")
+                                        .setMatch(io.qdrant.client.grpc.Common.Match.newBuilder()
+                                                .setKeyword("parent"))))
+                        .build(),
+                true)
+                .get(30, TimeUnit.SECONDS);
     }
 
     private long upsertAndCount(String documentId, String text) throws Exception {

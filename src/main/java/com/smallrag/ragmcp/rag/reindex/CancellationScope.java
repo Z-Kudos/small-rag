@@ -29,6 +29,7 @@ public final class CancellationScope implements AutoCloseable {
     private final CancellationScope previous;
 
     private volatile boolean cancelled;
+    private volatile boolean closed;
 
     private CancellationScope(CancellationScope previous) {
         this.previous = previous;
@@ -103,12 +104,18 @@ public final class CancellationScope implements AutoCloseable {
     @Override
     public void close() {
         cancel();
+        closed = true;
         if (CURRENT.get() == this) {
-            // 嵌套 open 时恢复外层绑定：外层虽已被取消，但拦截器仍需看到它并拒绝新调用
-            if (previous == null) {
+            // 恢复外层绑定，但跳过已关闭的作用域：乱序关闭时不能把线程永久绑定到
+            // 已关闭且已取消的外层（否则后续调用全部被拒绝且无法再清除）
+            CancellationScope restored = previous;
+            while (restored != null && restored.closed) {
+                restored = restored.previous;
+            }
+            if (restored == null) {
                 CURRENT.remove();
             } else {
-                CURRENT.set(previous);
+                CURRENT.set(restored);
             }
         }
     }

@@ -18,7 +18,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - 上一版：`v0.0.5`（已发布 2026-11-12，`main` tag `v0.0.5`，切片图谱与编辑管理，MCP 19 工具）；`v0.0.4`（多形态部署）；`v0.0.3`（已封存，`cloud-rag`）。
 - 主题：**CI/CD 与分类打标签、向量数据有效期、内存优化**——补齐双平台流水线与镜像分类标签、文档标签过滤检索、TTL 定时/手动清理、容器与运行时内存治理；MCP 19 → 23（可选 `rag_chat` 开启后 24）。
 - 规划：[`docs/v0.0.6/plan.md`](docs/v0.0.6/plan.md)；ADR：[`docs/v0.0.6/adr/0001-ci-tagging-and-retention.md`](docs/v0.0.6/adr/0001-ci-tagging-and-retention.md)。
-- 状态：**v0.0.6 开发中**；2026-12-13 完成五轮全量审计与设计优化（`develop`）：第五轮按审计组逐项收口，`mvn test` **695** 单测全绿、`mvn clean package` 通过；真实环境验证（container-it 3/3、JVM SQLite+Ollama 双轮冒烟 32 + 22 项断言、tools/list 实测 23/24）来自前几轮；可选 Chat（`rag_chat`）已落地并在真实环境冒烟（Ollama qwen2.5:0.5b，grounded + 同 sessionId 追问，开启后 tools/list 24）；v0.0.5 已发布并冻结（`main` + tag `v0.0.5`）。
+- 状态：**v0.0.6 开发中**；2026-12-13 完成五轮全量审计与设计优化（`develop`）：第五轮按审计组逐项收口，`mvn test` **709** 单测全绿、`mvn clean package` 通过；真实环境验证（container-it 3/3、JVM SQLite+Ollama 双轮冒烟 32 + 22 项断言、tools/list 实测 23/24）来自前几轮；可选 Chat（`rag_chat`）已落地并在真实环境冒烟（Ollama qwen2.5:0.5b，grounded + 同 sessionId 追问，开启后 tools/list 24）；v0.0.5 已发布并冻结（`main` + tag `v0.0.5`）。
 - 提交与推送：第四轮设计优化提交（`7e149a0`..`0afa323`）仅在本地 `develop`，**未 push**；上一轮基线 `c012524` 已推送 Gitee `origin/develop` 与 GitHub `github/develop`；**未打 tag / Release**（本次是 0.0.6 开发，不是发布）。
 - 会话归档：本次开发会话在文档收尾后归档；后续接续从本文件、`docs/v0.0.6/plan.md` 与 ADR-0001 入手。
 - 文档：`README.md`（简体中文）/ `README.en.md`（English）；设计/ADR 在 `docs/v0.0.6/`（当前开发）；`docs/v0.0.5/`、`docs/v0.0.4/`、`docs/v0.0.3/` 冻结。
@@ -27,7 +27,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 ## 2. 构建与验证
 
 - JDK 25；`mvn clean package` 单模块产出 `target/small-rag-0.0.6.jar`。
-- 单测：`mvn test`，**695** 个测试全绿，不依赖外部服务。MCP 启动时默认注册 **23** 个工具（原 19 + 标签 2 + 有效期 2），`CHAT_ENABLED=true` 时增至 **24**（+`rag_chat`），已以 tools/list 实测核对。
+- 单测：`mvn test`，**709** 个测试全绿，不依赖外部服务。MCP 启动时默认注册 **23** 个工具（原 19 + 标签 2 + 有效期 2），`CHAT_ENABLED=true` 时增至 **24**（+`rag_chat`），已以 tools/list 实测核对。
 - 容器 E2E：`mvn verify -Pcontainer-it`，Qdrant Testcontainers **3** 个测试全绿（2026-12-13 本机 Podman 实测：`podman system service` socket + `DOCKER_HOST` + `TESTCONTAINERS_RYUK_DISABLED=true`）。
 - 本机 Docker Hub 受限时可用 `-Dsmallrag.qdrant.image=docker.1ms.run/qdrant/qdrant:latest` 覆盖镜像。
 

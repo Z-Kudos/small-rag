@@ -357,7 +357,7 @@ mvn test
 Unit tests do not require Qdrant or model credentials; there are currently 555 tests.
 
 - Container E2E (requires Docker / Podman): `mvn verify -Pcontainer-it`. Testcontainers starts a real Qdrant and covers ingestion, retrieval, idempotent upserts, and orphan cleanup.
-- Default image is `qdrant/qdrant:latest`; override with `-Dsmallrag.qdrant.image=...`.
+- The E2E image is digest-pinned by default (see `RagQdrantContainerIT`); override with `-Dsmallrag.qdrant.image=...` or `SMALL_RAG_QDRANT_IMAGE` (for example a locally cached `qdrant/qdrant:latest`).
 - GitHub Actions runs `mvn -B clean verify` and `mvn -B verify -Pcontainer-it`.
 
 ## Security

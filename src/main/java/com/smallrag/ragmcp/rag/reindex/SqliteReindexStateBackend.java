@@ -9,7 +9,6 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -35,7 +34,8 @@ public final class SqliteReindexStateBackend implements ReindexStateBackend {
     }
 
     /**
-     * @param writeLock 与 {@link SqliteVectorStore} / {@link SqliteDocumentPointsPort}
+     * @param writeLock 与 {@link com.smallrag.ragmcp.rag.vectorstore.SqliteVectorStore} /
+     *                  {@link com.smallrag.ragmcp.rag.vectorstore.SqliteDocumentPointsPort}
      *                  共享的写锁，由 {@code SqliteVectorStoreConfig} 注入：
      *                  同一 SQLite 文件的进程内写操作全部串行化，不只依赖 busy_timeout
      */
@@ -68,9 +68,6 @@ public final class SqliteReindexStateBackend implements ReindexStateBackend {
         } catch (Exception e) {
             throw new IllegalStateException("读取重建任务状态失败: " + location(), e);
         }
-        tasks.sort(Comparator.comparing(
-                (ReindexStateStore.PersistedTask task) -> parseInstant(task.view().startedAt()),
-                Comparator.nullsLast(Comparator.naturalOrder())));
         return tasks;
     }
 
@@ -132,17 +129,6 @@ public final class SqliteReindexStateBackend implements ReindexStateBackend {
             return task;
         } catch (Exception e) {
             log.warn("跳过损坏的重建任务状态: 原因={}", e.toString());
-            return null;
-        }
-    }
-
-    private static Instant parseInstant(String instant) {
-        if (instant == null || instant.isBlank()) {
-            return null;
-        }
-        try {
-            return Instant.parse(instant);
-        } catch (RuntimeException e) {
             return null;
         }
     }

@@ -101,6 +101,33 @@ class CancellationScopeTest {
     }
 
     @Test
+    void closeClearsThreadLocalBinding() throws Exception {
+        CancellationScope.open().close();
+        Interceptor.Chain chain = mock(Interceptor.Chain.class);
+        when(chain.request()).thenReturn(REQUEST);
+
+        // 关闭后线程不得再绑定该作用域：普通调用应直接放行
+        CancellationScope.interceptor().intercept(chain);
+
+        verify(chain).proceed(REQUEST);
+    }
+
+    @Test
+    void outOfOrderCloseDoesNotLeaveThreadBoundToClosedScope() throws Exception {
+        CancellationScope outer = CancellationScope.open();
+        CancellationScope inner = CancellationScope.open();
+        // 乱序关闭：外层先关，内层随后关时必须跳过已关闭的外层并清理绑定
+        outer.close();
+        inner.close();
+
+        Interceptor.Chain chain = mock(Interceptor.Chain.class);
+        when(chain.request()).thenReturn(REQUEST);
+        CancellationScope.interceptor().intercept(chain);
+
+        verify(chain).proceed(REQUEST);
+    }
+
+    @Test
     void nestedOpenCancelsPreviousScope() {
         CancellationScope outer = CancellationScope.open();
         try {

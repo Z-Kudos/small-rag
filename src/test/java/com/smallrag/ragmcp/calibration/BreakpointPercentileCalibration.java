@@ -100,16 +100,39 @@ class BreakpointPercentileCalibration {
             assertThat(weights).as("percentile=%s 应至少切出 10 块", percentile).hasSizeGreaterThanOrEqualTo(10);
             double mean = weights.stream().mapToInt(Integer::intValue).average().orElseThrow();
             // 偶数样本取中间两数的平均，避免“上中位数”被误读
-            double median = weights.size() % 2 == 0
-                    ? (weights.get(weights.size() / 2 - 1) + weights.get(weights.size() / 2)) / 2.0
-                    : weights.get(weights.size() / 2);
-            int p90 = weights.get((int) Math.max(0,
-                    Math.min(weights.size() - 1, Math.ceil(0.9 * weights.size()) - 1)));
+            double median = median(weights);
+            int p90 = percentile90(weights);
             int max = weights.getLast();
             System.out.printf(Locale.ROOT, "%-14s %8d %10.0f %10.1f %10d %10d %12d%n",
                     percentile == 0d ? "0(绝对0.75)" : percentile,
                     weights.size(), mean, median, p90, max, oversized);
         }
+    }
+
+    /**
+     * 中位数：偶数样本取中间两数的平均（避免“上中位数”被误读）。
+     *
+     * @param sorted 升序样本，必须非空
+     * @return 中位数
+     */
+    private static double median(List<Integer> sorted) {
+        return sorted.size() % 2 == 0
+                ? (sorted.get(sorted.size() / 2 - 1) + sorted.get(sorted.size() / 2)) / 2.0
+                : sorted.get(sorted.size() / 2);
+    }
+
+    /**
+     * 最近秩法第 90 百分位：第 {@code ceil(0.9n)} 个（1 基），即索引 {@code ceil(0.9n)-1}。
+     *
+     * <p>例：n=10 → 第 9 个；n=20 → 第 18 个。与常见“线性插值”口径不同，
+     * 这里报告的是实际存在的块大小，便于直接对照 max/oversized。
+     *
+     * @param sorted 升序样本，必须非空
+     * @return 第 90 百分位块大小
+     */
+    private static int percentile90(List<Integer> sorted) {
+        int rank = (int) Math.ceil(0.9 * sorted.size());
+        return sorted.get(Math.max(0, Math.min(sorted.size() - 1, rank - 1)));
     }
 
     /**

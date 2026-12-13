@@ -16,7 +16,6 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -25,10 +24,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -61,7 +59,8 @@ class QdrantReindexStateBackendTest {
             ids.forEach(id -> points.remove(id.getUuid()));
             return Futures.immediateFuture(UpdateResult.getDefaultInstance());
         });
-        when(client.scrollAsync(any(ScrollPoints.class))).thenAnswer(invocation -> {            List<RetrievedPoint> results = points.values().stream()
+        when(client.scrollAsync(any(ScrollPoints.class))).thenAnswer(invocation -> {
+            List<RetrievedPoint> results = points.values().stream()
                     .filter(point -> "task".equals(
                             point.getPayloadMap().get("kind").getStringValue()))
                     .map(this::toRetrieved)
@@ -69,18 +68,6 @@ class QdrantReindexStateBackendTest {
             return Futures.immediateFuture(
                     ScrollResponse.newBuilder().addAllResult(results).build());
         });
-        when(client.retrieveAsync(eq(COLLECTION), anyList(), anyBoolean(), anyBoolean(), isNull()))
-                .thenAnswer(invocation -> {
-                    List<PointId> ids = invocation.getArgument(1);
-                    List<RetrievedPoint> results = new ArrayList<>(ids.size());
-                    for (PointId id : ids) {
-                        PointStruct point = points.get(id.getUuid());
-                        if (point != null) {
-                            results.add(toRetrieved(point));
-                        }
-                    }
-                    return Futures.immediateFuture(results);
-                });
 
         QdrantProperties properties = new QdrantProperties();
         properties.setCollectionName("small_rag_text");
@@ -126,7 +113,10 @@ class QdrantReindexStateBackendTest {
                     .build());
         });
 
-        assertThat(backend.loadAll()).hasSize(2);
+        // 两页必须恰好覆盖两条任务：重复页或丢任务都会失败
+        assertThat(backend.loadAll())
+                .extracting(task -> task.view().taskId())
+                .containsExactlyInAnyOrder("task-1", "task-2");
         org.mockito.ArgumentCaptor<ScrollPoints> requests =
                 org.mockito.ArgumentCaptor.forClass(ScrollPoints.class);
         org.mockito.Mockito.verify(client, org.mockito.Mockito.times(2))
@@ -163,6 +153,25 @@ class QdrantReindexStateBackendTest {
     }
 
     @Test
+    void awaitCancelsTimedOutFuture() throws Exception {
+        ReindexStateStore.PersistedTask task = new ReindexStateStore.PersistedTask(
+                view("task-timeout"), false, Set.of());
+        @SuppressWarnings("unchecked")
+        com.google.common.util.concurrent.ListenableFuture<UpdateResult> inFlight =
+                mock(com.google.common.util.concurrent.ListenableFuture.class);
+        when(inFlight.get(anyLong(), any(java.util.concurrent.TimeUnit.class)))
+                .thenThrow(new java.util.concurrent.TimeoutException("deadline"));
+        when(client.upsertAsync(eq(COLLECTION), anyList())).thenReturn(inFlight);
+
+        assertThatThrownBy(() -> backend.save(task))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("写入重建任务状态失败");
+
+        // 超时后底层 gRPC future 必须被取消：否则旧快照可能在更新的快照之后落盘
+        verify(inFlight).cancel(true);
+    }
+
+    @Test
     void loadAllRestoresInterruptFlag() throws Exception {
         QdrantClient client = mock(QdrantClient.class);
         when(client.collectionExistsAsync("small_rag_text_reindex_state"))
@@ -181,8 +190,9 @@ class QdrantReindexStateBackendTest {
                 .build();
         when(client.getCollectionInfoAsync("small_rag_text_reindex_state"))
                 .thenReturn(Futures.immediateFuture(okInfo));
-        when(client.scrollAsync(any(ScrollPoints.class)))
-                .thenReturn(com.google.common.util.concurrent.SettableFuture.create());
+        com.google.common.util.concurrent.SettableFuture<ScrollResponse> inFlight =
+                com.google.common.util.concurrent.SettableFuture.create();
+        when(client.scrollAsync(any(ScrollPoints.class))).thenReturn(inFlight);
         QdrantProperties properties = new QdrantProperties();
         properties.setCollectionName("small_rag_text");
         properties.setInitTimeoutMs(60_000);
@@ -204,6 +214,8 @@ class QdrantReindexStateBackendTest {
         thread.join(5_000);
 
         assertThat(interruptedAfter.get()).isTrue();
+        // 中断同样要取消在途请求，避免旧快照晚到覆盖
+        assertThat(inFlight.isCancelled()).isTrue();
     }
 
     @Test

@@ -434,6 +434,63 @@ class ReindexTaskServiceTest {
     }
 
     @Test
+    void shutdownAbortsRevokedTaskAndClearsRunningMarker() throws Exception {
+        properties.getReindex().setStallTimeoutSeconds(1);
+        properties.getReindex().setHardTimeoutSeconds(2);
+        properties.getReindex().setCheckIntervalSeconds(1);
+        properties.getReindex().setJoinTimeoutSeconds(1);
+        properties.getReindex().setRecoveryGraceSeconds(30);
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
+
+        CountDownLatch started = new CountDownLatch(1);
+        AtomicBoolean releaseWorker = new AtomicBoolean(false);
+        when(ragService.reindexArchived(anyBoolean(), any(), any())).thenAnswer(invocation -> {
+            ReindexListener listener = invocation.getArgument(1);
+            listener.onProgress(new ReindexProgress(
+                    ReindexProgress.Stage.REINDEXING, 1, 0, 0, 0, "doc-1", false));
+            started.countDown();
+            while (!releaseWorker.get()) {
+                try {
+                    Thread.sleep(50);
+                } catch (InterruptedException ignored) {
+                    // 模拟不响应中断的阻塞调用
+                }
+            }
+            return new RagService.RebuildResult(1, 1, 0, false);
+        });
+
+        service = newService();
+        String taskId = service.submit("reindex", false).taskId();
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(awaitRevoked(taskId, 10).revoked()).isTrue();
+        try {
+            service.shutdown();
+
+            // 关停不得留下 revoked 非终态与陈旧的 runningTaskId
+            assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("failed");
+            assertThat(guard.owner()).isEmpty();
+        } finally {
+            releaseWorker.set(true);
+        }
+        service = null;
+    }
+
+    @Test
+    void restoresRevokedTaskAsFailed() {
+        String taskId = UUID.randomUUID().toString();
+        stateBackend.save(new ReindexStateStore.PersistedTask(
+                revokedView(taskId), false, Set.of()));
+        when(archive.isEnabled()).thenReturn(true);
+
+        service = newService();
+
+        // 撤销是单向失败：重启后直接落 failed 终态，不提供续接
+        assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("failed");
+        assertThat(service.hasRecoveredTask()).isFalse();
+    }
+
+    @Test
     void checkpointPersistenceIsThrottled() throws Exception {
         CountingReindexStateBackend countingBackend = new CountingReindexStateBackend();
         when(archive.isEnabled()).thenReturn(true);
@@ -530,6 +587,58 @@ class ReindexTaskServiceTest {
         // 终态快照最终落盘：旧检查点快照不得覆盖新快照
         ReindexStateStore.PersistedTask persisted = awaitPersistedStatus(blockingBackend, taskId, "completed", 5);
         assertThat(persisted.view().status()).isEqualTo("completed");
+    }
+
+    @Test
+    void requestCancelAfterTerminalDoesNotRewriteSnapshot() {
+        ReindexTask task = new ReindexTask("task-terminal", "reindex", 1, guard,
+                new ReindexStateStore(stateBackend), ignored -> {
+                });
+        task.finish();
+        ReindexTaskService.ReindexTaskView terminal = task.snapshot();
+
+        task.requestCancel();
+
+        // 终态不可改写：不得在 completed 快照上再写 cancelRequested=true
+        assertThat(task.snapshot()).isEqualTo(terminal);
+        assertThat(task.snapshot().cancelRequested()).isFalse();
+    }
+
+    @Test
+    void failedTerminalSaveKeepsCompletedIdsForRetry() {
+        java.util.concurrent.atomic.AtomicBoolean failing =
+                new java.util.concurrent.atomic.AtomicBoolean(true);
+        ReindexStateBackend flaky = new InMemoryReindexStateBackend() {
+            @Override
+            public void save(ReindexStateStore.PersistedTask task) {
+                if (failing.get()) {
+                    throw new IllegalStateException("state backend down");
+                }
+                super.save(task);
+            }
+        };
+        ReindexTask task = new ReindexTask("task-save-failure", "reindex", 1, guard,
+                new ReindexStateStore(flaky), ignored -> {
+                });
+        task.onDocumentFinished("doc-1", true);
+
+        task.finish();
+
+        // 终态快照落盘失败：检查点必须保留，后续落盘/关停不得写成空集合
+        assertThat(task.completedDocumentIds()).containsExactly("doc-1");
+    }
+
+    @Test
+    void inFlightWriteTimeoutOnlyAppliesToQdrantBackend() {
+        qdrantProperties.setRequestTimeoutMs(60_000);
+        properties.getVectorStore().setType("sqlite");
+        service = newService();
+
+        // SQLite 的在途写受 busy_timeout 约束，与 Qdrant RPC deadline 无关
+        assertThat(service.inFlightWriteTimeoutMs()).isZero();
+
+        properties.getVectorStore().setType("qdrant");
+        assertThat(service.inFlightWriteTimeoutMs()).isEqualTo(60_000);
     }
 
     @Test
@@ -764,6 +873,10 @@ class ReindexTaskServiceTest {
             // （否则启动自动重切不会跳过，自动续接也没有重试入口）
             assertThat(service.hasRecoveredTask()).isTrue();
             assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("interrupted");
+            // 活动锁被占用时 resume 明确拒绝，而不是静默并发
+            assertThatThrownBy(() -> service.resume(taskId))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("其他索引活动");
         } finally {
             guard.release(lease);
         }
@@ -1388,6 +1501,12 @@ class ReindexTaskServiceTest {
                     .findFirst()
                     .orElse(null);
         }
+    }
+
+    private static ReindexTaskService.ReindexTaskView revokedView(String taskId) {
+        String now = Instant.now().toString();
+        return new ReindexTaskService.ReindexTaskView(taskId, "reindex", "reindexing", 1, 0,
+                0, 0, 0, null, now, false, false, now, null, false, null, true, null);
     }
 
     private static ReindexTaskService.ReindexTaskView view(String taskId, String mode, String status,

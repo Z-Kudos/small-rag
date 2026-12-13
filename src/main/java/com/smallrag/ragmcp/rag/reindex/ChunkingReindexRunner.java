@@ -70,9 +70,7 @@ public class ChunkingReindexRunner implements ApplicationRunner {
             log.warn("启动自动重切预检失败，跳过本次，不阻断启动: {}", e.toString());
             return;
         }
-        List<ArchivedDocumentSummary> pending = documents.stream()
-                .filter(document -> !signature.equals(document.chunkSignature()))
-                .toList();
+        List<ArchivedDocumentSummary> pending = outdatedDocuments(documents, signature);
 
         if (pending.isEmpty()) {
             log.debug("切分配置未变化，无需自动重切（已归档 {} 篇）", documents.size());
@@ -87,6 +85,19 @@ public class ChunkingReindexRunner implements ApplicationRunner {
             return;
         }
         try {
+            // 预检与取锁之间归档可能被目录同步/其他 runner 改变：锁内重新列表，
+            // 避免漏切新增文档、把已删除文档误计为失败
+            try {
+                documents = documentArchive.listSummaries();
+            } catch (Exception e) {
+                log.warn("取锁后读取归档索引失败，跳过本次自动重切: {}", e.toString());
+                return;
+            }
+            pending = outdatedDocuments(documents, signature);
+            if (pending.isEmpty()) {
+                log.debug("取锁后切分配置已无待处理文档（已归档 {} 篇）", documents.size());
+                return;
+            }
             log.info("检测到切分配置变化，开始自动重切: {} 篇（当前策略 {}）",
                     pending.size(), properties.getChunking().getStrategy());
             int succeeded = 0;
@@ -102,9 +113,13 @@ public class ChunkingReindexRunner implements ApplicationRunner {
                     break;
                 }
                 try {
-                    ArchivedDocument document = documentArchive.find(summary.documentId())
-                            .orElseThrow(() -> new IllegalStateException(
-                                    "归档文档不存在: " + summary.documentId()));
+                    Optional<ArchivedDocument> found = documentArchive.find(summary.documentId());
+                    if (found.isEmpty()) {
+                        // 预检后文档被删除：跳过而不是计为失败，避免连续失败提前终止整轮
+                        log.debug("归档文档已删除，跳过自动重切: docId={}", summary.documentId());
+                        continue;
+                    }
+                    ArchivedDocument document = found.get();
                     ragService.reindex(document.documentId(), document.text(), document.metadata());
                     documentArchive.markIndexed(document.documentId(), signature);
                     succeeded++;
@@ -125,5 +140,12 @@ public class ChunkingReindexRunner implements ApplicationRunner {
         } finally {
             activity.release(lease.get());
         }
+    }
+
+    private static List<ArchivedDocumentSummary> outdatedDocuments(
+            List<ArchivedDocumentSummary> documents, String signature) {
+        return documents.stream()
+                .filter(document -> !signature.equals(document.chunkSignature()))
+                .toList();
     }
 }

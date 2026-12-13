@@ -25,9 +25,7 @@ import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -45,6 +43,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>Qdrant 的 collection 必须配置向量，这里用一个 1 维、全零的哑向量（Distance.Dot），
  * 只为满足约束，不参与检索。状态集合与主集合隔离，不会被 {@code rag_rebuild} 清理，
  * 也不会影响空库探活/检索结果。
+ *
+ * <p><b>规模限制（已接受）</b>：一个任务的全部已完成文档 id 与快照一起序列化进单个
+ * point 的 payload 字符串。gRPC 默认入站消息上限为 4 MiB，已完成 id 集合随成功文档数
+ * 单调增长，达到数万到十余万篇后 {@code loadAll} 的 scroll 响应会超限失败，该任务在本
+ * 进程内不可恢复（数据不丢，重启后可由 SQLite 后端或人工处理）。当前项目规模远低于
+ * 该上限；不做分片存储，SQLite 后端没有此限制。
  *
  * <p>读写失败直接抛出运行时异常，由 {@link ReindexStateStore} 决定是否降级；
  * 集合按需创建，Qdrant 暂时不可用不会永久禁用本次进程，后续调用会重试。
@@ -111,9 +115,6 @@ public final class QdrantReindexStateBackend implements ReindexStateBackend {
             invalidate();
             throw new IllegalStateException("读取重建任务状态失败: " + collection, e);
         }
-        tasks.sort(Comparator.comparing(
-                (ReindexStateStore.PersistedTask task) -> parseInstant(task.view().startedAt()),
-                Comparator.nullsLast(Comparator.naturalOrder())));
         return tasks;
     }
 
@@ -183,15 +184,26 @@ public final class QdrantReindexStateBackend implements ReindexStateBackend {
     /**
      * 等待异步结果；中断时恢复中断标志再抛出（裸 Future.get 会清除标志，
      * 上层只告警会延迟到下一篇才发现撤销）。
+     *
+     * <p>超时或中断时取消在途 future：请求可能仍会完成并落盘旧快照，
+     * 而持久化层没有序号可比较，旧快照晚到会覆盖新状态。
      */
     private <T> T await(Future<T> future, long timeout, String action) {
         try {
             return future.get(timeout, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            cancelIfRunning(future);
             throw new IllegalStateException(action + ": " + collection, e);
         } catch (Exception e) {
+            cancelIfRunning(future);
             throw new IllegalStateException(action + ": " + collection, e);
+        }
+    }
+
+    private static void cancelIfRunning(Future<?> future) {
+        if (!future.isDone()) {
+            future.cancel(true);
         }
     }
 
@@ -264,20 +276,6 @@ public final class QdrantReindexStateBackend implements ReindexStateBackend {
 
     private static UUID taskPointId(String taskId) {
         return UUID.nameUUIDFromBytes((TASK_ID_PREFIX + taskId).getBytes(StandardCharsets.UTF_8));
-    }
-
-    /**
-     * 排序键：解析为 Instant（null/损坏放最后），避免 ISO-8601 变长小数位按字符串排错。
-     */
-    private static Instant parseInstant(String instant) {
-        if (instant == null || instant.isBlank()) {
-            return null;
-        }
-        try {
-            return Instant.parse(instant);
-        } catch (RuntimeException e) {
-            return null;
-        }
     }
 
     /**

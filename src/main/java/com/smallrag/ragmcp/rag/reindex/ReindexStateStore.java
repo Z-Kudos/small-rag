@@ -3,6 +3,9 @@ package com.smallrag.ragmcp.rag.reindex;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -85,14 +88,35 @@ public class ReindexStateStore {
      * 严格读取全部任务状态：失败抛出异常，调用方可据此区分“没有历史任务”与“状态不可读”，
      * 后者必须保守处理（不得覆盖不可见任务）。
      *
+     * <p>排序契约在此统一兑现：按 {@code startedAt} 升序、缺失/损坏放最后。后端只负责读写，
+     * 不要求实现排序（内存测试后端与新增后端自然一致）。
+     *
      * @return 按 {@code startedAt} 升序排列的任务状态
      * @throws IllegalStateException 状态后端不可读（含后端原因）
      */
     public synchronized List<PersistedTask> loadAllOrThrow() {
         try {
-            return backend.loadAll();
+            List<PersistedTask> tasks = new ArrayList<>(backend.loadAll());
+            tasks.sort(Comparator.comparing(
+                    (PersistedTask task) -> parseInstant(task.view().startedAt()),
+                    Comparator.nullsLast(Comparator.naturalOrder())));
+            return tasks;
         } catch (Exception e) {
             throw new IllegalStateException("读取重建任务状态失败: " + e, e);
+        }
+    }
+
+    /**
+     * 排序键：解析为 Instant（null/损坏放最后），避免 ISO-8601 变长小数位按字符串排错。
+     */
+    private static Instant parseInstant(String instant) {
+        if (instant == null || instant.isBlank()) {
+            return null;
+        }
+        try {
+            return Instant.parse(instant);
+        } catch (RuntimeException e) {
+            return null;
         }
     }
 

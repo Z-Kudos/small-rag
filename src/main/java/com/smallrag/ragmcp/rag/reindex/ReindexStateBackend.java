@@ -16,6 +16,8 @@ public interface ReindexStateBackend {
     /**
      * 读取全部任务状态。
      *
+     * <p>顺序不限：按 {@code startedAt} 排序的契约由 {@link ReindexStateStore#loadAllOrThrow()} 统一兑现。
+     *
      * @return 任务状态列表；读取失败应抛出运行时异常
      */
     List<ReindexStateStore.PersistedTask> loadAll();

@@ -76,14 +76,10 @@ public class ReindexTaskService {
     private final ReindexTaskRegistry registry;
 
     /**
-     * 重启后恢复出来的未完成任务；由 {@link #onApplicationReady()} 处分。
-     */
-    private volatile ReindexTask recoveredTask;
-
-    /**
      * 重启后有未完成任务待处理（即使活动锁暂时被其他活动占用）。
-     * 与 {@link #recoveredTask} 分离：拿不到锁时任务仍需对启动流程可见，
-     * 否则自动重切不会跳过、自动续接也没有重试入口。
+     *
+     * <p>是否已拿到活动锁由 {@link ReindexTask#hasLease()} 区分：拿不到锁时任务仍需对
+     * 启动流程可见，否则自动重切不会跳过、自动续接也没有重试入口。
      */
     private volatile ReindexTask pendingRecoveredTask;
 
@@ -201,7 +197,6 @@ public class ReindexTaskService {
         // 租约已绑定到任务：构造线程的 ThreadLocal 登记不再需要（由 worker 转交所有权）
         activity.clearCurrentThreadLease();
         registry.restoreRunning(candidate.taskId);
-        recoveredTask = candidate;
         ReindexTaskView view = candidate.snapshot();
         log.warn("恢复未完成的重建任务，等待续接: taskId={}, mode={}, processed={}/{}",
                 view.taskId(), view.mode(), view.processed(), view.total());
@@ -213,9 +208,6 @@ public class ReindexTaskService {
      * @param task 进入终态的任务
      */
     private void onTaskTerminal(ReindexTask task) {
-        if (recoveredTask == task) {
-            recoveredTask = null;
-        }
         if (pendingRecoveredTask == task) {
             pendingRecoveredTask = null;
         }
@@ -226,7 +218,7 @@ public class ReindexTaskService {
      *         状态不可读时保守返回 true，让启动自动重切跳过
      */
     public boolean hasRecoveredTask() {
-        return stateUnreadable || pendingRecoveredTask != null || recoveredTask != null;
+        return stateUnreadable || pendingRecoveredTask != null;
     }
 
     /**
@@ -235,7 +227,7 @@ public class ReindexTaskService {
     @EventListener(ApplicationReadyEvent.class)
     @Order(0)
     public void onApplicationReady() {
-        ReindexTask task = pendingRecoveredTask != null ? pendingRecoveredTask : recoveredTask;
+        ReindexTask task = pendingRecoveredTask;
         if (task == null) {
             return;
         }
@@ -340,9 +332,6 @@ public class ReindexTaskService {
                 throw new IllegalStateException("只有 interrupted 状态的任务可以续接，当前: "
                         + task.snapshot().status());
             }
-            if (recoveredTask == task) {
-                recoveredTask = null;
-            }
             if (pendingRecoveredTask == task) {
                 pendingRecoveredTask = null;
             }
@@ -377,6 +366,18 @@ public class ReindexTaskService {
     }
 
     /**
+     * 撤销宽限期需要覆盖的“在途写”超时（毫秒）。
+     *
+     * <p>只在 Qdrant 后端计入 gRPC deadline：SQLite 的在途写受 busy_timeout 约束，
+     * 与 Qdrant 配置无关，否则 SQLite 部署会被无意义的 deadline 抬高宽限期下限。
+     *
+     * @return 在途写超时毫秒数；0 表示只使用配置的宽限期
+     */
+    long inFlightWriteTimeoutMs() {
+        return properties.getVectorStore().isSqlite() ? 0L : qdrantProperties.getRequestTimeoutMs();
+    }
+
+    /**
      * 已占用活动锁时的提示：区分“正常执行中”“重启待续接”“已撤销、正在释放写锁”。
      */
     private String busyMessage(String ownerLabel) {
@@ -398,9 +399,10 @@ public class ReindexTaskService {
                     + "rag_task_cancel 放弃: " + taskId;
         }
         if (owner.isRevoked() && !owner.isTerminal()) {
-            return "上一个重建任务已撤销写权限，正在释放写锁（最长 "
-                    + properties.getReindex().effectiveRecoveryGraceSeconds(
-                            qdrantProperties.getRequestTimeoutMs())
+            RagProperties.Reindex config = properties.getReindex();
+            return "上一个重建任务已撤销写权限，正在释放写锁（等待线程退出最多 "
+                    + config.getJoinTimeoutSeconds() + " 秒，之后宽限期最长 "
+                    + config.effectiveRecoveryGraceSeconds(inFlightWriteTimeoutMs())
                     + " 秒），请稍后重试: " + taskId;
         }
         return "已有重建任务正在执行，请先用 rag_task_status 查询: " + taskId;
@@ -642,7 +644,7 @@ public class ReindexTaskService {
             return;
         }
 
-        long graceSeconds = config.effectiveRecoveryGraceSeconds(qdrantProperties.getRequestTimeoutMs());
+        long graceSeconds = config.effectiveRecoveryGraceSeconds(inFlightWriteTimeoutMs());
         long graceMs = TimeUnit.SECONDS.toMillis(graceSeconds);
         task.markLockReleaseAt(System.currentTimeMillis() + graceMs);
         log.error("重建工作线程未在 {} 秒内退出，写权限已撤销；{} 秒宽限期后强制释放任务锁: taskId={}",
@@ -677,6 +679,17 @@ public class ReindexTaskService {
         String taskId = registry.runningTaskId();
         ReindexTask task = taskId == null ? null : registry.get(taskId);
         if (task == null || task.isTerminal() || task.isRevoked()) {
+            // 提前返回也要清干净：卡死的 worker 不得让 runningTaskId 永久占用，
+            // revoked 任务要落 failed 终态而不是重启后依赖 restore 兜底
+            if (taskId != null) {
+                registry.releaseRunning(taskId);
+            }
+            if (task != null) {
+                task.markLockReleased();
+                if (task.isRevoked()) {
+                    task.abortRevoked();
+                }
+            }
             releaseLease(task);
             return;
         }

@@ -51,6 +51,11 @@ final class ReindexTask implements ReindexListener {
     private final String startedAt;
     private final Set<String> completedDocumentIds = new LinkedHashSet<>();
     private final IndexActivityGuard activity;
+    /**
+     * 终态回调：在任务监视器内、{@code notifyAll()} 之后执行。
+     * 实现必须无锁、无阻塞（只更新 volatile/并发结构），否则会延迟所有
+     * {@link #awaitTerminal(long)} 等待者，并可能与服务层锁形成死锁。
+     */
     private final Consumer<ReindexTask> onTerminal;
     private final TaskSnapshotWriter writer;
     private final TaskWorkerHandle workers;
@@ -251,9 +256,15 @@ final class ReindexTask implements ReindexListener {
         stalled = false;
     }
 
+    /**
+     * 请求协作式取消；终态任务不再改写快照（避免 completed 上出现 cancelRequested=true）。
+     */
     void requestCancel() {
         SequencedSnapshot snapshot;
         synchronized (this) {
+            if (terminal) {
+                return;
+            }
             cancelRequested = true;
             snapshot = captureLocked();
         }
@@ -505,7 +516,8 @@ final class ReindexTask implements ReindexListener {
     }
 
     /**
-     * 置终态并捕获待落盘快照（调用方必须持有监视器）：先唤醒等待者，再由调用方锁外落盘。
+     * 置终态并捕获待落盘快照（调用方必须持有监视器）：先唤醒等待者，再执行终态回调，
+     * 最后返回快照由调用方锁外落盘。
      *
      * @param finalStatus 终态
      * @return 带序号的快照
@@ -514,9 +526,10 @@ final class ReindexTask implements ReindexListener {
         status = finalStatus;
         finishedAt = Instant.now().toString();
         terminal = true;
-        onTerminal.accept(this);
+        SequencedSnapshot snapshot = captureLocked();
         notifyAll();
-        return captureLocked();
+        onTerminal.accept(this);
+        return snapshot;
     }
 
     /**
@@ -610,10 +623,11 @@ final class ReindexTask implements ReindexListener {
     }
 
     /**
-     * 落盘快照并在确实尝试落盘后释放终态内存（非终态为空操作）。
+     * 落盘快照并在落盘成功后释放终态内存（非终态为空操作）。
      *
      * <p>序号保护、摘除协调与失败告警由 {@link TaskSnapshotWriter} 负责；
-     * 只有真正尝试过落盘（成功或失败）才释放，被摘除或序号过期的快照保持现状。
+     * 只有真正落盘成功才释放：失败时保留已完成集合与 worker/scope 引用，
+     * 避免后续快照写成缺少检查点的空集合。
      *
      * @param snapshot 监视器外取得的快照，可为 null（快照构建失败）
      */

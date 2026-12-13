@@ -192,6 +192,114 @@ class ChunkingReindexRunnerTest {
         verify(archive, times(2)).markIndexed(anyString(), anyString());
     }
 
+    @Test
+    void recomputesPendingListAfterAcquiringLease() {
+        DocumentArchive archive = mock(DocumentArchive.class);
+        RagService ragService = mock(RagService.class);
+        ReindexTaskService taskService = mock(ReindexTaskService.class);
+        RagProperties properties = new RagProperties();
+        QdrantProperties qdrantProperties = new QdrantProperties();
+        when(archive.isEnabled()).thenReturn(true);
+
+        ArchivedDocument first = new ArchivedDocument(
+                UUID.randomUUID().toString(), "第一篇", Map.of(), null, "t1");
+        ArchivedDocument added = new ArchivedDocument(
+                UUID.randomUUID().toString(), "取锁后新增", Map.of(), null, "t2");
+        ArchivedDocumentSummary firstSummary = ArchivedDocumentSummary.of(first);
+        ArchivedDocumentSummary addedSummary = ArchivedDocumentSummary.of(added);
+        // 预检与取锁之间归档新增一篇：锁内必须重新列表，不能沿用预检快照漏切
+        when(archive.listSummaries()).thenReturn(
+                List.of(firstSummary), List.of(firstSummary, addedSummary));
+        when(archive.find(first.documentId())).thenReturn(Optional.of(first));
+        when(archive.find(added.documentId())).thenReturn(Optional.of(added));
+
+        new ChunkingReindexRunner(archive, ragService, properties, qdrantProperties,
+                new IndexActivityGuard(), taskService).run(mock(ApplicationArguments.class));
+
+        verify(ragService).reindex(eq(first.documentId()), anyString(), anyMap());
+        verify(ragService).reindex(eq(added.documentId()), anyString(), anyMap());
+    }
+
+    @Test
+    void missingArchivedDocumentIsSkippedWithoutCountingAsFailure() {
+        DocumentArchive archive = mock(DocumentArchive.class);
+        RagService ragService = mock(RagService.class);
+        ReindexTaskService taskService = mock(ReindexTaskService.class);
+        RagProperties properties = new RagProperties();
+        QdrantProperties qdrantProperties = new QdrantProperties();
+        when(archive.isEnabled()).thenReturn(true);
+
+        List<ArchivedDocument> documents = archivedDocuments(4);
+        // 前三篇的原文已删除（find 为空）：不得计入连续失败而提前终止
+        when(archive.listSummaries()).thenReturn(
+                documents.stream().map(ArchivedDocumentSummary::of).toList());
+        when(archive.find(documents.get(3).documentId()))
+                .thenReturn(Optional.of(documents.get(3)));
+
+        new ChunkingReindexRunner(archive, ragService, properties, qdrantProperties,
+                new IndexActivityGuard(), taskService).run(mock(ApplicationArguments.class));
+
+        verify(ragService).reindex(eq(documents.get(3).documentId()), anyString(), anyMap());
+        verify(archive, never()).markIndexed(eq(documents.get(0).documentId()), anyString());
+    }
+
+    @Test
+    void stopsWhenActivityLeaseIsLostMidRun() {
+        DocumentArchive archive = mock(DocumentArchive.class);
+        RagService ragService = mock(RagService.class);
+        ReindexTaskService taskService = mock(ReindexTaskService.class);
+        RagProperties properties = new RagProperties();
+        QdrantProperties qdrantProperties = new QdrantProperties();
+        when(archive.isEnabled()).thenReturn(true);
+        List<ArchivedDocument> documents = archivedDocuments(3);
+        when(archive.listSummaries()).thenReturn(
+                documents.stream().map(ArchivedDocumentSummary::of).toList());
+        for (ArchivedDocument document : documents) {
+            when(archive.find(document.documentId())).thenReturn(Optional.of(document));
+        }
+        // 第一次检查仍持锁，之后模拟租约被看门狗/关停强制释放
+        IndexActivityGuard losingGuard = new IndexActivityGuard() {
+            private int checks;
+
+            @Override
+            public boolean isHeldBy(String label) {
+                return checks++ == 0 && super.isHeldBy(label);
+            }
+        };
+
+        new ChunkingReindexRunner(archive, ragService, properties, qdrantProperties,
+                losingGuard, taskService).run(mock(ApplicationArguments.class));
+
+        // 锁丢失后立即停止：只处理第一篇，剩余文档留到下次启动
+        verify(ragService, times(1)).reindex(anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void stopsAtNextDocumentWhenThreadIsInterrupted() {
+        DocumentArchive archive = mock(DocumentArchive.class);
+        RagService ragService = mock(RagService.class);
+        ReindexTaskService taskService = mock(ReindexTaskService.class);
+        RagProperties properties = new RagProperties();
+        QdrantProperties qdrantProperties = new QdrantProperties();
+        when(archive.isEnabled()).thenReturn(true);
+        List<ArchivedDocument> documents = archivedDocuments(2);
+        when(archive.listSummaries()).thenReturn(
+                documents.stream().map(ArchivedDocumentSummary::of).toList());
+        for (ArchivedDocument document : documents) {
+            when(archive.find(document.documentId())).thenReturn(Optional.of(document));
+        }
+
+        Thread.currentThread().interrupt();
+        try {
+            new ChunkingReindexRunner(archive, ragService, properties, qdrantProperties,
+                    new IndexActivityGuard(), taskService).run(mock(ApplicationArguments.class));
+        } finally {
+            Thread.interrupted();
+        }
+
+        verify(ragService, never()).reindex(anyString(), anyString(), anyMap());
+    }
+
     private static List<ArchivedDocument> archivedDocuments(int count) {
         return java.util.stream.IntStream.range(0, count)
                 .mapToObj(i -> new ArchivedDocument("doc-" + i, "原文 " + i, Map.of(), null,
