@@ -300,7 +300,8 @@ public class DocumentArchive {
     }
 
     private void ensureIndex() {
-        index.ensureLoaded(documentFiles(), this::readDocument);
+        // 传供应者而不是已枚举的列表：索引已加载时不得再扫描目录
+        index.ensureLoaded(this::documentFiles, this::readDocument);
     }
 
     /**
@@ -316,7 +317,12 @@ public class DocumentArchive {
         index.persist();
     }
 
-    private List<Path> documentFiles() {
+    /**
+     * 归档目录中的文档文件（UUID 文件名 + {@code .json}）。
+     *
+     * <p>包私有是为了让测试子类统计目录枚举次数（见 {@code DocumentArchiveTest.CountingArchive}）。
+     */
+    List<Path> documentFiles() {
         if (!enabled || !Files.isDirectory(directory)) {
             return List.of();
         }

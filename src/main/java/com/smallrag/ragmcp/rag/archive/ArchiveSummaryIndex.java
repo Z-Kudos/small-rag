@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * 归档摘要索引（{@code .archive/index.json}）的内存缓存与批量落盘策略。
@@ -82,22 +83,26 @@ class ArchiveSummaryIndex {
     /**
      * 确保摘要索引已加载：索引缺失、版本不符或文件指纹不一致时从原文重建。
      *
-     * @param files  归档文档文件（UUID 文件名 + {@code .json}）
+     * <p>已加载时直接返回，甚至不会调用 {@code files}：目录枚举只在确实需要
+     * 加载 / 校验索引时发生，避免批量写路径每次都 O(N) 重列归档目录。
+     *
+     * @param files  归档文档文件供应者（UUID 文件名 + {@code .json}）；仅在未加载时调用
      * @param reader 读取原文；损坏 / 不完整的文档返回 null（跳过）
      */
-    void ensureLoaded(List<Path> files, Function<Path, ArchivedDocument> reader) {
+    void ensureLoaded(Supplier<List<Path>> files, Function<Path, ArchivedDocument> reader) {
         if (loaded) {
             return;
         }
         // 先置位，避免 rebuild 过程中递归调用
         loaded = true;
         IndexFile persisted = loadIndexFile();
+        List<Path> documentFiles = files.get();
         // 指纹（size+mtime）不一致也必须重建：同 id 文件外部替换时 id 集合不变，
         // 仅靠 id 集合会沿用陈旧摘要（驱动 TTL 误判/漏重切）
-        Map<String, String> actualFingerprints = fingerprintsOf(files);
+        Map<String, String> actualFingerprints = fingerprintsOf(documentFiles);
         if (persisted == null || !actualFingerprints.equals(persisted.fingerprints())) {
             summaries.clear();
-            for (Path path : files) {
+            for (Path path : documentFiles) {
                 ArchivedDocument document = reader.apply(path);
                 if (document == null) {
                     continue;

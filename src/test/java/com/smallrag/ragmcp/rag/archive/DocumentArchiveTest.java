@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -354,6 +355,19 @@ class DocumentArchiveTest {
     }
 
     @Test
+    void listsArchiveDirectoryOnlyOnceWhileIndexIsLoaded() {
+        CountingArchive archive = countingArchive();
+        archive.save(documentId(0), "原文", Map.of(), "signature-1");
+
+        archive.listSummaries();
+        archive.listSummaries();
+        archive.listSummaries();
+
+        // save 首次加载索引时枚举一次；索引已加载后 ensureIndex 必须短路，不再重列目录
+        assertThat(archive.documentFileListings()).isEqualTo(1);
+    }
+
+    @Test
     void shutdownHookFlushesPendingIndex() {
         CountingArchive archive = countingArchive();
         archive.save(documentId(0), "原文", Map.of(), "signature-1");
@@ -397,6 +411,7 @@ class DocumentArchiveTest {
     private static final class CountingArchive extends DocumentArchive {
 
         private int indexWrites;
+        private int documentFileListings;
 
         private CountingArchive(ObjectMapper objectMapper, RagProperties properties) {
             super(objectMapper, properties);
@@ -408,8 +423,18 @@ class DocumentArchiveTest {
             super.persistIndex();
         }
 
+        @Override
+        List<Path> documentFiles() {
+            documentFileListings++;
+            return super.documentFiles();
+        }
+
         int indexWriteCount() {
             return indexWrites;
+        }
+
+        int documentFileListings() {
+            return documentFileListings;
         }
     }
 }

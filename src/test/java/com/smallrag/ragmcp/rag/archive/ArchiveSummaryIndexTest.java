@@ -31,7 +31,7 @@ class ArchiveSummaryIndexTest {
         writeDocument(second, "第二段原文", "sig-2");
 
         CountingIndex index = new CountingIndex(tempDir);
-        index.ensureLoaded(documentFiles(), this::readDocument);
+        index.ensureLoaded(this::documentFiles, this::readDocument);
 
         assertThat(index.summariesSorted())
                 .extracting(ArchivedDocumentSummary::documentId)
@@ -46,12 +46,12 @@ class ArchiveSummaryIndexTest {
         String documentId = "33333333-3333-3333-3333-333333333333";
         writeDocument(documentId, "原始文本", "sig-1");
         CountingIndex first = new CountingIndex(tempDir);
-        first.ensureLoaded(documentFiles(), this::readDocument);
+        first.ensureLoaded(this::documentFiles, this::readDocument);
 
         // 同 id 文件外部替换：id 集合不变，size+mtime 指纹变化必须触发重建
         writeDocument(documentId, "外部替换后的更长文本", "sig-2");
         CountingIndex reopened = new CountingIndex(tempDir);
-        reopened.ensureLoaded(documentFiles(), this::readDocument);
+        reopened.ensureLoaded(this::documentFiles, this::readDocument);
 
         assertThat(reopened.summariesSorted()).singleElement().satisfies(summary -> {
             assertThat(summary.chunkSignature()).isEqualTo("sig-2");
@@ -64,7 +64,7 @@ class ArchiveSummaryIndexTest {
         String documentId = "44444444-4444-4444-4444-444444444444";
         writeDocument(documentId, "原文", "sig-original");
         CountingIndex first = new CountingIndex(tempDir);
-        first.ensureLoaded(documentFiles(), this::readDocument);
+        first.ensureLoaded(this::documentFiles, this::readDocument);
 
         Path indexFile = tempDir.resolve(".archive").resolve("index.json");
         Map<String, Object> index = readIndexMap(indexFile);
@@ -72,7 +72,7 @@ class ArchiveSummaryIndexTest {
         Files.writeString(indexFile, mapper.writeValueAsString(index));
 
         CountingIndex reopened = new CountingIndex(tempDir);
-        reopened.ensureLoaded(documentFiles(), this::readDocument);
+        reopened.ensureLoaded(this::documentFiles, this::readDocument);
 
         assertThat(reopened.summariesSorted()).singleElement()
                 .extracting(ArchivedDocumentSummary::chunkSignature)
@@ -85,7 +85,7 @@ class ArchiveSummaryIndexTest {
         String documentId = "55555555-5555-5555-5555-555555555555";
         writeDocument(documentId, "原文", "sig-original");
         CountingIndex first = new CountingIndex(tempDir);
-        first.ensureLoaded(documentFiles(), this::readDocument);
+        first.ensureLoaded(this::documentFiles, this::readDocument);
 
         // 在索引里写入哨兵（文档指纹不变）：读到哨兵说明没有从原文重建
         Path indexFile = tempDir.resolve(".archive").resolve("index.json");
@@ -95,7 +95,7 @@ class ArchiveSummaryIndexTest {
 
         AtomicInteger reads = new AtomicInteger();
         ArchiveSummaryIndex reopened = new ArchiveSummaryIndex(mapper, tempDir);
-        reopened.ensureLoaded(documentFiles(), path -> {
+        reopened.ensureLoaded(this::documentFiles, path -> {
             reads.incrementAndGet();
             return readDocument(path);
         });
@@ -109,7 +109,7 @@ class ArchiveSummaryIndexTest {
     @Test
     void batchesPersistCallsAcrossManyWrites() throws Exception {
         CountingIndex index = new CountingIndex(tempDir);
-        index.ensureLoaded(List.of(), path -> null);
+        index.ensureLoaded(List::of, path -> null);
         int afterRebuild = index.persistCount();
 
         for (int i = 0; i < 50; i++) {
@@ -136,7 +136,7 @@ class ArchiveSummaryIndexTest {
         String documentId = "66666666-6666-6666-6666-666666666666";
         writeDocument(documentId, "原文", "sig-1");
         ArchiveSummaryIndex index = new ArchiveSummaryIndex(mapper, tempDir);
-        index.ensureLoaded(documentFiles(), this::readDocument);
+        index.ensureLoaded(this::documentFiles, this::readDocument);
         assertThat(persistedSignature(documentId)).isEqualTo("sig-1");
 
         Path file = tempDir.resolve(documentId + ".json");
@@ -159,7 +159,7 @@ class ArchiveSummaryIndexTest {
         Files.writeString(tempDir.resolve(corruptId + ".json"), "{corrupt");
 
         ArchiveSummaryIndex index = new ArchiveSummaryIndex(mapper, tempDir);
-        index.ensureLoaded(documentFiles(), this::readDocument);
+        index.ensureLoaded(this::documentFiles, this::readDocument);
 
         // 损坏文件在重建时被静默跳过：摘要集合与文件集合不一致
         assertThat(index.summariesSorted())
@@ -183,12 +183,14 @@ class ArchiveSummaryIndexTest {
         }
     }
 
-    private List<Path> documentFiles() throws Exception {
+    private List<Path> documentFiles() {
         try (var paths = Files.list(tempDir)) {
             return paths.filter(Files::isRegularFile)
                     .filter(path -> path.getFileName().toString().endsWith(".json"))
                     .sorted()
                     .toList();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
         }
     }
 
