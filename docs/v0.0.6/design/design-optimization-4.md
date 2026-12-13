@@ -123,7 +123,7 @@ related: [docs/v0.0.6/design/design-optimization-3.md, docs/v0.0.6/plan.md, DEV-
 4. 源目录 `delete-missing`：空根目录不再整根删除（F-10-1）。
 5. 已索引源文件变空时删除旧向量与归档（F-10-3）。
 6. 业务 metadata 中 `_retention_*` 键在入库时被剥除（F-3-3）。
-7. Qdrant 集合维度与 Embedding 模型实际维度不一致时**启动失败**（比原先更严格，F-1-2）；集合初始化失败后台重试（F-1-1）。
+7. Qdrant 集合维度与配置维度（`EMBEDDING_DIMENSION` / `rag.qdrant.dimension`）不一致时**启动失败**（不调用 Embedding 模型，见 §3.2 #5；F-1-2）；集合初始化失败后台重试（F-1-1）。
 8. `rag_set_tags` 两参全为 null 时返回参数错误，不再触发无意义整篇重切（F-2-15）。
 9. `rag_edit_chunk` 描述明确“空串清空、null 拒绝”（F-2-12）。
 10. 切分算法修正（setext 标题、行尾 `#`、frontmatter 续行/flow 序列/误判、纯标题文档、尾块分隔符、词边界 overlap、isWide 区间、代理对钳制、needsSpace）改变切分结果 → 签名 r5，升级后一次全量重切。
@@ -149,6 +149,10 @@ related: [docs/v0.0.6/design/design-optimization-3.md, docs/v0.0.6/plan.md, DEV-
 - Embedding 端点/模型与签名来源不一致时启动告警。
 - `IndexNamespaces`：SQLite 空路径在签名计算时失败；路径解析符号链接归一。
 - 归档摘要索引批量落盘（崩溃后从原文重建）；恢复宽限期按秒向上取整。
+- `rag_graph` 在空知识库返回 `{"note":"知识库为空"}` 而不是空图。
+- `rag_retention_status.lastRun` 在清理异常后展示失败报告（而非仅成功统计）。
+- `QdrantChunkCatalog.scroll` 对重复分页去重，目录列举不重复返回同一片段。
+- 图构建中 frontier 片段也贡献 `links_to` 边（不再只从已访问节点解析链接）。
 
 ## 4. 影响面
 

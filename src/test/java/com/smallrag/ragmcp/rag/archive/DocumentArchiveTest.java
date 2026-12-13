@@ -145,6 +145,32 @@ class DocumentArchiveTest {
     }
 
     @Test
+    void verifyAllReadableReportsCorruptFileSkippedByIndexRebuild() throws Exception {
+        DocumentArchive archive = archive();
+        String readableId = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee";
+        String corruptId = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+        archive.save(readableId, "可读的归档原文", Map.of(), "sig");
+        archive.save(corruptId, "损坏前的归档原文", Map.of(), "sig");
+        archive.flush();
+        Files.writeString(tempDir.resolve("documents").resolve(corruptId + ".json"), "{corrupt");
+
+        // 指纹变化触发索引重建：损坏文件被 ensureIndex 静默跳过，摘要里看不到它
+        DocumentArchive reopened = archive();
+        assertThat(reopened.listSummaries())
+                .extracting(ArchivedDocumentSummary::documentId)
+                .containsExactly(readableId);
+        assertThat(reopened.verifyAllReadable()).containsExactly(corruptId);
+    }
+
+    @Test
+    void verifyAllReadablePassesForIntactArchive() {
+        DocumentArchive archive = archive();
+        archive.save("abababab-abab-abab-abab-abababababab", "完整的归档原文", Map.of(), "sig");
+
+        assertThat(archive.verifyAllReadable()).isEmpty();
+    }
+
+    @Test
     void markMetadataPreservesUpdatedAtAndSignature() {
         DocumentArchive archive = archive();
         String documentId = "cccccccc-cccc-cccc-cccc-cccccccccccc";

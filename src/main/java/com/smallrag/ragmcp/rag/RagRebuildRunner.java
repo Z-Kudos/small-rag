@@ -98,10 +98,17 @@ class RagRebuildRunner {
 
         if (clearFirst) {
             RagService.requireWritable(progress, "清空向量库");
-            // 清空不可逆：先逐篇确认归档全文仍可读，损坏文档的向量被清掉后无法重建
-            List<String> unreadable = new ArrayList<>();
+            // 清空不可逆：先逐篇确认归档全文仍可读，损坏文档的向量被清掉后无法重建。
+            // 摘要索引会静默跳过损坏文件，因此先直接扫描文件校验，再核对摘要条目。
+            List<String> unreadable = new ArrayList<>(documentArchive.verifyAllReadable());
             for (ArchivedDocumentSummary summary : documentArchive.listSummaries()) {
-                if (documentArchive.find(summary.documentId()).isEmpty()) {
+                if (progress.isCancelled()) {
+                    progress.onProgress(new ReindexProgress(
+                            ReindexProgress.Stage.CANCELLED, 0, 0, 0, 0, null, false));
+                    return new RagService.RebuildResult(0, 0, 0, false);
+                }
+                if (!unreadable.contains(summary.documentId())
+                        && documentArchive.find(summary.documentId()).isEmpty()) {
                     unreadable.add(summary.documentId());
                 }
             }

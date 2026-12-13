@@ -32,7 +32,13 @@ final class OpenAiEndpoint {
         } catch (IllegalArgumentException e) {
             return false;
         }
-        if (uri.getScheme() == null || uri.getHost() == null) {
+        if (uri.getScheme() == null) {
+            return false;
+        }
+        // getHost() 对含下划线的主机名（如 Docker Compose 服务名 embedding_service）返回 null，
+        // 但 authority 与 path 仍可解析：只要求有 authority，不因主机名合法性误判
+        String authority = uri.getRawAuthority();
+        if (uri.getHost() == null && (authority == null || authority.isBlank())) {
             return false;
         }
         String path = uri.getPath();

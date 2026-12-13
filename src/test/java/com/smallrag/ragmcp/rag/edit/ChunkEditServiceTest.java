@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.ai.embedding.EmbeddingModel;
 import tools.jackson.databind.ObjectMapper;
 
@@ -32,7 +33,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -118,11 +123,27 @@ class ChunkEditServiceTest {
 
         service.editChunk("p-2", "XYZ", null);
 
-        ArgumentCaptor<String> signature = ArgumentCaptor.forClass(String.class);
-        verify(archive).save(anyString(), anyString(), anyMap(), signature.capture());
         String expected = ChunkingSignature.of(properties,
                 IndexNamespaces.of(properties, new QdrantProperties()));
-        assertThat(signature.getValue()).isNotNull().isEqualTo(expected);
+        // 先以 null 签名保存原文（失败时启动自愈可重切），重切成功后才标记当前签名
+        InOrder inOrder = inOrder(archive, ragService);
+        inOrder.verify(archive).save(eq("doc-1"), anyString(), anyMap(), isNull());
+        inOrder.verify(ragService).reindex(eq("doc-1"), anyString(), anyMap());
+        inOrder.verify(archive).markIndexed("doc-1", expected);
+    }
+
+    @Test
+    void editLeavesSignaturePendingWhenReindexFails() {
+        archivedWith("0123456789ABCDEFGHIJKLMNOP");
+        when(ragService.reindex(anyString(), anyString(), any()))
+                .thenThrow(new IllegalStateException("embedding down"));
+
+        assertThatThrownBy(() -> service.editChunk("p-2", "XYZ", null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("embedding down");
+
+        verify(archive).save(anyString(), anyString(), anyMap(), isNull());
+        verify(archive, never()).markIndexed(anyString(), anyString());
     }
 
     @Test

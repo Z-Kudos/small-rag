@@ -11,10 +11,14 @@ import com.smallrag.ragmcp.rag.reindex.ReindexProgress;
 import com.smallrag.ragmcp.rag.reindex.ReindexRevokedException;
 import com.smallrag.ragmcp.rag.vectorstore.FakeDocumentPointsPort;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.filter.Filter;
+import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -317,6 +321,70 @@ class RagRebuildRunnerTest {
                 .hasMessageContaining("拒绝清空")
                 .hasMessageContaining(corruptId)
                 .hasMessageNotContaining(readableId);
+        verify(vectorStore, never()).delete(any(Filter.Expression.class));
+    }
+
+    @Test
+    void rebuildRefusesToClearWhenCorruptArchiveFileIsAbsentFromIndex(@TempDir Path tempDir) throws Exception {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        properties.setArchiveDir(tempDir.resolve("documents").toString());
+        DocumentArchive archive = new DocumentArchive(new ObjectMapper(), properties);
+        String readableId = UUID.randomUUID().toString();
+        String corruptId = UUID.randomUUID().toString();
+        archive.save(readableId, "可读的归档原文", Map.of(), "sig");
+        archive.save(corruptId, "损坏前的归档原文", Map.of(), "sig");
+        archive.flush();
+        Files.writeString(tempDir.resolve("documents").resolve(corruptId + ".json"), "{corrupt");
+
+        // 重新打开：指纹变化触发索引重建，损坏文件被静默跳过 → 摘要索引里看不到它
+        DocumentArchive reopened = new DocumentArchive(new ObjectMapper(), properties);
+        assertThat(reopened.listSummaries())
+                .extracting(ArchivedDocumentSummary::documentId)
+                .containsExactly(readableId);
+
+        RagService service = service(vectorStore, properties, reopened, new FakeDocumentPointsPort());
+        RagRebuildRunner runner = runner(service, reopened, vectorStore);
+
+        assertThatThrownBy(runner::rebuild)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("拒绝清空")
+                .hasMessageContaining(corruptId);
+        verify(vectorStore, never()).delete(any(Filter.Expression.class));
+    }
+
+    @Test
+    void rebuildCancelledDuringPrecheckDoesNotClear() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        when(archive.isEnabled()).thenReturn(true);
+        String firstId = UUID.randomUUID().toString();
+        String secondId = UUID.randomUUID().toString();
+        when(archive.listSummaries()).thenReturn(List.of(summary(firstId), summary(secondId)));
+        when(archive.find(anyString())).thenReturn(Optional.empty());
+
+        RagService service = service(vectorStore, properties, archive, new FakeDocumentPointsPort());
+        RagRebuildRunner runner = runner(service, archive, vectorStore);
+        List<ReindexProgress> events = new ArrayList<>();
+        int[] calls = {0};
+        ReindexListener listener = new ReindexListener() {
+            @Override
+            public void onProgress(ReindexProgress progress) {
+                events.add(progress);
+            }
+
+            @Override
+            public boolean isCancelled() {
+                // 第一次是入口检查，第二次进入清空前预检循环：必须能中止
+                return ++calls[0] > 1;
+            }
+        };
+
+        RagService.RebuildResult result = runner.reindexArchived(true, listener);
+
+        assertThat(result.succeeded()).isZero();
+        assertThat(events.getLast().stage()).isEqualTo(ReindexProgress.Stage.CANCELLED);
         verify(vectorStore, never()).delete(any(Filter.Expression.class));
     }
 

@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -198,6 +199,43 @@ public class DocumentArchive {
             return Optional.empty();
         }
         return Optional.ofNullable(readDocument(path));
+    }
+
+    /**
+     * 校验归档目录内每个文档文件都可读，且与摘要索引一一对应。
+     *
+     * <p>摘要索引重建时会静默跳过损坏文件，因此只检查 {@link #listSummaries()} 无法发现
+     * “文件存在但读不出来”的文档；清空向量库这类不可逆操作前必须直接扫描文件。
+     *
+     * @return 不可读或索引不一致的文档 id（升序）；空表示全部可读
+     */
+    public synchronized List<String> verifyAllReadable() {
+        if (!enabled) {
+            return List.of();
+        }
+        ensureIndex();
+        Set<String> unreadable = new LinkedHashSet<>();
+        Set<String> fileIds = new LinkedHashSet<>();
+        for (Path path : documentFiles()) {
+            String name = path.getFileName().toString();
+            String documentId = name.substring(0, name.length() - ".json".length());
+            fileIds.add(documentId);
+            if (readDocument(path) == null) {
+                unreadable.add(documentId);
+            }
+        }
+        // 摘要与文件集合不一致同样不可信：索引可能已经静默漏掉损坏文件
+        for (String documentId : summaries.keySet()) {
+            if (!fileIds.contains(documentId)) {
+                unreadable.add(documentId);
+            }
+        }
+        for (String documentId : fileIds) {
+            if (!summaries.containsKey(documentId)) {
+                unreadable.add(documentId);
+            }
+        }
+        return unreadable.stream().sorted().toList();
     }
 
     /**

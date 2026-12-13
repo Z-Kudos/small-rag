@@ -123,6 +123,16 @@ class EmbeddingConfigTest {
         EmbeddingConfig.checkBaseUrl("http://localhost:11434/v1");
         EmbeddingConfig.checkBaseUrl("http://localhost:11434/v1/");
         EmbeddingConfig.checkBaseUrl("http://localhost:11434/proxy/v1");
+        // URI.getHost() 对含下划线的 Docker Compose 服务名为 null，但路径仍可解析
+        EmbeddingConfig.checkBaseUrl("http://embedding_service:11434/v1");
+    }
+
+    @Test
+    void nonUrlValuesAreRejected() {
+        assertThatThrownBy(() -> EmbeddingConfig.checkBaseUrl("not-a-url"))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> EmbeddingConfig.checkBaseUrl("embedding_service:11434/v1"))
+                .isInstanceOf(IllegalStateException.class);
     }
 
     @Test

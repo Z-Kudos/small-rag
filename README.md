@@ -184,7 +184,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `EMBEDDING_API_KEY` | 回退 `OPENAI_API_KEY`，再回退 `demo-key` | Embedding 密钥 |
-| `EMBEDDING_BASE_URL` | 回退 `OPENAI_BASE_URL`，再回退 `https://api.openai.com/v1` | 必须含 `/v1` 路径段（`/v1beta`、`/v10` 不算） |
+| `EMBEDDING_BASE_URL` | 回退 `OPENAI_BASE_URL`，再回退 `https://api.openai.com/v1` | 路径必须以 `/v1` 结尾（`/v1beta`、`/v10` 不算） |
 | `EMBEDDING_MODEL` | 回退 `OPENAI_EMBEDDING_MODEL`，再回退 `text-embedding-3-small` | 向量模型 |
 | `EMBEDDING_DIMENSION` | 回退 `QDRANT_DIMENSION`，再回退 `1536` | 必须与模型输出一致 |
 | `EMBEDDING_CONNECT_TIMEOUT_MS` | `10000` | Embedding HTTP 建连超时 |
@@ -232,7 +232,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `RAG_RETENTION_MAX_DOCUMENTS_PER_RUN` | `200` | 单轮最多清理文档数；`0` 不限制 |
 | `RAG_RETENTION_DELETE_ARCHIVE` | `true` | 清理时是否同时删除原文归档；`false` 只删向量 |
 | `CHAT_ENABLED` | `false` | 是否启用可选 `rag_chat` 与独立 Chat 模型 |
-| `CHAT_BASE_URL` | 空 | OpenAI 兼容 Chat 端点（`/v1` 必须是路径段）；启用时必填 |
+| `CHAT_BASE_URL` | 空 | OpenAI 兼容 Chat 端点（路径必须以 `/v1` 结尾）；启用时必填 |
 | `CHAT_API_KEY` | 空 | Chat 密钥，仅经环境变量注入；启用时必填 |
 | `CHAT_MODEL` | 空 | 对话模型名；启用时必填 |
 | `CHAT_TEMPERATURE` | `0.3` | Chat 采样温度 |
@@ -296,7 +296,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `CHAT_ENABLED` | `false` | 是否启用 `rag_chat` 与 Chat 模型 |
-| `CHAT_BASE_URL` | 空 | OpenAI 兼容 Chat 端点（`/v1` 必须是路径段）；启用时必填 |
+| `CHAT_BASE_URL` | 空 | OpenAI 兼容 Chat 端点（路径必须以 `/v1` 结尾）；启用时必填 |
 | `CHAT_API_KEY` | 空 | Chat 密钥，仅经环境变量注入；启用时必填 |
 | `CHAT_MODEL` | 空 | 对话模型名；启用时必填 |
 | `CHAT_TEMPERATURE` | `0.3` | 采样温度 |
@@ -350,7 +350,7 @@ npx @modelcontextprotocol/inspector
 mvn test
 ```
 
-单测不依赖 Qdrant / 模型密钥；当前 549 个测试。
+单测不依赖 Qdrant / 模型密钥；当前 555 个测试。
 
 - 容器 E2E（需要 Docker / Podman）：`mvn verify -Pcontainer-it`。Testcontainers 启动真实 Qdrant，覆盖入库、检索、幂等 upsert 与孤儿清理。
 - 默认镜像 `qdrant/qdrant:latest`，可用 `-Dsmallrag.qdrant.image=...` 覆盖。

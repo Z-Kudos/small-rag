@@ -30,8 +30,9 @@ import java.util.Optional;
  * 任何找不到对应位置的报错不会落盘。{@code expectedText} 非空时必须
  * 与当前 chunk 内容一致，防止 Agent 基于过期快照覆盖新内容。
  *
- * <p>归档时回写当前切分签名：重切成功后该文档不会被启动自愈再次整篇重切。
- * 归档与重切在同一写租约内完成；重切失败时本次编辑报错，可用 {@code rag_update} 修复。
+ * <p>归档先以 null 签名保存原文，重切成功后才回写当前切分签名：失败时启动自愈会整篇重切，
+ * 成功时不会被再次重切。归档与重切在同一写租约内完成；重切失败时本次编辑报错，
+ * 可用 {@code rag_update} 修复。
  *
  * @author zjk
  */
@@ -209,10 +210,13 @@ public class ChunkEditService {
             return new EditResult(docId, 0, 0, null);
         }
 
-        // 归档时回写当前切分签名：重切成功后该文档不会被启动自愈再次整篇重切
+        // 先以 null 签名保存原文：重切失败时启动自愈会按“未索引”整篇重切，
+        // 而不是误信当前签名跳过该文档
         String signature = ChunkingSignature.of(properties, IndexNamespaces.of(properties, qdrantProperties));
-        archive.save(docId, rebuilt, archived.metadata(), signature);
+        archive.save(docId, rebuilt, archived.metadata(), null);
         RagService.IngestResult reindex = ragService.reindex(docId, rebuilt, archived.metadata());
+        // 重切成功后才标记当前签名：该文档不会被启动自愈再次整篇重切
+        archive.markIndexed(docId, signature);
         return new EditResult(docId, reindex.chunkCount(), reindex.parentCount(), signature);
     }
 
