@@ -387,7 +387,7 @@ class SqliteVectorStoreTest {
     @Test
     void vectorStoreAndPointsPortSerializeOnSharedWriteLock() throws Exception {
         EmbeddingModel model = TestEmbeddingModels.hashing(3);
-        SignalingLock shared = new SignalingLock(2);
+        SignalingLock shared = new SignalingLock();
         SqliteVectorStore store = new SqliteVectorStore(properties(3), model, shared);
         store.ensureReady();
         Document first = document("d1", "child", "p1", "第一个片段");
@@ -395,15 +395,19 @@ class SqliteVectorStoreTest {
         SqliteDocumentPointsPort port = new SqliteDocumentPointsPort(dbPath, shared);
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
+            // 主线程先成为持有者：持有线程自己的 lock() 不计入“worker 在等锁”，
+            // 否则 latch 会被主线程消耗一次，只能证明一个写路径被阻塞。
             shared.lock();
             Future<?> portWrite;
             Future<?> storeWrite;
             try {
+                shared.expectAttempts(2);
                 portWrite = executor.submit(() -> port.deletePoints(Set.of(first.getId())));
                 storeWrite = executor.submit(
                         () -> store.add(List.of(document("d2", "child", "p2", "第二个片段"))));
-                // 两个线程都已在 lock() 上阻塞（由锁自身计数，不靠队列长度猜）
-                assertThat(shared.allAttempted()).isTrue();
+                // 两条写路径都已在同一把 lock() 上阻塞（由锁自身计数，不靠队列长度猜）：
+                // 任一写路径绕过共享锁都会立即完成，使这里等不到第二次尝试。
+                assertThat(shared.awaitAttempts()).isTrue();
                 assertThat(portWrite.isDone()).isFalse();
                 assertThat(storeWrite.isDone()).isFalse();
             } finally {
@@ -417,22 +421,29 @@ class SqliteVectorStoreTest {
         assertThat(store.countChunks()).isEqualTo(1);
     }
 
-    /** 在真正加锁前计数的锁：让测试观察到“线程已尝试加锁”。 */
+    /**
+     * 在真正加锁前计数的锁：让测试观察到“两个 worker 都已尝试加锁”。
+     *
+     * <p>只有非重入的 {@code lock()} 才计数：持有锁的线程（主线程）自己再次加锁不是等待者。
+     */
     private static final class SignalingLock extends ReentrantLock {
 
-        private final java.util.concurrent.CountDownLatch attempted;
+        private volatile java.util.concurrent.CountDownLatch attempted =
+                new java.util.concurrent.CountDownLatch(0);
 
-        SignalingLock(int expectedAttempts) {
-            this.attempted = new java.util.concurrent.CountDownLatch(expectedAttempts);
+        void expectAttempts(int attempts) {
+            attempted = new java.util.concurrent.CountDownLatch(attempts);
         }
 
         @Override
         public void lock() {
-            attempted.countDown();
+            if (!isHeldByCurrentThread()) {
+                attempted.countDown();
+            }
             super.lock();
         }
 
-        boolean allAttempted() throws InterruptedException {
+        boolean awaitAttempts() throws InterruptedException {
             return attempted.await(5, TimeUnit.SECONDS);
         }
     }
