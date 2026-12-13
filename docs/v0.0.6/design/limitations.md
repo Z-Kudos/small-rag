@@ -37,10 +37,10 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 
 | # | 限制 | 触发条件 | 影响 | 缓解 |
 | --- | --- | --- | --- | --- |
-| T1 | Qdrant `tags` / `category` 无 payload 索引 | 数据量增大 | 过滤扫描成本上升 | 后续按需建 keyword payload index |
+| T1 | ~~Qdrant `tags` / `category` 无 payload 索引~~ **已解决**（六字段 keyword 索引） | — | 标签 / 分类过滤走索引，扫描成本不再随数据量线性上升 | SQLite 后端仍按 SQL 过滤，规模大时受页缓存限制 |
 | T2 | `tags` 过滤是“命中任一”，无 AND 语义 | 需同时命中多标签 | 结果偏宽 | 用 `category` 做单值精确约束 |
 | T3 | `rag_set_tags` 会整篇重切 | 修改标签 | 大文档有 EMBEDDING 耗时 | 低峰期操作；该路径为同步重切，不受重建任务看门狗保护 |
-| T4 | 旧归档元数据未含 `tags` 数组 | 从 v0.0.5 升级 | 需重切后才可过滤 | 签名升 v0.0.6-r5 触发一次全量重切 |
+| T4 | 旧归档元数据未含 `tags` 数组 | 从 v0.0.5 升级 | 需重切后才可过滤 | 签名升 v0.0.6-r6 触发一次全量重切 |
 
 ### 向量数据有效期
 
@@ -48,7 +48,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 | --- | --- | --- | --- | --- |
 | R1 | 归档 `updatedAt` 在 `markIndexed` 时刷新 | 重新索引旧文 | 语义是“最后入库时间”而非“创建时间” | 需要创建时间语义时另加字段并升索引版本 |
 | R2 | 清理期间重建 / 目录导入被跳过 | 活动锁被占用 | 当轮不清理 | 下轮自动重试 |
-| R3 | `delete-archive=false` 时过期文档会重复进入统计 | 只删向量留归档 | 无标记时每轮重复触发删除调用并占用 `max-documents-per-run` 配额，按 docId 排序靠前的过期文档可长期饿死后续文档 | 已由 `_retention_vectors_deleted_at` 标记缓解：归档 `updatedAt` ≤ 标记时间时跳过（`deleteArchive=true` 时忽略标记）；仍建议调大 TTL 或开启删除归档 |
+| R3 | `delete-archive=false` 时过期文档会重复进入统计 | 只删向量留归档 | 无标记时每轮重复触发删除调用并占用 `max-documents-per-run` 配额，按 docId 排序靠前的过期文档可长期饿死后续文档；归档禁用 / 归档文件缺失时标记写入是 no-op，仍会重复计数 | 已由 `_retention_vectors_deleted_at` 标记缓解：归档 `updatedAt` ≤ 标记时间时跳过（`deleteArchive=true` 时忽略标记），写不进标记时只告警；仍建议调大 TTL 或开启删除归档 |
 | R4 | 无归档文档（归档目录不可写）无法 TTL | 归档降级关闭 | 向量不会被清理 | 保证归档目录可写 |
 | R5 | 归档运行期写入失败后标志降为禁用并保留到进程重启 | 运行中目录权限变化 / 磁盘故障 | 自动重切与 TTL 清理不可用，后续归档写入静默跳过 | 恢复目录可写后重启进程 |
 
@@ -67,6 +67,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 | --- | --- | --- | --- | --- |
 | W1 | 单篇写门控已下沉服务层（租约 + `ownerThread` 线程绑定）；残余：直接调用服务层内部 API（或门控前已进入的复合操作）仍可能与重建并发 | 重建/清理进行中经非 MCP 途径写入 | 归档与向量分叉 | 生产入口已门控（`service-write:*` 快速失败）；内部调用须自觉遵循活动锁纪律 |
 | W2 | ~~语义切分签名含 Embedding 模型名但不含 endpoint~~ **已解决**（endpoint 已入签名） | — | 换端点同样触发全量重切 | 模型名 / 端点分别经 `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` 单一来源配置 |
+| W3 | 看门狗硬超时后按宽限期强制释放任务锁 | 工作线程未在 join 超时内退出 | 旧线程可能尚未退出（写权限已撤销，栅栏在每次库变更前校验，已进入的写在途调用仍可能完成） | 宽限期按在途写超时取整；释放后旧任务不再获得新写权限，新任务可接管 |
 
 ### 可选 Chat 对话
 
@@ -74,7 +75,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 | --- | --- | --- | --- | --- |
 | CH1 | 会话历史仅保存在内存（每会话 10 轮、累计 ≤ `rag.chat.max-history-chars` 字符、最多 100 会话；单条先截断 4000 字符） | 进程重启 / 多实例 | 历史丢失，无法续接旧会话 | 重要上下文由调用方在问题中重述；不支持多副本 |
 | CH2 | Chat 端点与模型名不参与切分签名 | 切换 Chat 服务 | 只影响回答风格，不影响向量与检索 | 改 `CHAT_MODEL` / `CHAT_BASE_URL` 后重启即可，无需重切 |
-| CH3 | `rag_chat` 依赖外部生成模型；模型调用经 `ChatCallBreaker` 熔断（`rag.chat.breaker.*`） | Chat 服务不可用 / 超时 | 熔断打开时工具快速失败（`对话模型暂时不可用`），否则返回错误 JSON | 修复 Chat 端点；`rag_search` / `rag_query` 不受影响 |
+| CH3 | `rag_chat` 依赖外部生成模型；模型调用经 `ChatCallBreaker` 熔断（`rag.chat.breaker.*`，慢调用阈值 60s） | Chat 服务不可用 / 超时 | 熔断打开时工具快速失败（`对话模型暂时不可用`），否则返回错误 JSON | 修复 Chat 端点；`rag_search` / `rag_query` 不受影响 |
 | CH4 | Chat 配置无回退；`CHAT_BASE_URL` 必须含 `/v1`（启动校验） | 开启但缺少 `CHAT_*` 三项或 base-url 不含 `/v1` | 启动失败 | 显式提供 `CHAT_BASE_URL` / `CHAT_API_KEY` / `CHAT_MODEL`，或保持关闭 |
 
 ## 4. 影响与缓解
@@ -85,5 +86,5 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 
 ## 5. 演进
 
-- Qdrant `doc_id` / `parent_id` / `heading_path` payload 索引已完成；`tags` / `category` 标签字段索引仍待规模增大后评估，以降低过滤扫描成本。
+- Qdrant 六字段（`doc_id` / `parent_id` / `heading_path` / `chunk_type` / `tags` / `category`）payload 索引已完成；SQLite 后端的过滤索引仍待规模增大后评估，以降低扫描成本。
 - TTL 改用后端条件删除 + 分页枚举，降低逐文档调用开销。

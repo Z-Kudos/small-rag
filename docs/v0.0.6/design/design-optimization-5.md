@@ -1,6 +1,6 @@
 ---
 title: v0.0.6 设计优化第五轮：第二轮全量精读审计的结构、契约与数据安全收口
-status: draft
+status: done
 version: 0.0.6
 updated: 2026-12-13
 owners: [zjk]
@@ -101,6 +101,17 @@ WP1 正确性/数据安全 → WP2 结构与设计模式 → WP3 契约/文档 M
 9. 切分修正（码点重叠、半角权重范围、Markdown 解析）→ 签名 r6，一次全量重切。
 10. 测试替身按契约过滤/记录（测试可见行为，不影响生产）。
 11. 重建状态不可读期间，`rag_reindex`/`rag_rebuild`/`rag_task_resume`/`rag_task_cancel` 以明确错误拒绝（后台重载成功后恢复）（F-11-1）。
+
+收口阶段（Task 22 复核）补充的可观察变化，一行一条：
+
+- `MAX_FETCH_TOPK` 现在同样限制调用方请求的 `topK`（`maxTopK > 100` 时普通检索路径结果变化）。
+- MCP 可见输出变化：`rag_task_status` 对未知/被清理 taskId 返回明确错误而非 IDLE；`rag_chunks` 输出按树序（父块不再排在所有子块之后）；参数级错误统一无前缀；`snippet` 摘要先归一化后截断并保代理对。
+- `rag_search(expandGraph=true)` 的图边去重（重复命中不再产生重复 contains/section 边）。
+- SQLite 检索阈值语义与 Qdrant 对齐（`minScore <= 0` 不过滤、非有限分数剔除）。
+- `rag_retention_status.lastRun` 在清理异常时显示失败报告（不再停留在上一轮成功报告）。
+- `rag_graph` 空库返回 `{"note":"知识库为空"}`。
+- `ChunkGraph.expand`（无向）与 `expandFromCatalog`（只顺 links_to 正向）的差异已在 Javadoc 明示。
+- `TextWeights.fitChars` 契约恢复为 substring 等价（不要求 from 对齐；孤立代理按窄字符计权）。
 
 ## 4. 影响面
 

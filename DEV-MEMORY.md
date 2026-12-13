@@ -14,12 +14,12 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 
 ## 1. 当前阶段
 
-- 版本：`0.0.6`（**开发中**；`ChunkingSignature = v0.0.6-r5`：在 r4 的全宽当量、SEMANTIC 模型名与 endpoint、code point 计量之上，修正 setext 标题、行尾 `#`、frontmatter 续行/flow 序列、纯标题文档、尾块分隔符、词边界 overlap、宽字符区间与代理对钳制、中英文拼接空格；签名 canonical 串转义，Qdrant 命名空间含 host:port；切分口径有变，升级触发一次全量重切）。
+- 版本：`0.0.6`（**开发中**；`ChunkingSignature = v0.0.6-r6`：在 r5 的长度前缀 canonical 串与含 host:port 的 Qdrant 命名空间之上，收紧 Markdown 解析边界（缩进 `---`、ATX 前导空格、表格块、缩进代码首行/首尾空行、代码内链接）、消歧 semantic 合并、overlap 进度守卫与下一块起点按码点前进、半角符号 `0xFFE8–0xFFEE` 计入半角宽度；切分口径有变，升级触发一次全量重切）。
 - 上一版：`v0.0.5`（已发布 2026-11-12，`main` tag `v0.0.5`，切片图谱与编辑管理，MCP 19 工具）；`v0.0.4`（多形态部署）；`v0.0.3`（已封存，`cloud-rag`）。
 - 主题：**CI/CD 与分类打标签、向量数据有效期、内存优化**——补齐双平台流水线与镜像分类标签、文档标签过滤检索、TTL 定时/手动清理、容器与运行时内存治理；MCP 19 → 23（可选 `rag_chat` 开启后 24）。
 - 规划：[`docs/v0.0.6/plan.md`](docs/v0.0.6/plan.md)；ADR：[`docs/v0.0.6/adr/0001-ci-tagging-and-retention.md`](docs/v0.0.6/adr/0001-ci-tagging-and-retention.md)。
-- 状态：**v0.0.6 开发中**；2026-12-13 完成五轮全量审计与设计优化（`develop`）：第五轮按审计组逐项收口，`mvn test` **709** 单测全绿、`mvn clean package` 通过；真实环境验证（container-it 3/3、JVM SQLite+Ollama 双轮冒烟 32 + 22 项断言、tools/list 实测 23/24）来自前几轮；可选 Chat（`rag_chat`）已落地并在真实环境冒烟（Ollama qwen2.5:0.5b，grounded + 同 sessionId 追问，开启后 tools/list 24）；v0.0.5 已发布并冻结（`main` + tag `v0.0.5`）。
-- 提交与推送：第四轮设计优化提交（`7e149a0`..`0afa323`）仅在本地 `develop`，**未 push**；上一轮基线 `c012524` 已推送 Gitee `origin/develop` 与 GitHub `github/develop`；**未打 tag / Release**（本次是 0.0.6 开发，不是发布）。
+- 状态：**v0.0.6 开发中**；2026-12-13 完成五轮全量审计与设计优化（`develop`）：第五轮按审计组逐项收口，`mvn test` **709** 单测全绿、`mvn clean package` 通过；真实环境验证（container-it 3/3、JVM SQLite+Ollama 双轮冒烟 23 + 10 项断言（禁用 23/23、启用 10/10）、tools/list 实测 23/24）为本轮实测；可选 Chat（`rag_chat`）已落地并在真实环境冒烟（Ollama qwen2.5:0.5b，grounded + 同 sessionId 追问，开启后 tools/list 24）；v0.0.5 已发布并冻结（`main` + tag `v0.0.5`）。
+- 提交与推送：第四轮（`7e149a0`..`0afa323`）与第五轮的设计优化提交仅在本地 `develop`（HEAD `e03c4fa`），**未 push**；上一轮基线 `c012524` 已推送 Gitee `origin/develop` 与 GitHub `github/develop`；**未打 tag / Release**（本次是 0.0.6 开发，不是发布）。
 - 会话归档：本次开发会话在文档收尾后归档；后续接续从本文件、`docs/v0.0.6/plan.md` 与 ADR-0001 入手。
 - 文档：`README.md`（简体中文）/ `README.en.md`（English）；设计/ADR 在 `docs/v0.0.6/`（当前开发）；`docs/v0.0.5/`、`docs/v0.0.4/`、`docs/v0.0.3/` 冻结。
 - **tag v0.0.4 改写说明**：旧 tag `v0.0.4` 指向 `e5c165c`（2026-11-10 发布），2026-11-11 删除并重打至包含 WP4 的 release main；旧发布内容仍保留在主线历史中（`git log` 可查），但已 clone 仓库的 tag 指针不会自动更新。
@@ -48,16 +48,18 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - Parent-Child：父块独立存储（`chunk_type=parent`），子块只带 `parent_id`；检索按 id 取回父块，缺失时回退子块原文。
 - MMR：`rag.mmr-lambda` 默认 0.7；与已选集合的相似度取真实最大余弦（可为负），无向量候选惩罚为 0。
 - 结构引擎拆分：`MarkdownChunker` 只做编排，frontmatter/块解析/分节在 `MarkdownDocumentParser`，超长围栏/表格/数学/行组拆分在 `OversizedBlockSplitter`；窗口归一化统一 `ChunkWindow.normalizeSize/normalizeOverlap`，ASCII 词字符判定统一 `TextWeights.isAsciiWordChar`，wikilink 提取复用 `LinkExtractor`。
+- 解析与权重边界（第五轮）：缩进 `---` 不提前结束 frontmatter、ATX 标题允许 1–3 前导空格、表格块不吞后续块起始行、块 `strip()` 保留缩进代码首行与代码/数学首尾空行、代码内链接不进 `links`；semantic 合并消歧（宽字符后的开引号空格判定、真实开引号不误挂、纯空白片段保真）；overlap 进度守卫与下一块起点按 code point 前进；`TextWeights.fitChars` 契约恢复 substring 等价（不要求 from 对齐，孤立代理按窄字符计权），半角符号补 `0xFFE8–0xFFEE`。
 
 ### 4.2 检索与存储
 
 - `rag_search` 可选 `expand`；`rag_query` 返回增强上下文。
 - payload 正文键 `RagService.CONTENT_FIELD="content"`。
 - `Document` id 必须是 UUID，业务 id 放 metadata 的 `doc_id`；空库用 `KnowledgeBaseProbe` 短路。
-- 归档：`DocumentArchive` 按 `doc_id` 存原文；`.archive/index.json` 摘要索引；目录不可写时降级关闭自动重切。
+- 归档：`DocumentArchive` 按 `doc_id` 存原文；`.archive/index.json` 摘要索引由 `ArchiveSummaryIndex` 负责（加载 / 重建 / 脏标记 / 批量落盘 / 指纹映射）；目录不可写时降级关闭自动重切。
 - SQLite 写路径：`SqliteVectorStore` 与 `SqliteDocumentPointsPort` 共享同一把进程内写锁（`SqliteVectorStoreConfig` 注入 `ReentrantLock`）；`SqliteSupport.open` 负责配置 PRAGMA（顺序 `busy_timeout` → `journal_mode=WAL`，并设 `synchronous=NORMAL`）并按数据库路径每进程只建一次 schema（内存库除外）。
-- Qdrant 集合初始化由 `QdrantCollectionManager.ensure()` 幂等完成：创建集合、维度校验、`doc_id` / `parent_id` / `heading_path` keyword payload 索引（已存在视为成功）；连接类失败由 daemon 每 30s 重试，维度不一致启动即 fail-fast；数值配置（dimension>0、port 1..65535、超时>0）启动校验。
-- `rag/` 核心拆分：`RagService` 保留公开门面与单篇写入口，`RagSearchService` 负责检索/父块展开/MMR，`ContextAssembler` 负责上下文拼装（预算计入编号/来源/标题/分数 header 与换行），`DocumentReindexer` 负责单篇切分/写入与写栅栏，`RagRebuildRunner` 负责重建与归档重切循环（只依赖 `DocumentReindexer`，不回指 `RagService`）。
+- Qdrant 集合初始化由 `QdrantCollectionManager.ensure()` 幂等完成：创建集合、维度校验、`doc_id` / `parent_id` / `heading_path` / `chunk_type` / `tags` / `category` keyword payload 索引（已存在视为成功）；连接类失败由 daemon 每 30s 重试，维度不一致启动即 fail-fast；数值配置（dimension>0、port 1..65535、超时>0）启动校验。
+- `rag/` 核心拆分：`RagService` 保留公开门面与单篇写入口，`RagSearchService` 负责检索/父块展开/MMR，`ContextAssembler` 负责上下文拼装（预算计入编号/来源/标题/分数 header 与换行），`DocumentReindexer` 负责单篇切分/写入与写栅栏，`RagRebuildRunner` 负责重建与归档重切循环（只依赖 `DocumentReindexer`，不回指 `RagService`）。写门控协议统一为 `IndexActivityGuard.acquireServiceWrite/releaseServiceWrite`（`WriteGate` 已删除）。
+- 端口契约与回执：`findPointIds(null/空白 docId)` 在 Qdrant 与 SQLite 生产端口都返回空集；`rag_delete` 回执含 `documentExisted`（`deleted` 语义仍是“删除调用已完成”）。
 - 值对象与批量：`ChunkSummary.metadata` 不可变防御拷贝；`ParentPoint` 向量入/出拷贝并按内容实现 equals/hashCode；Qdrant `scroll` 按 pointId 去重；`fetchParents` / `deletePoints` 按 500 分批，SQLite 多批删除同一事务。
 - SQLite 过滤对齐 Qdrant：`IsNull` 只匹配缺失/null（空白串是普通值）；范围比较对缺失字段不命中、期望 null 不命中、数组字段任一元满足即命中；检索 SQL 显式 `ORDER BY rowid`。
 - 包结构：`mcp/`、`config/`、`rag/`、`rag/archive/`、`rag/chunking/`、`rag/reindex/`、`rag/sources/`、`rag/metadata/`、`rag/retention/`、`rag/vectorstore/`、`rag/edit/`、`rag/graph/`。
@@ -95,12 +97,12 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 
 - `rag_rebuild` 与 `rag_reindex`（不传 id）为异步任务；单篇 `rag_reindex(documentId)` 同步。
 - `IndexActivityGuard`：进程内 `AtomicReference<Holder(label, Lease)>` owner 标记，`tryAcquire` CAS、`release` 按租约引用比较（ABA 安全）；串行化重建与目录导入。
-- `ReindexTaskService`：每任务独立 daemon 线程 + 单任务互斥 + 保留最近 20 个快照。
+- `ReindexTaskService`：每任务独立 daemon 线程 + 单任务互斥 + 保留最近 20 个快照。`releaseRunning` 用原子 CAS；`abandon()` 只在真正转终态时释放锁；trim 跳过非终态条目继续收集（始终保护 running 与最近一个未完成任务）；关停快照保留已完成集合、已终态任务不被 interrupted 覆盖；`stateUnreadable`（状态不可读时拒绝任务操作，看门狗每 30s 重试 `loadAll` 成功后恢复）。
 - 状态持久化：`ReindexStateStore` + 后端（Qdrant：`QdrantReindexStateBackend` 写 `<collection>_reindex_state`，1 维哑向量 + JSON payload；sqlite：`SqliteReindexStateBackend` 写同一 db 的 `reindex_state` 表）只保存快照与 `cleared` / `completedDocumentIds` 检查点。
 - 重启：未完成任务标 `interrupted`，能拿到活动锁时自动持有（拿不到也对启动流程可见）；`REINDEX_RESUME_ON_STARTUP=true` 自动续接，否则等 `rag_task_resume` / `rag_task_cancel`。
 - 看门狗：停滞只标 `stalled`；硬超时撤销写权限 + 取消在途 Embedding + 中断线程；线程退出则释放活动锁，否则宽限期后强制释放。
 - 状态落盘：任务监视器内取快照、锁外 `stateStore.save`（递增序号防乱序覆盖）；`trim()` 在监视器内收集待删 id，锁外逐个删成功后才摘内存，失败回滚标记；检查点间隔自适应 `max(20, completed/10)`（保留 5s 节流），终态释放已完成集合与 worker/scope。
-- 任务拆分：`ReindexTask` 承载状态机/快照/持久化捕获，`ReindexTaskRegistry` 承载内存表、LRU trim 与查询；`ReindexTaskService` 保留调度、看门狗、续接。
+- 任务拆分：`ReindexTask` 承载状态机与业务字段，`TaskSnapshotWriter` 承载快照捕获 / 序号 / 落盘，`TaskWorkerHandle` 承载 worker 线程 / 取消作用域 / 租约交接，`ReindexTaskRegistry` 承载内存表、LRU trim 与查询；`ReindexTaskService` 保留调度、看门狗、续接。
 - 租约纪律：`submit`/`resume` 交接 worker 后解绑调用线程登记（防同线程嵌套写放行）；活动锁被占用时恢复任务仍对启动流程可见；关停清理运行标记；`CancellationScope` 嵌套关闭恢复外层绑定；恢复宽限期按秒向上取整。
 
 ### 4.4 目录导入
@@ -111,7 +113,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - 单实例直接扫描，无 leader 选举；与重建任务通过 `IndexActivityGuard` 互斥。
 - 状态文件缺失时按已配置源目录反查文档 id 并写墓碑（重算文件指纹），避免删除后再次同步复活。
 - 拆分：`SourceScanner`（walk/排除/扩展名/候选收集）与 `SourceWatcher`（watch service 生命周期与注册），状态合并/墓碑/调度留在 `SourceSyncService`；扫描按 `toRealPath` 去重（失败回退 normalize）。
-- 安全边界：空根“无任何目录项”才跳过 delete-missing（有目录项但 0 候选是合法清空）；已索引文件变空时删除旧向量与归档；watcher 注册以源根 relativize，OVERFLOW 后重新递归注册，start/close 共用生命周期锁，失败路径关闭 WatchService；`removeFromState` 的扫描/哈希在锁外、load/merge/save 在 `stateStore` 监视器内。
+- 安全边界：空根“无任何目录项”才跳过 delete-missing（有目录项但 0 候选是合法清空）；已索引文件变空时删除旧向量与归档；watcher 注册以源根 relativize，OVERFLOW 后重新递归注册，start/close 共用生命周期锁，失败路径关闭 WatchService；`removeFromState` 的扫描/哈希在锁外、load/merge/save 在 `stateStore` 监视器内。取锁失败时 `doSync` 写 `lastError` 并在无扫描运行/排队时延迟 30s 重排一次（`accepted=true` 表示“已受理、最终会执行”），`rag_sync_status` 同时展示 `lastError`。
 
 ### 4.5 健康与熔断
 
@@ -129,7 +131,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - **状态集合隔离**：`<collection>_reindex_state` 不并入主集合，否则污染空库探活、检索与 `rag_rebuild` 清理。
 - **MCP**：`McpSyncServerCustomizer` 已被 WebMVC 自动配置占用，不要自定义；instructions 走 `spring.ai.mcp.server.*`。
 - **Dockerfile** 无 `# syntax=`；`docker/*.sh` 必须 LF；`.env` 只放模板值。
-- **切分签名**：`ChunkingSignature` 版本 = 项目版本 + 同版本算法修订后缀（当前 `v0.0.6-r5`）；overlap 统一为全宽当量，SEMANTIC 分支含 Embedding 模型名与 endpoint（经 `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` 单一来源），`TextWeights` 按 code point 计量（非宽增补码点保留 0.5）；canonical 字段长度前缀编码（分隔符不碰撞），Qdrant 命名空间含 `host:port/collection`；只改算法不升版本，旧索引不会自动重切。
+- **切分签名**：`ChunkingSignature` 版本 = 项目版本 + 同版本算法修订后缀（当前 `v0.0.6-r6`）；overlap 统一为全宽当量，SEMANTIC 分支含 Embedding 模型名与 endpoint（经 `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` 单一来源），`TextWeights` 按 code point 计量（非宽增补码点保留 0.5；`fitChars` 契约为 substring 等价，不要求 `from` 对齐，孤立代理按窄字符计权）；canonical 字段长度前缀编码（分隔符不碰撞），Qdrant 命名空间含 `host:port/collection`；只改算法不升版本，旧索引不会自动重切。
 - **`/v1` 判定**：Embedding 与 Chat 共用 `OpenAiEndpoint.hasV1Path`，按 URI 路径段匹配且必须以 `/v1` 结尾（`/v1beta`、`/v10` 不通过；忽略查询/片段，规范化尾部斜杠）；主机名含下划线（如 `embedding_service`）时 `URI.getHost()` 为 null，只要求 scheme + authority，不因此误判。
 - **Embedding 批量维度**：`embedAll` 校验同批向量维度一致，不一致抛 `IllegalStateException`（带期望/实际），不再静默逐句退化；端点/模型与签名来源不一致时启动告警。
 - **Embedding 超时**：`EMBEDDING_CONNECT_TIMEOUT_MS=10000`、`EMBEDDING_READ_TIMEOUT_MS=120000`；`spring.http.client.*` 不生效。
@@ -141,7 +143,10 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 
 - v0.0.6 全量审计已完成（2026-12-11，分支 `feature/v0.0.6-audit-verification`，未合并/未打 tag）：61 主代码 + 39 测试文件逐文件精读（8 组子代理 + 主代理复核），修复 Batch A–H（MCP 坏 JSON/NPE、配置 fail-fast、category 大小写、重试栅栏、TTL/归档指纹、force 透传、CI 版本提取等）；单测 206→268 全绿。真实验证：`mvn test`/`clean package`、container-it 3/3（Podman）、JVM 双形态冒烟（SQLite + Qdrant，均 + Ollama）16 项断言全过、tools/list 23 实测、语义校准实测。证据与结论见 [`docs/v0.0.6/design/audit-verification.md`](docs/v0.0.6/design/audit-verification.md) §10 与 [`docs/v0.0.6/plan.md`](docs/v0.0.6/plan.md) §7。
 - 未完成：CI/CD 平台侧实测（GitHub/Gitee 凭据与 Registry 未提供，工作流仅本地 YAML/脚本校验）。all-in-one 镜像已构建成功（`-DLLAMA_USE_PREBUILT_UI=OFF` 修复首轮 UI 资产失败）且默认形态容器冒烟全过；其余三形态在容器内未逐项执行（应用侧已由 JVM 双形态冒烟覆盖），镜像快照不含最后的并发 resume 修复（`30fc6e2`，已有单测覆盖）。
-- 延期项（已记录，不阻塞当前版本）：Gitee token 传递方式、时序敏感测试容忍。残余风险：服务层门控对直接调用内部 API 仍可绕过（W1）；Chat 熔断慢调用阈值 60s 是 `application.yml` 的运营选择（除慢调用阈值外与 query-breaker 同值）；目录导入墓碑：`removeFromState` 的复查+合并+保存在 `stateStore` 监视器内，`doSync` 保存前也按基线合并并发新增墓碑（整轮快照不再覆盖墓碑）；Chat 会话历史仅内存（CH1，重启即失）。已收口：门控下沉服务层（含 `cleanupOrphans` / `reindexAll` / `rebuild`）、签名含 endpoint 与 canonical 转义、`QDRANT_IMAGE` digest 钉版、租约令牌 ABA、切分/检索去二次方、增补平面权重、归档运行期降级、检查点节流与自适应间隔、归档摘要索引批量落盘（摘要含切分签名缓存）、Qdrant `doc_id`/`parent_id`/`heading_path` payload 索引、trim 竞态（先标记后删、失败回滚）、`markMetadata` 返回布尔并由 TTL 清理告警、compose 透传 Chat 会话/熔断旋钮。
+- 延期项（已记录，不阻塞当前版本）：Gitee token 传递方式、时序敏感测试容忍。
+- 残余风险（第五轮收口后仍存在）：W1 服务层门控对直接调用内部 API 仍可绕过；CH1 Chat 会话历史仅内存（重启即失）；Chat 熔断慢调用阈值 60s 是 `application.yml` 的运营选择（除慢调用阈值外与 query-breaker 同值）；`doSync` 墓碑：基于更早快照的并发同步若在 `save` 之后落盘仍可能覆盖墓碑（代码注释已记录）；`markMetadata` 在归档禁用 / 归档文件缺失时是 no-op（只告警，TTL 下一轮可能重复计数）；看门狗宽限期强制释放任务锁后、旧 worker 真正退出前仍有在途写窗口（写权限已撤销，栅栏在每次库变更前校验）。
+- 已收口：门控下沉服务层（含 `cleanupOrphans` / `reindexAll` / `rebuild`）、签名含 endpoint 与 canonical 转义、`QDRANT_IMAGE` digest 钉版、租约令牌 ABA、切分/检索去二次方、增补平面权重、归档运行期降级、检查点节流与自适应间隔、归档摘要索引批量落盘（摘要含切分签名缓存）、Qdrant `doc_id`/`parent_id`/`heading_path` payload 索引、trim 竞态（先标记后删、失败回滚）、`markMetadata` 返回布尔并由 TTL 清理告警、compose 透传 Chat 会话/熔断旋钮。
+- 第五轮已收口：`releaseRunning` CAS 与 `abandon()` 返回值、cancel/resume 竞争、trim 有界、关停快照保留已完成集合、`stateUnreadable` 与后台重载、空根判定、`findPointIds` 双后端契约、`rag_delete` 回执 `documentExisted`、`ArchiveSummaryIndex` 抽取、删除 `WriteGate`、`DocumentReindexer` 抽取、`TaskSnapshotWriter` / `TaskWorkerHandle` 拆分、payload 索引扩到六字段、图边去重、SQLite 阈值语义对齐、`rag_retention_status.lastRun` 失败报告、`MAX_FETCH_TOPK` 约束调用方 topK、snippet 先归一化后截断并保代理对。
 - 可选 Chat 遗留（已记录）：会话历史仅内存，重启即失（无持久化）；Chat 端点/模型不参与 `ChunkingSignature`（与切分无关）；端点独立无回退，切换 Chat 模型只需改 `CHAT_MODEL` 并重启。
 - 需要多副本时使用 `~/Projects/cloud-rag`。
 - **不做镜像体积优化**：`jlink` 定制运行时、删 `/qdrant/static`、排除 QUIC native 等一律不实施。
