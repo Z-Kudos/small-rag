@@ -171,6 +171,9 @@ final class SourceWatcher {
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return;
+                } catch (ClosedWatchServiceException e) {
+                    // 防抖窗口内 close()：与 take() 一样安静退出，不打印未捕获异常
+                    return;
                 }
             }
             onFileChange.run();

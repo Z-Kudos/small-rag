@@ -64,10 +64,11 @@ final class SourceScanner {
      * @param candidates   候选文件（按 key 排序）
      * @param partialRoots 本轮扫描不完整的根目录（禁用删除检测）
      * @param scannedRoots 本轮成功访问的根目录
-     * @param seenKeys     遍历中命中的全部 {@code root::file}（去重前，供删除检测）
+     * @param seenKeys     归属候选的 {@code root::file}（物理文件去重后，供删除检测）
+     * @param rootEntries  每个成功扫描根目录访问到的目录项数（不含根自身；0 表示空目录）
      */
     record ScanResult(List<Candidate> candidates, Set<String> partialRoots,
-            Set<String> scannedRoots, Set<String> seenKeys) {
+            Set<String> scannedRoots, Set<String> seenKeys, Map<String, Integer> rootEntries) {
     }
 
     /**
@@ -120,6 +121,7 @@ final class SourceScanner {
         Set<String> seenKeys = new HashSet<>();
         Set<String> scannedRoots = new HashSet<>();
         Set<String> partialRoots = new HashSet<>();
+        Map<String, Integer> rootEntries = new LinkedHashMap<>();
         for (Root root : roots) {
             if (!Files.isDirectory(root.path())) {
                 log.warn("源目录不存在或不是目录，跳过: {} (label={})",
@@ -128,15 +130,16 @@ final class SourceScanner {
             }
             String rootPath = root.path().toString();
             scannedRoots.add(rootPath);
-            walk(root, sources, candidates, seenPaths, seenKeys, partialRoots);
+            walk(root, sources, candidates, seenPaths, seenKeys, partialRoots, rootEntries);
         }
         candidates.sort(Comparator.comparing(Candidate::key));
         return new ScanResult(List.copyOf(candidates), Set.copyOf(partialRoots),
-                Set.copyOf(scannedRoots), Set.copyOf(seenKeys));
+                Set.copyOf(scannedRoots), Set.copyOf(seenKeys), Map.copyOf(rootEntries));
     }
 
     private static void walk(Root root, RagProperties.Sources sources, List<Candidate> candidates,
-            Set<Path> seenPaths, Set<String> seenKeys, Set<String> partialRoots) {
+            Set<Path> seenPaths, Set<String> seenKeys, Set<String> partialRoots,
+            Map<String, Integer> rootEntries) {
         Set<FileVisitOption> options = sources.isFollowSymlinks()
                 ? EnumSet.of(FileVisitOption.FOLLOW_LINKS)
                 : EnumSet.noneOf(FileVisitOption.class);
@@ -149,6 +152,8 @@ final class SourceScanner {
                 @Override
                 public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) {
                     if (!dir.equals(root.path())) {
+                        // 目录项计数先于隐藏/排除过滤：只要根里有东西就不算“空根”
+                        rootEntries.merge(rootPath, 1, Integer::sum);
                         if (sources.isSkipHidden() && isHidden(dir)) {
                             return FileVisitResult.SKIP_SUBTREE;
                         }
@@ -161,6 +166,7 @@ final class SourceScanner {
 
                 @Override
                 public FileVisitResult visitFile(Path path, BasicFileAttributes attributes) {
+                    rootEntries.merge(rootPath, 1, Integer::sum);
                     if (!attributes.isRegularFile()) {
                         return FileVisitResult.CONTINUE;
                     }
@@ -174,7 +180,6 @@ final class SourceScanner {
                     }
                     String file = toPosix(relative);
                     String key = key(root.key(), file);
-                    seenKeys.add(key);
                     Path absolute = path.toAbsolutePath().normalize();
                     try {
                         // follow-symlinks 下同一物理文件可能经真实路径与链接路径各出现一次：
@@ -183,10 +188,14 @@ final class SourceScanner {
                     } catch (IOException e) {
                         // 文件不可访问时保留规范化绝对路径（后续读取会失败并记入 partial root）
                     }
-                    if (seenPaths.add(absolute)) {
-                        candidates.add(new Candidate(
-                                root.key(), rootPath, absolute, file, key));
+                    if (!seenPaths.add(absolute)) {
+                        // 物理文件已归属更早的根/路径：不登记 key，否则被遮蔽根的陈旧状态
+                        // 会因“文件仍在”永远躲过 delete-missing
+                        return FileVisitResult.CONTINUE;
                     }
+                    seenKeys.add(key);
+                    candidates.add(new Candidate(
+                            root.key(), rootPath, absolute, file, key));
                     return FileVisitResult.CONTINUE;
                 }
 

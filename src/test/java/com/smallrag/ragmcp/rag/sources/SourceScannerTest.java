@@ -82,6 +82,23 @@ class SourceScannerTest {
     }
 
     @Test
+    void seenKeysAreNotStaleAcrossOverlappingRoots() throws Exception {
+        Path root = Files.createDirectories(tempDir.resolve("notes"));
+        write(root, "a.md", "A");
+        RagProperties.Sources sources = new RagProperties.Sources();
+        // 两个 label 指向同一目录：物理文件归属先遍历的根
+        sources.setDirectories("first=" + root + ",second=" + root);
+
+        SourceScanner.ScanResult result = SourceScanner.scan(
+                SourceScanner.resolveRoots(sources), sources);
+
+        assertThat(result.candidates()).extracting(SourceScanner.Candidate::key)
+                .containsExactly("first::a.md");
+        // 被遮蔽的根不得登记 key：否则它的陈旧状态永远躲过 delete-missing
+        assertThat(result.seenKeys()).containsExactly("first::a.md");
+    }
+
+    @Test
     void followSymlinksDoesNotImportSamePhysicalFileTwice() throws Exception {
         Path root = Files.createDirectories(tempDir.resolve("notes"));
         write(root, "a.md", "A");

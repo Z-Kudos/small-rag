@@ -22,10 +22,12 @@ import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -166,17 +168,32 @@ class SourceSyncServiceTest {
     }
 
     @Test
-    void emptyRootDoesNotTriggerDeleteMissing() throws Exception {
+    void emptyRootWithNoEntriesSkipsDeleteMissing() throws Exception {
         write(notes, "a.md", "AAA");
         assertThat(service.sync(false).indexed()).isEqualTo(1);
         properties.getSources().setDeleteMissing(true);
-        // 根目录仍存在但为空（如 bind mount 失败）：不得把该根下的状态整根删除
+        // 根目录仍存在但无任何目录项（如 bind mount 失败）：不得把该根下的状态整根删除
         Files.delete(notes.resolve("a.md"));
 
         SourceSyncService.Summary summary = service.sync(false);
 
         assertThat(summary.deleted()).isZero();
         verify(ragService, never()).delete(anyString());
+    }
+
+    @Test
+    void rootEmptiedByUserStillCleansUp() throws Exception {
+        write(notes, "a.md", "AAA");
+        assertThat(service.sync(false).indexed()).isEqualTo(1);
+        properties.getSources().setDeleteMissing(true);
+        // 根目录有目录项（子目录）但没有候选文件：是用户清空而非挂载失败，必须正常清理
+        Files.delete(notes.resolve("a.md"));
+        Files.createDirectories(notes.resolve("empty-sub"));
+
+        SourceSyncService.Summary summary = service.sync(false);
+
+        assertThat(summary.deleted()).isEqualTo(1);
+        verify(ragService).delete(SourceSyncService.documentIdFor("notes", "a.md"));
     }
 
     @Test
@@ -329,6 +346,32 @@ class SourceSyncServiceTest {
                     .hasMessageContaining("其他索引任务");
         } finally {
             guard.release(lease);
+        }
+    }
+
+    @Test
+    void syncLeaseBusyRecordsLastErrorAndReschedules() throws Exception {
+        ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
+        SourceSyncService scheduled = new SourceSyncService(ragService,
+                new DocumentArchive(objectMapper, properties), properties,
+                new SourceStateStore(objectMapper, properties), guard, scheduler);
+        try {
+            IndexActivityGuard.Lease lease =
+                    guard.tryAcquire(IndexActivityGuard.reindex("task-1")).orElseThrow();
+            try {
+                assertThat(scheduled.syncAsync(false).accepted()).isTrue();
+                ArgumentCaptor<Runnable> queued = ArgumentCaptor.forClass(Runnable.class);
+                verify(scheduler).execute(queued.capture());
+                // 执行排队的扫描：活动锁被重建任务占用 -> 记录 lastError 并延迟重排
+                queued.getValue().run();
+
+                assertThat(scheduled.status().lastError()).contains("其他索引任务");
+                verify(scheduler).schedule(any(Runnable.class), eq(30L), eq(TimeUnit.SECONDS));
+            } finally {
+                guard.release(lease);
+            }
+        } finally {
+            scheduled.shutdown();
         }
     }
 

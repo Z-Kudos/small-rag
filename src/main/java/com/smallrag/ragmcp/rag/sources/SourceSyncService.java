@@ -7,6 +7,7 @@ import com.smallrag.ragmcp.rag.archive.ArchivedDocumentSummary;
 import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.annotation.Order;
@@ -71,6 +72,7 @@ import java.util.concurrent.TimeUnit;
 public class SourceSyncService {
 
     static final String ACTIVITY_LABEL = IndexActivityGuard.SOURCES;
+    static final long RETRY_DELAY_SECONDS = 30;
     static final String META_SOURCE_KEY = "source_key";
     static final String META_SOURCE_ROOT = "source_root";
     static final String META_SOURCE_ROOT_PATH = "source_root_path";
@@ -91,21 +93,37 @@ public class SourceSyncService {
 
     private volatile boolean running;
     private volatile boolean queued;
+    private volatile boolean retryScheduled;
     private volatile boolean pendingScan;
     private volatile boolean pendingForce;
     private volatile Summary lastRun;
     private volatile String lastError;
     private volatile String lastTrigger;
 
+    /**
+     * 生产构造器：使用单线程守护调度器。类中还有一个包内可见的调度器注入构造器供测试使用，
+     * 因此显式标注 {@code @Autowired} 让 Spring 选定本构造器。
+     */
+    @Autowired
     public SourceSyncService(RagService ragService, DocumentArchive documentArchive,
             RagProperties properties, SourceStateStore stateStore, IndexActivityGuard activity) {
+        this(ragService, documentArchive, properties, stateStore, activity, defaultScheduler());
+    }
+
+    SourceSyncService(RagService ragService, DocumentArchive documentArchive,
+            RagProperties properties, SourceStateStore stateStore, IndexActivityGuard activity,
+            ScheduledExecutorService scheduler) {
         this.ragService = ragService;
         this.documentArchive = documentArchive;
         this.properties = properties;
         this.stateStore = stateStore;
         this.activity = activity;
         this.watcher = new SourceWatcher(() -> scheduleScan("文件变化"));
-        this.scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
+        this.scheduler = scheduler;
+    }
+
+    private static ScheduledExecutorService defaultScheduler() {
+        return Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "rag-source-sync");
             thread.setDaemon(true);
             return thread;
@@ -147,8 +165,12 @@ public class SourceSyncService {
         }
         Optional<IndexActivityGuard.Lease> lease = activity.tryAcquire(ACTIVITY_LABEL);
         if (lease.isEmpty()) {
-            throw new IllegalStateException("其他索引任务正在执行，请稍后重试: "
-                    + activity.owner().orElse("unknown"));
+            String message = "其他索引任务正在执行，请稍后重试: "
+                    + activity.owner().orElse("unknown");
+            lastError = message;
+            // 已受理的异步触发不能静默失败：无扫描运行/排队时 30 秒后重排一次
+            scheduleRetry(force);
+            throw new IllegalStateException(message);
         }
 
         running = true;
@@ -392,6 +414,36 @@ public class SourceSyncService {
         }
     }
 
+    /**
+     * 取锁失败后的延迟重排：没有扫描运行/排队且没有已排队的重试时，30 秒后再试一次。
+     *
+     * <p>这样 {@code syncAsync} 的 {@code accepted=true} 表示“已受理、最终会执行”，
+     * {@code rag_sync_status} 同时能看到 {@code lastError}；调度器已关闭时保留错误可见。
+     *
+     * @param force 是否保留强制全量语义
+     */
+    private void scheduleRetry(boolean force) {
+        synchronized (runLock) {
+            if (running || queued || retryScheduled) {
+                return;
+            }
+            retryScheduled = true;
+        }
+        try {
+            scheduler.schedule(() -> {
+                synchronized (runLock) {
+                    retryScheduled = false;
+                }
+                scheduleScan("延迟补扫", force);
+            }, RETRY_DELAY_SECONDS, TimeUnit.SECONDS);
+        } catch (RejectedExecutionException e) {
+            synchronized (runLock) {
+                retryScheduled = false;
+            }
+            log.debug("目录导入调度器已关闭，无法延迟重排: {}", e.toString());
+        }
+    }
+
     private Summary doSync(boolean force, String startedAt, long startedNanos) {
         RagProperties.Sources sources = properties.getSources();
         List<SourceScanner.Root> roots = SourceScanner.resolveRoots(sources);
@@ -521,12 +573,9 @@ public class SourceSyncService {
         }
 
         if (sources.isDeleteMissing()) {
-            // 空根保护：某根本轮成功扫描但 0 个候选、而状态中仍有该根条目时，跳过该根删除。
-            // 典型场景是 bind mount 失败（Docker 会创建空目录），整根删除不可恢复。
-            Map<String, Integer> candidatesByRoot = new LinkedHashMap<>();
-            for (SourceScanner.Candidate candidate : candidates) {
-                candidatesByRoot.merge(candidate.rootPath(), 1, Integer::sum);
-            }
+            // 空根保护：根目录“没有任何目录项”才视为疑似挂载失败并跳过该根删除；
+            // 有目录项但没有候选文件是合法清空（用户删光 Markdown），必须正常清理。
+            Map<String, Integer> entriesByRoot = scan.rootEntries();
             Map<String, Integer> stateByRoot = new LinkedHashMap<>();
             for (SourceStateStore.FileState state : files.values()) {
                 stateByRoot.merge(state.rootPath(), 1, Integer::sum);
@@ -536,11 +585,11 @@ public class SourceSyncService {
                 if (!scannedRoots.contains(rootPath) || partialRoots.contains(rootPath)) {
                     continue;
                 }
-                if (candidatesByRoot.getOrDefault(rootPath, 0) > 0) {
+                if (entriesByRoot.getOrDefault(rootPath, 0) > 0) {
                     continue;
                 }
                 emptyRoots.add(rootPath);
-                log.warn("源根目录为空，跳过 delete-missing（可能是挂载失败）: {}", rootPath);
+                log.warn("源根目录无任何目录项，跳过 delete-missing（可能是挂载失败）: {}", rootPath);
             }
             Iterator<Map.Entry<String, SourceStateStore.FileState>> iterator =
                     files.entrySet().iterator();
