@@ -68,6 +68,28 @@ class RecursiveTextChunkerTest {
     }
 
     @Test
+    void standaloneWhitespacePieceIsAppendedInsteadOfDropped() {
+        String text = "ab。\n\ncdef";
+
+        List<String> chunks = RecursiveTextChunker.chunk(text, 1, 0, List.of("。", "\n\n"));
+
+        // 区分度：旧实现 merge 直接丢弃独立空白片段，join 变成 ab。cdef
+        assertThat(String.join("", chunks)).isEqualTo(text);
+    }
+
+    @Test
+    void recursiveLeadingBlankIsAttachedToNeighbouringChunk() {
+        String text = "ab。\n\ncdef";
+
+        // "\n\ncdef" 递归拆分时首片段是纯空白（addPart 在 parts 为空时保留），
+        // 合并后必须并入相邻块，不能单独成块也不能被丢弃
+        List<String> chunks = RecursiveTextChunker.chunk(text, 1, 0, List.of("。", "\n\n"));
+
+        assertThat(chunks).noneMatch(String::isBlank);
+        assertThat(chunks).anyMatch(chunk -> chunk.contains("\n\n"));
+    }
+
+    @Test
     void blankTextReturnsEmptyList() {
         assertThat(RecursiveTextChunker.chunk("   ", 100, 10, SEPARATORS)).isEmpty();
         assertThat(RecursiveTextChunker.chunk(null, 100, 10, SEPARATORS)).isEmpty();

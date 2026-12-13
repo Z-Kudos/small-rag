@@ -107,10 +107,15 @@ public final class RecursiveTextChunker {
 
         for (String rawPiece : pieces) {
             String piece = rawPiece == null ? "" : rawPiece;
+            double pieceWeight = TextWeights.weight(piece);
             if (piece.isBlank()) {
+                // 递归拆分的首片段可能是纯空白：并入当前块而不是丢弃，保证拼接后可还原原文
+                if (!current.isEmpty()) {
+                    current.append(piece);
+                    currentWeight += pieceWeight;
+                }
                 continue;
             }
-            double pieceWeight = TextWeights.weight(piece);
             if (pieceWeight > size) {
                 // 理论上 splitHierarchical 已保证不超限，这里兜底避免单块越界
                 if (!current.isEmpty()) {

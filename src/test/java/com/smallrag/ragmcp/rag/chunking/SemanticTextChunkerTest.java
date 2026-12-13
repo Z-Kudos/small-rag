@@ -147,6 +147,28 @@ class SemanticTextChunkerTest {
     }
 
     @Test
+    void cjkPunctuationBeforeOpeningQuoteKeepsCjkGlue() {
+        List<String> chunks = SemanticTextChunker.chunk(
+                "甲。「Hello world.", fixedVectorModel(), 800, 0, 0.0d, 64);
+
+        // 区分度：旧实现先跳过右端开引号再判宽窄（。与 H），在「前插入空格
+        assertThat(chunks).containsExactly("甲。「Hello world.");
+    }
+
+    @Test
+    void openingQuoteAfterSentenceIsNotReattached() {
+        // 区分度：旧实现把句首引号一律回挂上一句，得到 He left." Hello."
+        assertThat(SemanticTextChunker.chunk(
+                "He left. \"Hello.\"", fixedVectorModel(), 800, 0, 0.0d, 64))
+                .containsExactly("He left. \"Hello.\"");
+
+        // Don't 的撇号是缩写而不是未闭合引号，不能触发回挂
+        assertThat(SemanticTextChunker.chunk(
+                "Don't stop. 'Bye.'", fixedVectorModel(), 800, 0, 0.0d, 64))
+                .containsExactly("Don't stop. 'Bye.'");
+    }
+
+    @Test
     void tailMergeUsesRealJoinSeparatorInsteadOfBlankLine() {
         EmbeddingModel model = vectorByText(Map.of(
                 "甲甲甲甲。", new float[] { 1f, 0f },

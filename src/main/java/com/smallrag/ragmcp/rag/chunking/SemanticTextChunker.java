@@ -177,25 +177,66 @@ public final class SemanticTextChunker {
     /**
      * 句首的闭引号/闭括号属于上一句：回挂到前一句末尾，
      * 否则合并空格会插在引号前（{@code Hi! "She} 而不是 {@code Hi!" She}）。
+     *
+     * <p>ASCII 单双引号既可开也可闭：只有此前还有未闭合的同种引号时才回挂，
+     * 否则视为开引号（{@code He left. "Hello."} 不回挂）。缩写撇号
+     * （{@code don't}）不参与引号配对。
      */
     private static List<String> reattachLeadingClosers(List<String> sentences) {
         List<String> result = new ArrayList<>(sentences.size());
+        int doubleQuotes = 0;
+        int singleQuotes = 0;
         for (String sentence : sentences) {
             int closers = 0;
-            while (closers < sentence.length() && CLOSING.indexOf(sentence.charAt(closers)) >= 0) {
+            while (closers < sentence.length()) {
+                char value = sentence.charAt(closers);
+                if (CLOSING.indexOf(value) < 0) {
+                    break;
+                }
+                if (OPENING.indexOf(value) >= 0
+                        && (value == '"' ? doubleQuotes : singleQuotes) % 2 == 0) {
+                    // 歧义引号：此前没有未闭合的同种引号，视为开引号
+                    break;
+                }
                 closers++;
             }
             if (closers > 0 && !result.isEmpty()) {
-                result.set(result.size() - 1, result.get(result.size() - 1) + sentence.substring(0, closers));
+                String head = sentence.substring(0, closers);
+                result.set(result.size() - 1, result.get(result.size() - 1) + head);
+                doubleQuotes += countQuotes(head, '"');
+                singleQuotes += countQuotes(head, '\'');
                 String rest = sentence.substring(closers).strip();
                 if (!rest.isEmpty()) {
                     result.add(rest);
+                    doubleQuotes += countQuotes(rest, '"');
+                    singleQuotes += countQuotes(rest, '\'');
                 }
             } else {
                 result.add(sentence);
+                doubleQuotes += countQuotes(sentence, '"');
+                singleQuotes += countQuotes(sentence, '\'');
             }
         }
         return result;
+    }
+
+    /**
+     * 统计引号数量供配对判断；单引号夹在字母之间时是缩写撇号，不计入。
+     */
+    private static int countQuotes(CharSequence text, char quote) {
+        int count = 0;
+        for (int i = 0; i < text.length(); i++) {
+            if (text.charAt(i) != quote) {
+                continue;
+            }
+            if (quote == '\'' && i > 0 && i + 1 < text.length()
+                    && Character.isLetter(text.charAt(i - 1))
+                    && Character.isLetter(text.charAt(i + 1))) {
+                continue;
+            }
+            count++;
+        }
+        return count;
     }
 
     /**
@@ -390,12 +431,18 @@ public final class SemanticTextChunker {
     /**
      * 中文句子直接拼接；英文句子之间补一个空格。
      *
-     * <p>判断前先跳过左端的闭引号/闭括号与右端的开引号/开括号，因此
+     * <p>紧邻边界两侧都是 CJK 宽字符（含标点与引号）时不补空格；否则先跳过
+     * 左端的闭引号/闭括号与右端的开引号/开括号再判断，因此
      * {@code He said "Hi."} 与下一句之间仍会补空格；中文标点后接英文
-     * （{@code 你好。Hello}）同样补空格，而两个 CJK 字符之间绝不补空格。
+     * （{@code 你好。Hello}）同样补空格。
      */
     private static boolean needsSpace(CharSequence current, String next) {
         if (current.isEmpty() || next.isEmpty()) {
+            return false;
+        }
+        // 先按紧邻边界判断：甲。「Hello 的 。与「都是 CJK，不得插空格
+        if (TextWeights.isWide(Character.codePointBefore(current, current.length()))
+                && TextWeights.isWide(Character.codePointAt(next, 0))) {
             return false;
         }
         int leftIndex = current.length() - 1;

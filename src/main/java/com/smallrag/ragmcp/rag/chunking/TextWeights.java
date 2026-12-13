@@ -96,10 +96,11 @@ public final class TextWeights {
      * 从 from 起累计，返回从 from 开始权重不超过 maxWeight 的最大字符数（相对计数）。
      *
      * <p>等价于 {@code fitChars(text.substring(from), maxWeight)}，但不做子串拷贝。
-     * 计数按 code point 推进，返回值是 UTF-16 索引差，不会落在代理对中间。
+     * 计数按 code point 推进，返回值是相对 from 的 UTF-16 索引差；调用方的
+     * {@code from + 返回值} 不会切断代理对。
      *
-     * <p>入口会把 from 钳制到 code point 边界与合法范围：下标落在代理对中间时
-     * 回退到高代理项；负值或越界时返回 0。调用方无需自行对齐。
+     * <p>from 不要求落在 code point 边界：落在代理对中间时，孤立代理项按普通窄字符
+     * 计权（与 substring 语义一致），不会回退到代理对起点。负值或越界时返回 0。
      *
      * @param text      原文
      * @param from      起始下标（含），不要求对齐
@@ -109,10 +110,6 @@ public final class TextWeights {
     public static int fitChars(String text, int from, double maxWeight) {
         if (text == null || maxWeight <= 0d || from < 0 || from >= text.length()) {
             return 0;
-        }
-        if (from > 0 && Character.isLowSurrogate(text.charAt(from))
-                && Character.isHighSurrogate(text.charAt(from - 1))) {
-            from--;
         }
         double acc = 0d;
         int i = from;

@@ -91,12 +91,16 @@ class TextWeightsTest {
     }
 
     @Test
-    void fitCharsClampsFromToCodePointBoundary() {
-        String text = "😀a"; // emoji 0.5 + 'a' 0.25
+    void fitCharsFromMidSurrogateMatchesSubstring() {
+        String text = "😀abc"; // emoji 0.5 + 三个窄字符
 
-        // from=1 落在代理对中间：入口钳制到 0，按整个 emoji 计权
-        assertThat(TextWeights.fitChars(text, 1, 0.25)).isZero();
-        assertThat(TextWeights.fitChars(text, 1, 0.75)).isEqualTo(3);
+        // from=1 落在代理对中间：返回值相对调用方传入的 from，
+        // 必须与对 substring(from) 计数一致（Javadoc 的等价承诺）
+        for (double maxWeight : new double[] {0.25d, 0.5d, 0.75d, 1.0d}) {
+            assertThat(TextWeights.fitChars(text, 1, maxWeight))
+                    .as("fitChars(from=1, %s)", maxWeight)
+                    .isEqualTo(TextWeights.fitChars(text.substring(1), maxWeight));
+        }
         // 已对齐的入口语义不变
         assertThat(TextWeights.fitChars(text, 0, 0.75)).isEqualTo(3);
         assertThat(TextWeights.fitChars(text, 2, 0.25)).isEqualTo(1);
