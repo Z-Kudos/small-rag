@@ -11,6 +11,8 @@ import org.springframework.ai.vectorstore.filter.Filter;
 import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
 
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -348,26 +350,102 @@ class SqliteVectorStoreTest {
     }
 
     @Test
-    void nonPositiveThresholdMatchesQdrant() {
-        EmbeddingModel model = TestEmbeddingModels.hashing(32);
-        SqliteVectorStore store = new SqliteVectorStore(properties(32), model);
+    void zeroThresholdFiltersNegativeSimilarityLikeQdrant() {
+        // 2 维模型：positive → [1,0]，negative → [-1,0]，查询 positive 时后者余弦为 -1
+        EmbeddingModel model = new EmbeddingModel() {
+            @Override
+            public org.springframework.ai.embedding.EmbeddingResponse call(
+                    org.springframework.ai.embedding.EmbeddingRequest request) {
+                List<org.springframework.ai.embedding.Embedding> embeddings = new java.util.ArrayList<>();
+                for (int i = 0; i < request.getInstructions().size(); i++) {
+                    embeddings.add(new org.springframework.ai.embedding.Embedding(
+                            vectorFor(request.getInstructions().get(i)), i));
+                }
+                return new org.springframework.ai.embedding.EmbeddingResponse(embeddings);
+            }
+
+            @Override
+            public float[] embed(Document document) {
+                return vectorFor(document.getText());
+            }
+
+            @Override
+            public int dimensions() {
+                return 2;
+            }
+
+            private float[] vectorFor(String text) {
+                return text.startsWith("negative") ? new float[] {-1f, 0f} : new float[] {1f, 0f};
+            }
+        };
+        SqliteVectorStore store = new SqliteVectorStore(properties(2), model);
         store.ensureReady();
-        Document normal = document("d1", "child", "p1", "向量数据库负责存储向量");
-        // 空白文本 → 零向量 → 余弦为 -Infinity：不得以该分数进入结果
-        Document zeroVector = document("d2", "child", "p2", " ");
-        store.add(List.of(normal, zeroVector));
+        Document positive = document("d1", "child", "p1", "positive content");
+        Document negative = document("d2", "child", "p2", "negative content");
+        store.add(List.of(positive, negative));
 
-        // SearchRequest 校验阈值必须落在 [0,1]：0 即“不过滤”语义，与默认值一致
-        List<Document> noThreshold = store.similaritySearch(SearchRequest.builder()
-                .query("向量数据库").topK(10).build());
-        List<Document> zeroThreshold = store.similaritySearch(SearchRequest.builder()
-                .query("向量数据库").topK(10).similarityThreshold(0.0).build());
+        // Qdrant 无条件应用 scoreThreshold：阈值 0 会丢弃负相似度，而不是“不过滤”
+        List<Document> explicitZero = store.similaritySearch(SearchRequest.builder()
+                .query("positive").topK(10).similarityThreshold(0.0).build());
+        List<Document> defaultThreshold = store.similaritySearch(SearchRequest.builder()
+                .query("positive").topK(10).build());
 
-        assertThat(zeroThreshold).allSatisfy(document ->
-                assertThat(document.getScore()).isFinite());
-        assertThat(zeroThreshold).extracting(Document::getId)
-                .containsExactlyElementsOf(noThreshold.stream().map(Document::getId).toList());
-        assertThat(zeroThreshold).extracting(Document::getId).doesNotContain(zeroVector.getId());
+        assertThat(explicitZero).extracting(Document::getId).containsExactly(positive.getId());
+        assertThat(explicitZero).allSatisfy(document ->
+                assertThat(document.getScore()).isGreaterThanOrEqualTo(0d));
+        assertThat(defaultThreshold).extracting(Document::getId)
+                .containsExactlyElementsOf(explicitZero.stream().map(Document::getId).toList());
+    }
+
+    @Test
+    void ensureReadyWrapsCorruptRecordedDimensionWithPath() throws Exception {
+        try (Connection connection = SqliteSupport.open(dbPath);
+             Statement statement = connection.createStatement()) {
+            statement.execute("INSERT OR REPLACE INTO backend_meta(key, value) VALUES ('dimension', 'abc')");
+        }
+        SqliteVectorStore store = new SqliteVectorStore(properties(32), TestEmbeddingModels.hashing(32));
+
+        // 裸 NumberFormatException 不含路径与修复方向；必须包装成可定位的启动错误
+        assertThatThrownBy(store::ensureReady)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("不是有效整数")
+                .hasMessageContaining(dbPath);
+    }
+
+    @Test
+    void deleteByIdListRollsBackWholeTransactionOnFailure() throws Exception {
+        EmbeddingModel model = TestEmbeddingModels.fixed(new float[] {1f, 0f, 0f});
+        SqliteVectorStore store = new SqliteVectorStore(properties(3), model);
+        store.ensureReady();
+        List<Document> documents = new java.util.ArrayList<>();
+        for (int i = 0; i < 501; i++) {
+            documents.add(document("d" + i, "child", "p", "文本" + i));
+        }
+        store.add(documents);
+        List<String> ids = documents.stream().map(Document::getId).toList();
+        // 触发器让第二批（第 501 个 id）删除失败：没有事务时第一批 500 条已提交
+        try (Connection connection = SqliteSupport.open(dbPath);
+             Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TRIGGER fail_delete BEFORE DELETE ON small_rag_chunks"
+                    + " WHEN OLD.id = '" + ids.get(500) + "'"
+                    + " BEGIN SELECT RAISE(ABORT, 'boom'); END");
+        }
+
+        assertThatThrownBy(() -> store.delete(ids)).isInstanceOf(IllegalStateException.class);
+
+        assertThat(store.countChunks()).isEqualTo(501);
+    }
+
+    @Test
+    void sqliteDocumentPointsPortRejectsNonUuidPointIds() {
+        SqliteDocumentPointsPort port = new SqliteDocumentPointsPort(dbPath);
+
+        // 与 Qdrant 实现一致：非法元素在访问后端前抛 IllegalArgumentException
+        assertThatThrownBy(() -> port.deletePoints(Set.of("not-a-uuid")))
+                .isInstanceOf(IllegalArgumentException.class);
+        // JDK 宽松解析会接受该值：非规范形式同样必须拒绝
+        assertThatThrownBy(() -> port.deletePoints(Set.of("1-1-1-1-1")))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

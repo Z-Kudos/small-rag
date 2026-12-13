@@ -45,9 +45,6 @@ public class SqliteVectorStore implements VectorStore {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final ReentrantLock writeLock;
 
-    /** IN 删除分批大小：避免超长 id 列表触达 SQLite 变量上限（重建清空路径可达数万） */
-    private static final int DELETE_BATCH_SIZE = 500;
-
     /**
      * 独立使用（测试 / 单组件）时自带私有写锁。
      */
@@ -145,8 +142,6 @@ public class SqliteVectorStore implements VectorStore {
             } catch (SQLException e) {
                 connection.rollback();
                 throw new IllegalStateException("SQLite 写入失败: " + path + "，原因=" + e.getMessage(), e);
-            } finally {
-                connection.setAutoCommit(true);
             }
         } catch (SQLException e) {
             throw new IllegalStateException("SQLite 写入失败: " + path + "，原因=" + e.getMessage(), e);
@@ -163,19 +158,20 @@ public class SqliteVectorStore implements VectorStore {
         }
         writeLock.lock();
         try (Connection connection = SqliteSupport.open(path)) {
-            for (int from = 0; from < idList.size(); from += DELETE_BATCH_SIZE) {
-                List<String> chunk = idList.subList(from,
-                        Math.min(idList.size(), from + DELETE_BATCH_SIZE));
-                String placeholders = String.join(",", chunk.stream().map(id -> "?").toList());
-                try (PreparedStatement delete = connection.prepareStatement(
-                        "DELETE FROM small_rag_chunks WHERE id IN (" + placeholders + ")")) {
-                    for (int i = 0; i < chunk.size(); i++) {
-                        delete.setString(i + 1, chunk.get(i));
-                    }
-                    delete.executeUpdate();
+            connection.setAutoCommit(false);
+            try {
+                // 与 DocumentPointsPort.deletePoints 一致：多批删除同一事务，失败整体回滚
+                SqliteSupport.deleteChunksByIds(connection, idList);
+                connection.commit();
+            } catch (Exception e) {
+                try {
+                    connection.rollback();
+                } catch (Exception ignored) {
+                    // 回滚失败不掩盖原始失败
                 }
+                throw e;
             }
-        } catch (SQLException e) {
+        } catch (Exception e) {
             throw new IllegalStateException("SQLite 删除失败: " + path + "，原因=" + e.getMessage(), e);
         } finally {
             writeLock.unlock();
@@ -211,21 +207,7 @@ public class SqliteVectorStore implements VectorStore {
                     }
                 }
             }
-            if (doomed.isEmpty()) {
-                return;
-            }
-            for (int from = 0; from < doomed.size(); from += DELETE_BATCH_SIZE) {
-                List<String> chunk = doomed.subList(from,
-                        Math.min(doomed.size(), from + DELETE_BATCH_SIZE));
-                String placeholders = String.join(",", chunk.stream().map(id -> "?").toList());
-                try (PreparedStatement delete = connection.prepareStatement(
-                        "DELETE FROM small_rag_chunks WHERE id IN (" + placeholders + ")")) {
-                    for (int i = 0; i < chunk.size(); i++) {
-                        delete.setString(i + 1, chunk.get(i));
-                    }
-                    delete.executeUpdate();
-                }
-            }
+            SqliteSupport.deleteChunksByIds(connection, doomed);
         } catch (SQLException e) {
             throw new IllegalStateException("SQLite 删除失败: " + path + "，原因=" + e.getMessage(), e);
         } finally {
@@ -283,7 +265,9 @@ public class SqliteVectorStore implements VectorStore {
                         if (!Double.isFinite(cosine)) {
                             continue;
                         }
-                        if (threshold > 0d && cosine < threshold) {
+                        // 与 Qdrant 一致：SearchRequest 的阈值（默认 0）总是生效，
+                        // 0 也会丢弃负相似度，而不是被当作“不过滤”
+                        if (cosine < threshold) {
                             continue;
                         }
                         ScoredDocument candidate = new ScoredDocument(Document.builder()
@@ -331,7 +315,14 @@ public class SqliteVectorStore implements VectorStore {
             select.setString(1, SqliteSupport.META_KEY_DIMENSION);
             try (ResultSet rows = select.executeQuery()) {
                 if (rows.next()) {
-                    int actual = Integer.parseInt(rows.getString("value").trim());
+                    String raw = rows.getString("value");
+                    int actual;
+                    try {
+                        actual = Integer.parseInt(raw == null ? "" : raw.trim());
+                    } catch (NumberFormatException e) {
+                        throw new IllegalStateException("SQLite backend_meta.dimension 不是有效整数: path="
+                                + path + ", value=" + raw + "；请改用新数据库文件或重建索引", e);
+                    }
                     if (actual != dimension) {
                         throw new IllegalStateException(String.format(
                                 "SQLite 向量维度与配置不一致：数据库=%d, rag.vector-store.sqlite.dimension=%d。%n"

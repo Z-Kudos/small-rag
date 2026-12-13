@@ -12,6 +12,8 @@ import io.qdrant.client.grpc.Collections.VectorsConfig;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.Duration;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -34,13 +36,19 @@ import java.util.concurrent.TimeoutException;
  * @author zjk
  */
 @Slf4j
-class QdrantCollectionManager {
+class QdrantCollectionManager implements AutoCloseable {
 
     /** 连接类失败后的后台重试间隔。 */
     static final long RETRY_INTERVAL_MS = 30_000L;
 
-    /** 过滤 / 图查询依赖的 payload 字段：统一建 keyword 索引。 */
-    static final List<String> PAYLOAD_INDEX_FIELDS = List.of("doc_id", "parent_id", "heading_path");
+    /**
+     * 过滤 / 图查询依赖的 payload 字段：统一建 keyword 索引。
+     *
+     * <p>{@code tags} 是数组字段：Qdrant 的 keyword 索引会为数组的每个元素建索引，
+     * 因此命中任一标签的过滤同样走索引。已有集合在下次 {@link #ensure()} 时补齐。
+     */
+    static final List<String> PAYLOAD_INDEX_FIELDS =
+            List.of("doc_id", "parent_id", "heading_path", "chunk_type", "tags", "category");
 
     private final QdrantClient client;
     private final QdrantProperties properties;
@@ -80,10 +88,23 @@ class QdrantCollectionManager {
             if (Thread.currentThread().isInterrupted()) {
                 throw e;
             }
+            if (!isRetryable(e)) {
+                log.error("Qdrant 集合初始化失败（非连接类错误，不再重试）: collection={}, 原因={}",
+                        properties.getCollectionName(), e.toString());
+                return;
+            }
             log.warn("Qdrant 集合初始化失败（不阻断启动，{}s 后后台重试）: collection={}, 原因={}",
                     RETRY_INTERVAL_MS / 1000, properties.getCollectionName(), e.toString());
             scheduleRetry();
         }
+    }
+
+    /**
+     * 应用关闭时停止后台重试线程，避免 QdrantClient 关闭后仍执行排队中的重试。
+     */
+    @Override
+    public void close() {
+        retryScheduler.shutdownNow();
     }
 
     /**
@@ -200,7 +221,9 @@ class QdrantCollectionManager {
             return null;
         }
         long size = vectorsConfig.getParams().getSize();
-        return size <= 0L ? null : Math.toIntExact(size);
+        // 超过 int 的维度视为不可读：交由 validateDimension 以 DimensionMismatchException fail-fast，
+        // 而不是抛 ArithmeticException 被当成可重试故障。
+        return size <= 0L || size > Integer.MAX_VALUE ? null : (int) size;
     }
 
     private void scheduleRetry() {
@@ -222,10 +245,41 @@ class QdrantCollectionManager {
                 log.warn("Qdrant 集合初始化重试被中断，停止重试: {}", e.toString());
                 return;
             }
+            if (!isRetryable(e)) {
+                log.error("Qdrant 集合初始化重试失败（非连接类错误），停止后台重试: collection={}, 原因={}",
+                        properties.getCollectionName(), e.toString());
+                return;
+            }
             log.warn("Qdrant 集合初始化重试失败，{}s 后继续: collection={}, 原因={}",
                     RETRY_INTERVAL_MS / 1000, properties.getCollectionName(), e.toString());
             scheduleRetry();
         }
+    }
+
+    /**
+     * 是否属于可重试的连接类失败：超时、{@link java.io.IOException}（拒绝连接 / DNS / 读写超时）
+     * 或 gRPC 的 UNAVAILABLE / DEADLINE_EXCEEDED。
+     *
+     * <p>维度不一致、算术错误、认证 / 权限等永久性错误不重试：无限重试只会每 30 秒刷一条
+     * warn 并掩盖真正的配置问题。
+     */
+    private static boolean isRetryable(Throwable error) {
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable cause = error; cause != null && seen.add(cause); cause = cause.getCause()) {
+            if (cause instanceof DimensionMismatchException || cause instanceof ArithmeticException) {
+                return false;
+            }
+            if (cause instanceof TimeoutException || cause instanceof java.io.IOException) {
+                return true;
+            }
+            if (cause instanceof StatusRuntimeException status) {
+                Status.Code code = status.getStatus().getCode();
+                if (code == Status.Code.UNAVAILABLE || code == Status.Code.DEADLINE_EXCEEDED) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static String reason(Exception e) {

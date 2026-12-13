@@ -236,8 +236,12 @@ class QdrantDocumentPointsPortTest {
                 .doesNotThrowAnyException();
         org.assertj.core.api.Assertions.assertThatCode(() -> port.deletePoints(Set.of()))
                 .doesNotThrowAnyException();
+        // 契约：非法元素是调用方错误（IllegalArgumentException），与 SQLite 实现一致
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> port.deletePoints(Set.of("not-a-uuid")))
-                .isInstanceOf(IllegalStateException.class);
+                .isInstanceOf(IllegalArgumentException.class);
+        // JDK 宽松解析会接受 "1-1-1-1-1"：非规范形式同样必须拒绝
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> port.deletePoints(Set.of("1-1-1-1-1")))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -281,6 +285,69 @@ class QdrantDocumentPointsPortTest {
         } finally {
             Thread.interrupted();
         }
+    }
+
+    @Test
+    void findPointIdsStopsOnCyclicScrollOffsets() {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        PointId offsetA = PointIdFactory.id(UUID.randomUUID());
+        PointId offsetB = PointIdFactory.id(UUID.randomUUID());
+        when(client.scrollAsync(any(Points.ScrollPoints.class))).thenAnswer(invocation -> {
+            Points.ScrollPoints request = invocation.getArgument(0);
+            PointId offset = request.hasOffset() ? request.getOffset() : null;
+            if (offset == null) {
+                return Futures.immediateFuture(Points.ScrollResponse.newBuilder()
+                        .setNextPageOffset(offsetA).build());
+            }
+            if (offset.equals(offsetA)) {
+                return Futures.immediateFuture(Points.ScrollResponse.newBuilder()
+                        .setNextPageOffset(offsetB).build());
+            }
+            // A → B → A：每页都成功，只比较“下一页 == 本页”时永远不会终止
+            return Futures.immediateFuture(Points.ScrollResponse.newBuilder()
+                    .setNextPageOffset(offsetA).build());
+        });
+        QdrantDocumentPointsPort port = new QdrantDocumentPointsPort(client, properties);
+
+        Optional<Set<String>> result = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+                java.time.Duration.ofSeconds(5), () -> port.findPointIds("doc-1"));
+
+        assertThat(result).isEmpty();
+    }
+
+    @Test
+    void cleanupDeletesOrphanParentsInBatches() throws Exception {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        when(client.deleteAsync(anyString(), any(Filter.class)))
+                .thenReturn(Futures.immediateFuture(Points.UpdateResult.getDefaultInstance()));
+        when(client.deleteAsync(anyString(), anyList()))
+                .thenReturn(Futures.immediateFuture(Points.UpdateResult.getDefaultInstance()));
+        when(client.scrollAsync(any(Points.ScrollPoints.class))).thenAnswer(invocation -> {
+            Points.ScrollPoints request = invocation.getArgument(0);
+            boolean legacyQuery = request.hasFilter()
+                    && !request.getFilter().getMustList().isEmpty()
+                    && request.getFilter().getMust(0).hasIsEmpty();
+            Points.ScrollResponse.Builder response = Points.ScrollResponse.newBuilder();
+            if (!legacyQuery) {
+                for (int i = 0; i < 501; i++) {
+                    response.addResult(point(UUID.randomUUID(), "parent", "doc-1#p" + i));
+                }
+            }
+            return Futures.immediateFuture(response.build());
+        });
+        QdrantDocumentPointsPort port = new QdrantDocumentPointsPort(client, properties);
+
+        CleanupResult result = port.cleanupOrphans();
+
+        assertThat(result.orphanParents()).isEqualTo(501);
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        ArgumentCaptor<List<PointId>> batches = ArgumentCaptor.forClass((Class) List.class);
+        // 与 deletePoints / fetchParents 相同：单条 gRPC 消息最多 500 个 id
+        verify(client, org.mockito.Mockito.times(2))
+                .deleteAsync(eq(properties.getCollectionName()), batches.capture());
+        assertThat(batches.getAllValues()).extracting(List::size).containsExactly(500, 1);
     }
 
     @Test

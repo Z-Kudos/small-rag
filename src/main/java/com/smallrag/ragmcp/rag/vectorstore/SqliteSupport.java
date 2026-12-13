@@ -10,10 +10,13 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -27,12 +30,18 @@ public final class SqliteSupport {
 
     static final String META_KEY_DIMENSION = "dimension";
 
+    /** 单条 IN 删除语句的 id 数上限：避免超长列表触达 SQLite 变量上限。 */
+    static final int DELETE_BATCH_SIZE = 500;
+
     /**
      * 本进程内已建好 schema 的数据库路径（规范化绝对路径）。
      *
      * <p>每个操作都会新开连接，按连接缓存不会命中；schema 只用
      * {@code CREATE ... IF NOT EXISTS} 创建且从不删除，因此按路径缓存到进程结束是安全的。
      * 多进程共享同一文件时仍由 IF NOT EXISTS 保证幂等。
+     *
+     * <p>已知限制：缓存只按路径记录。若在同一进程运行期间删除 / 替换 / 回滚该路径的数据库
+     * 文件，需要重启进程（或改用新路径），否则不会再执行 DDL。
      */
     private static final Set<String> SCHEMA_READY = ConcurrentHashMap.newKeySet();
 
@@ -187,11 +196,56 @@ public final class SqliteSupport {
         }
     }
 
-    public static byte[] encodeVector(float[] vector) {        ByteBuffer buffer = ByteBuffer.allocate(vector.length * Float.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+    /**
+     * 编码稠密向量为 little-endian float32 BLOB。
+     *
+     * @param vector 向量，不得为 null（写入 null 向量是调用方错误；
+     *               读侧的 {@link #decodeVector} 才容忍 null/损坏输入）
+     * @return 编码后的字节
+     * @throws NullPointerException vector 为 null
+     */
+    public static byte[] encodeVector(float[] vector) {
+        Objects.requireNonNull(vector, "vector");
+        ByteBuffer buffer = ByteBuffer.allocate(vector.length * Float.BYTES).order(ByteOrder.LITTLE_ENDIAN);
         for (float value : vector) {
             buffer.putFloat(value);
         }
         return buffer.array();
+    }
+
+    /**
+     * 按 id 分批删除 chunk 行（IN 占位符 + 绑定），不做事务：提交 / 回滚由调用方决定。
+     *
+     * @param connection 连接
+     * @param ids        point id 列表
+     * @return 受影响行数合计
+     * @throws SQLException 任一语句失败时（已执行的批次由调用方事务语义决定是否回滚）
+     */
+    static int deleteChunksByIds(Connection connection, List<String> ids) throws SQLException {
+        int deleted = 0;
+        for (int from = 0; from < ids.size(); from += DELETE_BATCH_SIZE) {
+            List<String> batch = ids.subList(from, Math.min(ids.size(), from + DELETE_BATCH_SIZE));
+            String placeholders = String.join(",", batch.stream().map(id -> "?").toList());
+            try (PreparedStatement delete = connection.prepareStatement(
+                    "DELETE FROM small_rag_chunks WHERE id IN (" + placeholders + ")")) {
+                bindIds(delete, batch);
+                deleted += delete.executeUpdate();
+            }
+        }
+        return deleted;
+    }
+
+    /**
+     * 按顺序把 id 绑定为语句的前 N 个字符串参数。
+     *
+     * @param statement 目标语句
+     * @param ids       id 列表
+     * @throws SQLException 绑定失败时
+     */
+    static void bindIds(PreparedStatement statement, List<String> ids) throws SQLException {
+        for (int i = 0; i < ids.size(); i++) {
+            statement.setString(i + 1, ids.get(i));
+        }
     }
 
     public static float[] decodeVector(byte[] blob) {

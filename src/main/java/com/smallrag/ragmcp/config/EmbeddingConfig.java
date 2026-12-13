@@ -71,16 +71,18 @@ public class EmbeddingConfig {
     }
 
     /**
-     * base-url 必须包含 {@code /v1} 路径段（AGENTS 硬约束）：否则 Spring AI 向其后拼接
-     * {@code /embeddings} 会得到错误路径，运行期以难定位的 404 失败，故启动时快速失败。
+     * base-url 必须是合法的 http(s) URL 且包含 {@code /v1} 路径段（AGENTS 硬约束）：否则
+     * Spring AI 向其后拼接 {@code /embeddings} 会得到错误路径，运行期以难定位的 404 失败，
+     * 故启动时快速失败。
      *
      * @param baseUrl 配置值，可能为 null
      */
     static void checkBaseUrl(String baseUrl) {
-        if (!OpenAiEndpoint.hasV1Path(baseUrl)) {
+        String problem = OpenAiEndpoint.problem(baseUrl);
+        if (problem != null) {
             throw new IllegalStateException(
-                    "Embedding base-url（spring.ai.openai.base-url / EMBEDDING_BASE_URL）必须以 /v1 路径段结尾，当前值: "
-                            + baseUrl + "，请补上 /v1 后缀");
+                    "Embedding base-url（spring.ai.openai.base-url / EMBEDDING_BASE_URL）无效: "
+                            + problem + "，当前值: " + baseUrl);
         }
     }
 }

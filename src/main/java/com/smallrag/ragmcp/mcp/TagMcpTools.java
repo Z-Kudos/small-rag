@@ -1,14 +1,10 @@
 package com.smallrag.ragmcp.mcp;
 
-import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.metadata.TagService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.ai.mcp.annotation.McpTool;
 import org.springframework.ai.mcp.annotation.McpToolParam;
 import tools.jackson.databind.ObjectMapper;
-
-import java.util.LinkedHashMap;
-import java.util.Map;
 
 /**
  * 文档分类 / 标签管理 MCP 工具。
@@ -40,14 +36,9 @@ public class TagMcpTools {
         if (tags == null && category == null) {
             return McpToolSupport.error(objectMapper, "tags 与 category 至少需要一个（均为 null 表示不改动）");
         }
-        return McpToolSupport.call(objectMapper, "设置标签", () -> {
-            RagService.IngestResult result = tagService.setTags(documentId, tags, category);
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("documentId", result.documentId());
-            data.put("chunkCount", result.chunkCount());
-            data.put("parentCount", result.parentCount());
-            return objectMapper.writeValueAsString(data);
-        });
+        return McpToolSupport.call(objectMapper, "设置标签",
+                () -> McpToolSupport.ingestResult(objectMapper,
+                        tagService.setTags(documentId, tags, category)));
     }
 
     /**

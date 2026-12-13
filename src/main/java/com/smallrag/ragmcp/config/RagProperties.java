@@ -639,6 +639,17 @@ public class RagProperties {
         private double temperature = 0.3d;
 
         /**
+         * 建立连接超时（毫秒，最小生效 1000ms）。独立于 Embedding：生成式响应与向量计算的
+         * 延迟特征不同，不应互相牵制。
+         */
+        private long connectTimeoutMs = 10_000;
+
+        /**
+         * 读取/写入超时（毫秒，最小生效 1000ms）；单次请求总超时 = read + connect。
+         */
+        private long readTimeoutMs = 120_000;
+
+        /**
          * 每会话历史消息的累计字符上限（原始问答文本）：超出后成对丢弃最早的问答，
          * 避免长会话无限膨胀；单条消息在追加时先截断到 4000 字符。
          */
@@ -673,10 +684,10 @@ public class RagProperties {
                 throw new IllegalStateException("rag.chat.enabled=true 但缺少必填配置（无回退）: "
                         + String.join(", ", missing) + "；请显式设置对应环境变量");
             }
-            if (!OpenAiEndpoint.hasV1Path(baseUrl)) {
+            String problem = OpenAiEndpoint.problem(baseUrl);
+            if (problem != null) {
                 throw new IllegalStateException(
-                        "Chat base-url（CHAT_BASE_URL）必须以 /v1 路径段结尾，当前值: " + baseUrl
-                                + "，请补上 /v1 后缀");
+                        "Chat base-url（CHAT_BASE_URL）无效: " + problem + "，当前值: " + baseUrl);
             }
         }
     }

@@ -86,6 +86,14 @@ class RagGraphToolsTest {
     }
 
     @Test
+    void ragGraphBlankSeedIsRejectedAsMissingParameter() {
+        // 参数缺失与“seed 不匹配任何节点”必须可区分：不得先查目录再报 miss
+        assertThat(tools.ragGraph(" ", 1, null))
+                .contains("seed 不能为空")
+                .doesNotContain("不匹配");
+    }
+
+    @Test
     void ragGraphEmptyKnowledgeBaseReturnsNoteForUnknownSeed() {
         when(ragService.isKnowledgeBaseEmpty()).thenReturn(true);
 

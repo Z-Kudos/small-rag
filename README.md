@@ -236,6 +236,8 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `CHAT_API_KEY` | 空 | Chat 密钥，仅经环境变量注入；启用时必填 |
 | `CHAT_MODEL` | 空 | 对话模型名；启用时必填 |
 | `CHAT_TEMPERATURE` | `0.3` | Chat 采样温度 |
+| `CHAT_CONNECT_TIMEOUT_MS` | `10000` | Chat HTTP 建连超时（独立于 Embedding） |
+| `CHAT_READ_TIMEOUT_MS` | `120000` | Chat 单次请求 read/write/总超时（独立于 Embedding） |
 | `MEM_LIMIT` | `4g` | compose 容器内存上限；remote-only 部署可降到 `1536m` |
 | `JAVA_OPTS` | `-Xmx1024m -XX:MaxMetaspaceSize=256m -XX:MaxDirectMemorySize=256m -Xss512k -XX:+ExitOnOutOfMemoryError` | JVM 内存池上限 |
 | `EMBEDDING_CTX_SIZE` | `4096` | llama.cpp 上下文大小；减小可显著降低 KV Cache 占用 |
@@ -300,6 +302,8 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `CHAT_API_KEY` | 空 | Chat 密钥，仅经环境变量注入；启用时必填 |
 | `CHAT_MODEL` | 空 | 对话模型名；启用时必填 |
 | `CHAT_TEMPERATURE` | `0.3` | 采样温度 |
+| `CHAT_CONNECT_TIMEOUT_MS` | `10000` | Chat HTTP 建连超时（独立于 Embedding） |
+| `CHAT_READ_TIMEOUT_MS` | `120000` | Chat 单次请求 read/write/总超时（独立于 Embedding） |
 
 用法示例（同一会话追问）：
 

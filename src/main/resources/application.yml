@@ -107,6 +107,9 @@ rag:
     api-key: ${CHAT_API_KEY:}
     model: ${CHAT_MODEL:}
     temperature: ${CHAT_TEMPERATURE:0.3}
+    # Chat HTTP 超时独立于 Embedding：生成式响应通常更慢，互不牵制（最小生效 1000ms）
+    connect-timeout-ms: ${CHAT_CONNECT_TIMEOUT_MS:10000}
+    read-timeout-ms: ${CHAT_READ_TIMEOUT_MS:120000}
     # 每会话历史消息累计字符上限：超出后成对丢弃最早的问答；单条先截断到 4000 字符
     max-history-chars: ${CHAT_MAX_HISTORY_CHARS:20000}
     # 对话模型调用熔断：连续失败时快速失败，避免请求线程被慢调用占满

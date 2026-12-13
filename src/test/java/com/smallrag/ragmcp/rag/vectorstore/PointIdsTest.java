@@ -49,6 +49,21 @@ class PointIdsTest {
     }
 
     @Test
+    void strictParsingRejectsLenientJdkForms() {
+        UUID canonical = UUID.randomUUID();
+        assertThat(PointIds.parsePointId(canonical.toString())).isEqualTo(canonical);
+        // JDK UUID.fromString 接受这些非规范形式：直接发给 Qdrant 会命中无关 point
+        assertThat(PointIds.tryParsePointId("1-1-1-1-1")).isEmpty();
+        assertThat(PointIds.tryParsePointId("not-a-uuid")).isEmpty();
+        assertThat(PointIds.tryParsePointId(null)).isEmpty();
+        // 大写是同一 UUID 的另一种拼写：允许解析，调用方负责规范化
+        assertThat(PointIds.parsePointId(canonical.toString().toUpperCase())).isEqualTo(canonical);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> PointIds.parsePointId("1-1-1-1-1"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("规范 UUID");
+    }
+
+    @Test
     void parentAndChunkNamespacesDoNotCollide() {
         // 区分度：去掉前缀时两条 UUID 与无前缀输入完全相同
         assertThat(PointIds.parentPointUuid("x")).isNotEqualTo(

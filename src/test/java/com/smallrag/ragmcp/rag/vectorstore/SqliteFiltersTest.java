@@ -120,6 +120,17 @@ class SqliteFiltersTest {
     }
 
     @Test
+    void arrayElementsUseNumericComparisonLikeScalars() {
+        Filter.Expression expression = new Filter.Expression(Filter.ExpressionType.EQ,
+                new Filter.Key("score"), new Filter.Value(1.0));
+
+        // 标量 1 == 1.0；数组元素同样按数字比较，而不是字符串 "1" vs "1.0"
+        assertThat(SqliteFilters.matches(expression, Map.of("score", 1))).isTrue();
+        assertThat(SqliteFilters.matches(expression, Map.of("score", List.of(1)))).isTrue();
+        assertThat(SqliteFilters.matches(expression, Map.of("score", List.of(2)))).isFalse();
+    }
+
+    @Test
     void ninOnArrayFieldIsTrueOnlyWhenNoElementMatches() {
         Filter.Expression expression = new FilterExpressionBuilder().nin("tags", "rag").build();
 

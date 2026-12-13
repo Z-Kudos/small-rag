@@ -36,6 +36,21 @@ class ChunkSummaryTest {
     }
 
     @Test
+    void integerMetadataIsNormalizedToLong() {
+        Map<String, Object> source = new LinkedHashMap<>();
+        source.put("chunk_index", 3);          // SQLite/Jackson 的小整数形态
+        source.put("score", 1.5d);
+        source.put("tags", java.util.List.of("a"));
+
+        ChunkSummary summary = new ChunkSummary("p", "正文", source);
+
+        // Qdrant 的 INTEGER_VALUE 是 long：不归一会让同一片段在两个后端不相等
+        assertThat(summary.metadata().get("chunk_index")).isEqualTo(3L);
+        assertThat(summary.metadata().get("score")).isEqualTo(1.5d);
+        assertThat(summary.metadata().get("tags")).isEqualTo(java.util.List.of("a"));
+    }
+
+    @Test
     void metadataValuesMayBeNull() {
         Map<String, Object> source = new HashMap<>();
         source.put("missing", null);

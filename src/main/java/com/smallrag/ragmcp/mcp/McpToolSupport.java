@@ -71,6 +71,18 @@ final class McpToolSupport {
     }
 
     /**
+     * 校验必填字符串参数：null / 空白时返回统一的错误 JSON。
+     *
+     * @param objectMapper JSON 序列化器
+     * @param name         参数名（写入错误文案）
+     * @param value        参数值
+     * @return 参数缺失时的错误 JSON；参数有效时返回 null
+     */
+    static String requireNonBlank(ObjectMapper objectMapper, String name, String value) {
+        return value == null || value.isBlank() ? error(objectMapper, name + " 不能为空") : null;
+    }
+
+    /**
      * 把入库/更新/单篇重建的结果序列化为统一的 JSON 回执。
      *
      * @param objectMapper JSON 序列化器
@@ -105,9 +117,11 @@ final class McpToolSupport {
     }
 
     /**
-     * 截取文本摘要：先截断再归一化空白，超长时追加省略号。
+     * 截取文本摘要：先归一化空白再截断，超长时追加省略号。
      *
-     * <p>截断点回退到 code point 边界，避免切开代理对；{@code maxChars <= 0} 返回空串。
+     * <p>不能先截断再归一化：前段大量空白会在归一化后变得很短，导致后文被静默丢弃
+     * 且没有省略号；先截断还可能切断代理对。截断点回退到 code point 边界；
+     * {@code maxChars <= 0} 返回空串。
      *
      * @param text     原文，可为 null
      * @param maxChars 摘要最大长度
@@ -117,10 +131,8 @@ final class McpToolSupport {
         if (text == null || maxChars <= 0) {
             return "";
         }
-        // 先截断再归一化，避免为长文本创建整段副本；同时修正 \s 被 Java 当作空格转义的问题
-        int headLimit = (int) Math.min(text.length(), (long) maxChars * 2);
-        String head = text.substring(0, headLimit);
-        String cleaned = head.replaceAll("\\s+", " ").strip();
+        // 修正 \s 被 Java 当作空格转义的问题；chunk 正文通常只有几 KB，整段归一化可接受
+        String cleaned = text.replaceAll("\\s+", " ").strip();
         if (cleaned.length() <= maxChars) {
             return cleaned;
         }

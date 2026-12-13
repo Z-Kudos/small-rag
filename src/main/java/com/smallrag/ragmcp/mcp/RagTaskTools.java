@@ -71,15 +71,24 @@ public class RagTaskTools {
      * @param taskId 任务 id；为空表示最近一次任务
      * @return 任务快照（status、total、processed、percent、succeeded、failed、currentDocumentId、
      *         lastProgressAt、stalled、cancelRequested、revoked、lockReleaseAt 等）；
-     *         从未执行过重建时返回 {@code status=IDLE}
+     *         从未执行过重建时返回 {@code status=IDLE}；指定 taskId 查不到（拼错或已被
+     *         最近 20 条上限清理）时返回 {@code {"error":"任务不存在或已被清理: <id>"}}
      */
     @McpTool(name = "rag_task_status", description = "查询重建任务进度：传 taskId 查指定任务，不传返回最近一次任务；返回 status/total/processed/percent/stalled/cancelRequested/revoked/lockReleaseAt，无任务时 status=IDLE")
     public String ragTaskStatus(
             @McpToolParam(description = "任务 id；为空表示最近一次重建任务", required = false) String taskId) {
         log.debug("MCP rag_task_status 调用，taskId={}", taskId);
-        return McpToolSupport.call(objectMapper, "查询任务", () -> reindexTaskService.status(taskId)
-                .map(objectMapper::writeValueAsString)
-                .orElseGet(() -> objectMapper.writeValueAsString(Map.of("status", "IDLE"))));
+        return McpToolSupport.call(objectMapper, "查询任务", () -> {
+            var task = reindexTaskService.status(taskId);
+            if (task.isPresent()) {
+                return objectMapper.writeValueAsString(task.get());
+            }
+            if (taskId != null && !taskId.isBlank()) {
+                // 与“从未执行过任务”区分：拼错或被 LRU 清理的 id 不能伪装成 IDLE
+                return McpToolSupport.error(objectMapper, "任务不存在或已被清理: " + taskId);
+            }
+            return objectMapper.writeValueAsString(Map.of("status", "IDLE"));
+        });
     }
 
     /**

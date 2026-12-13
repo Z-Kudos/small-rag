@@ -240,10 +240,17 @@ class ChunkCatalogTest {
 
     @Test
     void sqliteAndQdrantListChunksAreEquivalent() {
+        // C2 带数值 metadata：Qdrant 返回 Long、SQLite 的 Jackson 解析返回 Integer，
+        // ChunkSummary 必须归一后两者才相等
+        Map<String, Object> numericMetadata = new LinkedHashMap<>();
+        numericMetadata.put("doc_id", "doc-2");
+        numericMetadata.put("chunk_type", "child");
+        numericMetadata.put("parent_id", "doc-2#p0");
+        numericMetadata.put("chunk_index", 0);
         List<Document> documents = List.of(
                 document(P1, "doc-1", "parent", "doc-1#p0", "指南 > 安装"),
                 document(C1, "doc-1", "child", "doc-1#p0", "指南 > 安装"),
-                document(C2, "doc-2", "child", "doc-2#p0", null));
+                Document.builder().id(C2).text("正文 " + C2).metadata(numericMetadata).build());
         EmbeddingModel model = TestEmbeddingModels.hashing(8);
         SqliteVectorStore store = new SqliteVectorStore(properties(8), model);
         store.ensureReady();
@@ -280,6 +287,8 @@ class ChunkCatalogTest {
                 .isEqualTo(sortedById(sqlite.listChunks(null)));
         assertThat(sortedById(qdrant.listChunks("doc-1")))
                 .isEqualTo(sortedById(sqlite.listChunks("doc-1")));
+        // 空白 docId 在两个后端都表示“不过滤”
+        assertThat(sortedById(qdrant.listChunks(" "))).isEqualTo(sortedById(sqlite.listChunks(" ")));
         assertThat(sortedById(qdrant.findByParentId("doc-1#p0")))
                 .isEqualTo(sortedById(sqlite.findByParentId("doc-1#p0")));
         assertThat(sortedById(qdrant.findByHeadingPath("doc-1", "指南 > 安装")))
@@ -305,6 +314,8 @@ class ChunkCatalogTest {
                 .get().extracting(ChunkSummary::pointId).isEqualTo(pointId.toString());
         assertThat(catalog.findByPointId(" ")).isEmpty();
         assertThat(catalog.findByPointId("not-a-uuid")).isEmpty();
+        // JDK 宽松解析会接受 "1-1-1-1-1"：非规范形式必须视为未命中
+        assertThat(catalog.findByPointId("1-1-1-1-1")).isEmpty();
     }
 
     @Test
@@ -348,6 +359,35 @@ class ChunkCatalogTest {
 
         // 重复 offset 必须中止且不得把同一页消费两次（同一 point 只出现一次）
         assertThat(result).extracting(ChunkSummary::pointId).containsExactly(pointId.toString());
+    }
+
+    @Test
+    void qdrantCatalogStopsOnCyclicScrollOffsets() {
+        QdrantClient client = mock(QdrantClient.class);
+        io.qdrant.client.grpc.Common.PointId offsetA = PointIdFactory.id(UUID.randomUUID());
+        io.qdrant.client.grpc.Common.PointId offsetB = PointIdFactory.id(UUID.randomUUID());
+        when(client.scrollAsync(any(ScrollPoints.class))).thenAnswer(invocation -> {
+            ScrollPoints request = invocation.getArgument(0);
+            io.qdrant.client.grpc.Common.PointId offset =
+                    request.hasOffset() ? request.getOffset() : null;
+            if (offset == null) {
+                return Futures.immediateFuture(ScrollResponse.newBuilder()
+                        .setNextPageOffset(offsetA).build());
+            }
+            if (offset.equals(offsetA)) {
+                return Futures.immediateFuture(ScrollResponse.newBuilder()
+                        .setNextPageOffset(offsetB).build());
+            }
+            // A → B → A：只比较“下一页 == 本页”时永远不会终止
+            return Futures.immediateFuture(ScrollResponse.newBuilder()
+                    .setNextPageOffset(offsetA).build());
+        });
+        QdrantChunkCatalog catalog = new QdrantChunkCatalog(client, new QdrantProperties());
+
+        List<ChunkSummary> result = assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> catalog.findByParentId("doc-1#p0"));
+
+        assertThat(result).isEmpty();
     }
 
     @Test
@@ -401,10 +441,17 @@ class ChunkCatalogTest {
                 .setId(PointIdFactory.id(UUID.fromString(document.getId())))
                 .putPayload("content", Value.newBuilder().setStringValue(document.getText()).build());
         for (Map.Entry<String, Object> entry : document.getMetadata().entrySet()) {
-            point.putPayload(entry.getKey(),
-                    Value.newBuilder().setStringValue(String.valueOf(entry.getValue())).build());
+            point.putPayload(entry.getKey(), payloadValue(entry.getValue()));
         }
         return point.build();
+    }
+
+    /** 数值 metadata 映射为 Qdrant INTEGER（与真实写入一致），其余按字符串。 */
+    private static Value payloadValue(Object value) {
+        if (value instanceof Integer || value instanceof Long) {
+            return Value.newBuilder().setIntegerValue(((Number) value).longValue()).build();
+        }
+        return Value.newBuilder().setStringValue(String.valueOf(value)).build();
     }
 
     private static boolean matchesConditions(Document document, Map<String, String> conditions) {

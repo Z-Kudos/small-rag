@@ -160,6 +160,9 @@ final class SqliteFilters {
     /**
      * 等值判断：既兼容标量字段，也兼容数组字段（如 {@code tags}）——
      * 数组字段只要包含目标值即视为相等，与 Qdrant 的 Match.Any 语义一致。
+     *
+     * <p>数组元素与标量走同一比较逻辑（数值按数字比较）：否则 {@code List.of(1)} 与
+     * 期望 {@code 1.0} 不相等，而标量 {@code 1} 与 {@code 1.0} 相等。
      */
     private static boolean equalsValue(Map<String, Object> metadata, String key, Object expected) {
         Object actual = metadata.get(key);
@@ -167,12 +170,11 @@ final class SqliteFilters {
             return actual == null;
         }
         if (actual instanceof Collection<?> collection) {
-            return collection.stream().map(String::valueOf)
-                    .anyMatch(item -> item.equals(String.valueOf(expected)));
+            return collection.stream().anyMatch(item -> compareValues(item, expected) == 0);
         }
         if (actual instanceof Object[] array) {
             for (Object item : array) {
-                if (String.valueOf(expected).equals(String.valueOf(item))) {
+                if (compareValues(item, expected) == 0) {
                     return true;
                 }
             }

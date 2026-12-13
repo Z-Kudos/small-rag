@@ -63,6 +63,7 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
         try {
             Set<String> ids = new HashSet<>();
             PointId offset = null;
+            Set<PointId> seenOffsets = new HashSet<>();
             do {
                 ScrollPoints.Builder request = ScrollPoints.newBuilder()
                         .setCollectionName(properties.getCollectionName())
@@ -83,9 +84,10 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                     ids.add(point.getId().getUuid());
                 }
                 PointId next = response.hasNextPageOffset() ? response.getNextPageOffset() : null;
-                if (next != null && next.equals(offset)) {
+                if (next != null && !seenOffsets.add(next)) {
+                    // 记录已见 offset：不只防 A→A，也防 A→B→A 的循环永不终止。
                     // 枚举旧 id 失败由外层捕获走空集回退（先删后写），优于截断集驱动删除
-                    throw new IllegalStateException("scroll offset 重复，中止枚举: 集合="
+                    throw new IllegalStateException("scroll offset 重复（循环），中止枚举: 集合="
                             + properties.getCollectionName());
                 }
                 offset = next;
@@ -108,11 +110,13 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
         if (pointIds == null || pointIds.isEmpty()) {
             return;
         }
+        // 契约：元素必须是规范 UUID；非法元素抛 IllegalArgumentException（与 SQLite 实现一致），
+        // 且必须在访问后端之前失败。
+        List<PointId> ids = pointIds.stream()
+                .map(id -> PointIdFactory.id(PointIds.parsePointId(id)))
+                .toList();
         long timeout = Math.max(1L, properties.getRequestTimeoutMs());
         try {
-            List<PointId> ids = pointIds.stream()
-                    .map(id -> PointIdFactory.id(UUID.fromString(id)))
-                    .toList();
             for (int from = 0; from < ids.size(); from += BATCH_SIZE) {
                 List<PointId> batch = ids.subList(from, Math.min(ids.size(), from + BATCH_SIZE));
                 qdrantClient.deleteAsync(properties.getCollectionName(), batch)
@@ -170,6 +174,7 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                         .addFields(ChunkingService.FIELD_PARENT_ID))
                 .build();
         PointId offset = null;
+        Set<PointId> seenOffsets = new HashSet<>();
         do {
             ScrollPoints.Builder request = ScrollPoints.newBuilder()
                     .setCollectionName(collection)
@@ -206,9 +211,10 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                 }
             }
             PointId next = response.hasNextPageOffset() ? response.getNextPageOffset() : null;
-            if (next != null && next.equals(offset)) {
-                // 截断扫描会误判孤儿父块，中止清理（已删 legacy 行除外）优于误删存活父块
-                throw new IllegalStateException("scroll offset 重复，中止孤儿清理避免误删: 集合="
+            if (next != null && !seenOffsets.add(next)) {
+                // 截断扫描会误判孤儿父块，中止清理（已删 legacy 行除外）优于误删存活父块；
+                // 记录已见 offset 同时防住 A→B→A 的循环。
+                throw new IllegalStateException("scroll offset 重复（循环），中止孤儿清理避免误删: 集合="
                         + properties.getCollectionName());
             }
             offset = next;
@@ -221,9 +227,11 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                 orphans.add(PointIdFactory.id(entry.getKey()));
             }
         }
-        if (!orphans.isEmpty()) {
+        // 与 deletePoints / fetchParents 相同的批量上限：孤儿数量大时避免单条 gRPC 消息超限
+        for (int from = 0; from < orphans.size(); from += BATCH_SIZE) {
+            List<PointId> batch = orphans.subList(from, Math.min(orphans.size(), from + BATCH_SIZE));
             try {
-                qdrantClient.deleteAsync(collection, orphans).get(timeout, TimeUnit.MILLISECONDS);
+                qdrantClient.deleteAsync(collection, batch).get(timeout, TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("删除孤儿父块被中断: " + orphans.size(), e);
@@ -300,6 +308,7 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
             throws IllegalStateException {
         int count = 0;
         PointId offset = null;
+        Set<PointId> seenOffsets = new HashSet<>();
         try {
             do {
                 ScrollPoints.Builder request = ScrollPoints.newBuilder()
@@ -314,8 +323,8 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                         .get(timeout, TimeUnit.MILLISECONDS);
                 count += response.getResultCount();
                 PointId next = response.hasNextPageOffset() ? response.getNextPageOffset() : null;
-                if (next != null && next.equals(offset)) {
-                    throw new IllegalStateException("scroll offset 重复，中止孤儿清理避免误删: 集合="
+                if (next != null && !seenOffsets.add(next)) {
+                    throw new IllegalStateException("scroll offset 重复（循环），中止孤儿清理避免误删: 集合="
                             + collection);
                 }
                 offset = next;

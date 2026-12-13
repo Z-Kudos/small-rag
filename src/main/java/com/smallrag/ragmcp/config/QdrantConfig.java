@@ -120,12 +120,19 @@ public class QdrantConfig {
     }
 
     /**
+     * 集合生命周期管理器：持有后台重试调度器，应用关闭时由 {@code close()} 停止。
+     */
+    @Bean(destroyMethod = "close")
+    public QdrantCollectionManager qdrantCollectionManager(QdrantClient qdrantClient,
+            QdrantProperties properties) {
+        return new QdrantCollectionManager(qdrantClient, properties);
+    }
+
+    /**
      * 集合初始化：启动时同步执行一次，连接类失败交给 daemon 线程周期重试。
      */
     @Bean
-    public SmartInitializingSingleton qdrantCollectionInitializer(QdrantClient qdrantClient,
-            QdrantProperties properties) {
-        QdrantCollectionManager manager = new QdrantCollectionManager(qdrantClient, properties);
+    public SmartInitializingSingleton qdrantCollectionInitializer(QdrantCollectionManager manager) {
         return manager::ensureAtStartup;
     }
 }

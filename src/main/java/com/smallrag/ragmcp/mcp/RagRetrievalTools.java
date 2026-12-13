@@ -119,17 +119,21 @@ public class RagRetrievalTools {
     public String ragChunks(
             @McpToolParam(description = "文档 id（UUID），来自 rag_search/rag_list 的 doc_id", required = true) String documentId,
             @McpToolParam(description = "最多返回的 chunk 数，默认 200，最大 500", required = false) Integer limit) {
-        if (documentId == null || documentId.isBlank()) {
-            return McpToolSupport.error(objectMapper, "documentId 不能为空");
+        String invalidDocumentId = McpToolSupport.requireNonBlank(objectMapper, "documentId", documentId);
+        if (invalidDocumentId != null) {
+            return invalidDocumentId;
         }
         return McpToolSupport.call(objectMapper, "列出 chunk", () -> {
             List<ChunkSummary> chunks = chunkCatalog.listChunks(documentId);
             int effective = limit == null ? 200 : Math.max(1, Math.min(500, limit));
             List<Map<String, Object>> items = new ArrayList<>(Math.min(chunks.size(), effective));
             List<ChunkSummary> ordered = new ArrayList<>(chunks);
+            // 树序：先按父块序号，同一父块下父块在子块之前，再按子块序号。
+            // 父块没有 chunk_index，若把它作为首键会永远排在子块之后。
             ordered.sort(java.util.Comparator
-                    .comparingInt((ChunkSummary c) -> intField(c.metadata(), "chunk_index"))
-                    .thenComparingInt(c -> intField(c.metadata(), "parent_index"))
+                    .comparingInt((ChunkSummary c) -> intField(c.metadata(), "parent_index"))
+                    .thenComparingInt(c -> "parent".equals(c.metadata().get("chunk_type")) ? 0 : 1)
+                    .thenComparingInt(c -> intField(c.metadata(), "chunk_index"))
                     .thenComparing(ChunkSummary::pointId));
             for (ChunkSummary chunk : ordered) {
                 if (items.size() >= effective) {
@@ -164,6 +168,10 @@ public class RagRetrievalTools {
     @McpTool(name = "rag_get_chunk", description = "读取单个 chunk 的正文与元数据；编辑前必读，用于生成 expectedText")
     public String ragGetChunk(
             @McpToolParam(description = "chunk 点 id（pointId），来自 rag_chunks / rag_search 的 id", required = true) String pointId) {
+        String invalidPointId = McpToolSupport.requireNonBlank(objectMapper, "pointId", pointId);
+        if (invalidPointId != null) {
+            return invalidPointId;
+        }
         return McpToolSupport.call(objectMapper, "读取 chunk",
                 () -> chunkEditService.getChunk(pointId));
     }
@@ -183,6 +191,10 @@ public class RagRetrievalTools {
             @McpToolParam(description = "目标 chunk 的 pointId（来自 rag_chunks / rag_get_chunk）", required = true) String pointId,
             @McpToolParam(description = "要替换的新正文（空串代表清空该片段，null 会被拒绝）", required = true) String newText,
             @McpToolParam(description = "非空时必须与当前 chunk 内容完全一致；不一致则拒绝并返回当前内容", required = false) String expectedText) {
+        String invalidPointId = McpToolSupport.requireNonBlank(objectMapper, "pointId", pointId);
+        if (invalidPointId != null) {
+            return invalidPointId;
+        }
         return McpToolSupport.call(objectMapper, "编辑 chunk",
                 () -> chunkEditService.editChunk(pointId, newText, expectedText));
     }
@@ -202,6 +214,10 @@ public class RagRetrievalTools {
             @McpToolParam(description = "目标 chunk 的 pointId", required = true) String pointId,
             @McpToolParam(description = "必须为 true 才执行删除；否则返回错误说明", required = true) Boolean confirm,
             @McpToolParam(description = "非空时必须与当前 chunk 内容完全一致；不一致则拒绝并返回当前内容", required = false) String expectedText) {
+        String invalidPointId = McpToolSupport.requireNonBlank(objectMapper, "pointId", pointId);
+        if (invalidPointId != null) {
+            return invalidPointId;
+        }
         return McpToolSupport.call(objectMapper, "删除 chunk",
                 () -> chunkEditService.deleteChunk(pointId, Boolean.TRUE.equals(confirm), expectedText));
     }

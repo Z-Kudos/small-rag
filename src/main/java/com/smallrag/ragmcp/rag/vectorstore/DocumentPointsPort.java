@@ -15,9 +15,10 @@ import java.util.Set;
  * <table border="1">
  *   <caption>方法与失败语义</caption>
  *   <tr><th>方法</th><th>入参</th><th>失败语义</th></tr>
- *   <tr><td>{@link #findPointIds}</td><td>null / 空白 docId 返回空集（不查库）</td>
+ *   <tr><td>{@link #findPointIds}</td><td>null / 空白 docId 返回空集（不查库，所有后端一致）</td>
  *       <td>读取失败返回 {@code Optional.empty()}，由调用方回退到先删后写</td></tr>
- *   <tr><td>{@link #deletePoints}</td><td>null / 空集合为空操作；元素必须是 UUID 字符串</td>
+ *   <tr><td>{@link #deletePoints}</td><td>null / 空集合为空操作；元素必须是规范 UUID 字符串，
+ *       非法元素抛 {@link IllegalArgumentException}（访问后端之前）</td>
  *       <td>失败抛 {@link IllegalStateException}，由调用方显式处理</td></tr>
  *   <tr><td>{@link #cleanupOrphans}</td><td>无入参</td>
  *       <td>任一步失败抛 {@link IllegalStateException}</td></tr>

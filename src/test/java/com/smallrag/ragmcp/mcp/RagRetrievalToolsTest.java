@@ -12,8 +12,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static com.smallrag.ragmcp.mcp.ChunkCatalogFixture.CHILD_1_POINT;
+import static com.smallrag.ragmcp.mcp.ChunkCatalogFixture.CHILD_2_POINT;
+import static com.smallrag.ragmcp.mcp.ChunkCatalogFixture.PARENT_POINT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -99,6 +103,31 @@ class RagRetrievalToolsTest {
         String json = tools.ragChunks(" ", null);
 
         assertThat(json).contains("documentId 不能为空");
+    }
+
+    @Test
+    void ragChunksOrdersParentBeforeItsChildren() throws Exception {
+        String json = tools.ragChunks("doc-1", null);
+
+        var chunks = new ObjectMapper().readTree(json).path("chunks");
+        // 树序：父块没有 chunk_index，旧排序把它排到所有子块之后
+        assertThat(chunks.get(0).path("pointId").stringValue()).isEqualTo(PARENT_POINT);
+        assertThat(chunks.get(0).path("type").stringValue()).isEqualTo("parent");
+        assertThat(chunks.get(1).path("pointId").stringValue()).isEqualTo(CHILD_1_POINT);
+        assertThat(chunks.get(2).path("pointId").stringValue()).isEqualTo(CHILD_2_POINT);
+    }
+
+    @Test
+    void ragGetChunkBlankPointIdRejectedBeforeService() {
+        assertThat(tools.ragGetChunk(" ")).contains("pointId 不能为空");
+        verifyNoInteractions(chunkEditService);
+    }
+
+    @Test
+    void ragEditAndDeleteChunkBlankPointIdRejectedBeforeService() {
+        assertThat(tools.ragEditChunk("", "new", null)).contains("pointId 不能为空");
+        assertThat(tools.ragDeleteChunk(null, true, null)).contains("pointId 不能为空");
+        verifyNoInteractions(chunkEditService);
     }
 
     @Test

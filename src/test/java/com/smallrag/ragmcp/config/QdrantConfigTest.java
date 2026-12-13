@@ -6,16 +6,19 @@ import io.grpc.StatusRuntimeException;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.grpc.Collections.CollectionConfig;
 import io.qdrant.client.grpc.Collections.CollectionInfo;
+import io.qdrant.client.grpc.Collections.CollectionOperationResponse;
 import io.qdrant.client.grpc.Collections.CollectionParams;
 import io.qdrant.client.grpc.Collections.Distance;
 import io.qdrant.client.grpc.Collections.PayloadSchemaType;
 import io.qdrant.client.grpc.Collections.VectorParams;
+import io.qdrant.client.grpc.Collections.VectorParamsMap;
 import io.qdrant.client.grpc.Collections.VectorsConfig;
 import io.qdrant.client.grpc.Points;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 
+import java.net.ConnectException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
@@ -27,6 +30,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -47,6 +51,18 @@ class QdrantConfigTest {
                 .build();
     }
 
+    private static void stubPayloadIndexes(QdrantClient client) {
+        when(client.createPayloadIndexAsync(anyString(), anyString(), any(PayloadSchemaType.class),
+                any(), any(), any(), any()))
+                .thenReturn(Futures.immediateFuture(Points.UpdateResult.getDefaultInstance()));
+    }
+
+    private static SmartInitializingSingleton initializer(QdrantClient client, QdrantProperties properties) {
+        QdrantCollectionManager manager = new QdrantCollectionManager(
+                client, properties, mock(ScheduledExecutorService.class));
+        return new QdrantConfig().qdrantCollectionInitializer(manager);
+    }
+
     @Test
     void existingCollectionWithUnreadableDimensionFailsFast() {
         QdrantClient client = mock(QdrantClient.class);
@@ -56,8 +72,7 @@ class QdrantConfigTest {
                 .thenReturn(Futures.immediateFuture(CollectionInfo.newBuilder().build()));
 
         QdrantProperties properties = new QdrantProperties();
-        SmartInitializingSingleton initializer =
-                new QdrantConfig().qdrantCollectionInitializer(client, properties);
+        SmartInitializingSingleton initializer = initializer(client, properties);
 
         // 集合已存在但维度不可读时不得静默放行（fail-fast 旁路）
         assertThatThrownBy(initializer::afterSingletonsInstantiated)
@@ -74,8 +89,7 @@ class QdrantConfigTest {
         when(client.getCollectionInfoAsync("small_rag_text"))
                 .thenReturn(Futures.immediateFuture(collectionInfo(properties.getDimension() + 1L)));
 
-        SmartInitializingSingleton initializer =
-                new QdrantConfig().qdrantCollectionInitializer(client, properties);
+        SmartInitializingSingleton initializer = initializer(client, properties);
 
         // 真正的维度不一致分支：异常类型与两个维度值都必须可区分
         assertThatThrownBy(initializer::afterSingletonsInstantiated)
@@ -85,7 +99,69 @@ class QdrantConfigTest {
     }
 
     @Test
-    void invalidNumericPropertiesFailFastBeforeConnecting() {
+    void createsMissingCollectionWithConfiguredDimensionAndCosine() {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        when(client.collectionExistsAsync("small_rag_text")).thenReturn(Futures.immediateFuture(false));
+        when(client.createCollectionAsync(eq("small_rag_text"), any(VectorParams.class)))
+                .thenReturn(Futures.immediateFuture(CollectionOperationResponse.getDefaultInstance()));
+        when(client.getCollectionInfoAsync("small_rag_text"))
+                .thenReturn(Futures.immediateFuture(collectionInfo(properties.getDimension())));
+        stubPayloadIndexes(client);
+        QdrantCollectionManager manager = new QdrantCollectionManager(
+                client, properties, mock(ScheduledExecutorService.class));
+
+        manager.ensure();
+
+        ArgumentCaptor<VectorParams> params = ArgumentCaptor.forClass(VectorParams.class);
+        verify(client).createCollectionAsync(eq("small_rag_text"), params.capture());
+        assertThat(params.getValue().getSize()).isEqualTo(properties.getDimension());
+        assertThat(params.getValue().getDistance()).isEqualTo(Distance.Cosine);
+        // 创建之后必须再校验维度，而不是创建完就放行
+        verify(client).getCollectionInfoAsync("small_rag_text");
+    }
+
+    @Test
+    void namedVectorsConfigFailsFastAsUnreadableDimension() {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        when(client.collectionExistsAsync("small_rag_text")).thenReturn(Futures.immediateFuture(true));
+        when(client.getCollectionInfoAsync("small_rag_text")).thenReturn(Futures.immediateFuture(
+                CollectionInfo.newBuilder()
+                        .setConfig(CollectionConfig.newBuilder()
+                                .setParams(CollectionParams.newBuilder()
+                                        .setVectorsConfig(VectorsConfig.newBuilder()
+                                                .setParamsMap(VectorParamsMap.newBuilder()
+                                                        .putMap("text", VectorParams.newBuilder()
+                                                                .setSize(properties.getDimension())
+                                                                .setDistance(Distance.Cosine).build())))))
+                        .build()));
+        QdrantCollectionManager manager = new QdrantCollectionManager(
+                client, properties, mock(ScheduledExecutorService.class));
+
+        // named vectors 的维度不可从 Params 分支读取：必须 fail-fast 而不是静默跳过
+        assertThatThrownBy(manager::ensure)
+                .isInstanceOf(QdrantCollectionManager.DimensionMismatchException.class)
+                .hasMessageContaining("维度不可读");
+    }
+
+    @Test
+    void absurdVectorSizeFailsAsUnreadableDimensionNotArithmetic() {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        when(client.collectionExistsAsync("small_rag_text")).thenReturn(Futures.immediateFuture(true));
+        when(client.getCollectionInfoAsync("small_rag_text"))
+                .thenReturn(Futures.immediateFuture(collectionInfo((long) Integer.MAX_VALUE + 1L)));
+        QdrantCollectionManager manager = new QdrantCollectionManager(
+                client, properties, mock(ScheduledExecutorService.class));
+
+        assertThatThrownBy(manager::ensure)
+                .isInstanceOf(QdrantCollectionManager.DimensionMismatchException.class)
+                .hasMessageContaining("维度不可读");
+    }
+
+    @Test
+    void invalidPropertiesFailFastBeforeConnecting() {
         QdrantProperties properties = new QdrantProperties();
         properties.setDimension(0);
         assertThatThrownBy(() -> new QdrantConfig().qdrantClient(properties))
@@ -97,6 +173,18 @@ class QdrantConfigTest {
         assertThatThrownBy(() -> new QdrantConfig().qdrantClient(badPort))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("port");
+
+        QdrantProperties blankHost = new QdrantProperties();
+        blankHost.setHost(" ");
+        assertThatThrownBy(() -> new QdrantConfig().qdrantClient(blankHost))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("QDRANT_HOST");
+
+        QdrantProperties blankCollection = new QdrantProperties();
+        blankCollection.setCollectionName("");
+        assertThatThrownBy(() -> new QdrantConfig().qdrantClient(blankCollection))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("QDRANT_COLLECTION");
     }
 
     @Test
@@ -105,14 +193,11 @@ class QdrantConfigTest {
         ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
         QdrantProperties properties = new QdrantProperties();
         when(client.collectionExistsAsync("small_rag_text"))
-                .thenReturn(Futures.immediateFailedFuture(
-                        new IllegalStateException("connection refused")))
+                .thenReturn(Futures.immediateFailedFuture(new ConnectException("connection refused")))
                 .thenReturn(Futures.immediateFuture(true));
         when(client.getCollectionInfoAsync("small_rag_text"))
                 .thenReturn(Futures.immediateFuture(collectionInfo(properties.getDimension())));
-        when(client.createPayloadIndexAsync(anyString(), anyString(), any(PayloadSchemaType.class),
-                any(), any(), any(), any()))
-                .thenReturn(Futures.immediateFuture(Points.UpdateResult.getDefaultInstance()));
+        stubPayloadIndexes(client);
 
         QdrantCollectionManager manager =
                 new QdrantCollectionManager(client, properties, scheduler);
@@ -131,13 +216,29 @@ class QdrantConfigTest {
     }
 
     @Test
+    void nonRetryableFailureDoesNotScheduleRetry() {
+        QdrantClient client = mock(QdrantClient.class);
+        ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
+        QdrantProperties properties = new QdrantProperties();
+        when(client.collectionExistsAsync("small_rag_text"))
+                .thenReturn(Futures.immediateFailedFuture(new StatusRuntimeException(
+                        Status.PERMISSION_DENIED.withDescription("no access"))));
+
+        QdrantCollectionManager manager =
+                new QdrantCollectionManager(client, properties, scheduler);
+
+        // 权限错误是永久性配置问题：记录 error 后停止，不得每 30s 无限重试
+        assertThatCode(manager::ensureAtStartup).doesNotThrowAnyException();
+        verify(scheduler, never()).schedule(any(Runnable.class), anyLong(), any(TimeUnit.class));
+    }
+
+    @Test
     void dimensionMismatchOnRetryStopsRetrying() {
         QdrantClient client = mock(QdrantClient.class);
         ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
         QdrantProperties properties = new QdrantProperties();
         when(client.collectionExistsAsync("small_rag_text"))
-                .thenReturn(Futures.immediateFailedFuture(
-                        new IllegalStateException("connection refused")))
+                .thenReturn(Futures.immediateFailedFuture(new ConnectException("connection refused")))
                 .thenReturn(Futures.immediateFuture(true));
         when(client.getCollectionInfoAsync("small_rag_text"))
                 .thenReturn(Futures.immediateFuture(collectionInfo(properties.getDimension() + 1L)));
@@ -156,27 +257,60 @@ class QdrantConfigTest {
     }
 
     @Test
+    void retryStopsOnNonRetryableError() {
+        QdrantClient client = mock(QdrantClient.class);
+        ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
+        QdrantProperties properties = new QdrantProperties();
+        when(client.collectionExistsAsync("small_rag_text"))
+                .thenReturn(Futures.immediateFailedFuture(new ConnectException("connection refused")))
+                .thenReturn(Futures.immediateFailedFuture(new StatusRuntimeException(
+                        Status.PERMISSION_DENIED.withDescription("no access"))));
+
+        QdrantCollectionManager manager =
+                new QdrantCollectionManager(client, properties, scheduler);
+        manager.ensureAtStartup();
+
+        ArgumentCaptor<Runnable> retry = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).schedule(retry.capture(),
+                eq(QdrantCollectionManager.RETRY_INTERVAL_MS), eq(TimeUnit.MILLISECONDS));
+        retry.getValue().run();
+
+        // 首次连接失败可重试；重试遇到权限错误后停止，不再排下一轮
+        verify(scheduler, times(1)).schedule(any(Runnable.class), anyLong(), any(TimeUnit.class));
+    }
+
+    @Test
+    void closeStopsRetryScheduler() {
+        ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
+        QdrantCollectionManager manager = new QdrantCollectionManager(
+                mock(QdrantClient.class), new QdrantProperties(), scheduler);
+
+        manager.close();
+
+        verify(scheduler).shutdownNow();
+    }
+
+    @Test
     void payloadIndexesCreatedOnceAcrossEnsureCalls() {
         QdrantClient client = mock(QdrantClient.class);
         QdrantProperties properties = new QdrantProperties();
         when(client.collectionExistsAsync("small_rag_text")).thenReturn(Futures.immediateFuture(true));
         when(client.getCollectionInfoAsync("small_rag_text"))
                 .thenReturn(Futures.immediateFuture(collectionInfo(properties.getDimension())));
-        when(client.createPayloadIndexAsync(anyString(), anyString(), any(PayloadSchemaType.class),
-                any(), any(), any(), any()))
-                .thenReturn(Futures.immediateFuture(Points.UpdateResult.getDefaultInstance()));
+        stubPayloadIndexes(client);
         QdrantCollectionManager manager = new QdrantCollectionManager(
                 client, properties, mock(ScheduledExecutorService.class));
 
         manager.ensure();
         manager.ensure();
 
-        // 两次 ensure 只建一次：过滤字段用 keyword 索引
+        // 两次 ensure 只建一次：过滤字段（含 tags 数组字段与 category）统一用 keyword 索引
         ArgumentCaptor<String> fields = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<PayloadSchemaType> types = ArgumentCaptor.forClass(PayloadSchemaType.class);
-        verify(client, times(3)).createPayloadIndexAsync(eq("small_rag_text"), fields.capture(),
+        verify(client, times(6)).createPayloadIndexAsync(eq("small_rag_text"), fields.capture(),
                 types.capture(), any(), any(), any(), any());
-        assertThat(fields.getAllValues()).containsExactly("doc_id", "parent_id", "heading_path");
+        assertThat(fields.getAllValues()).containsExactly(
+                "doc_id", "parent_id", "heading_path", "chunk_type", "tags", "category");
         assertThat(types.getAllValues()).containsOnly(PayloadSchemaType.Keyword);
     }
 
@@ -196,7 +330,7 @@ class QdrantConfigTest {
 
         // 已存在的索引是幂等 no-op：不得让启动失败
         assertThatCode(manager::ensure).doesNotThrowAnyException();
-        verify(client, times(3)).createPayloadIndexAsync(anyString(), anyString(),
+        verify(client, times(6)).createPayloadIndexAsync(anyString(), anyString(),
                 any(PayloadSchemaType.class), any(), any(), any(), any());
     }
 
@@ -210,7 +344,7 @@ class QdrantConfigTest {
                 .thenReturn(Futures.immediateFuture(collectionInfo(properties.getDimension())));
         when(client.createPayloadIndexAsync(anyString(), anyString(), any(PayloadSchemaType.class),
                 any(), any(), any(), any()))
-                .thenReturn(Futures.immediateFailedFuture(new IllegalStateException("connection refused")));
+                .thenReturn(Futures.immediateFailedFuture(new ConnectException("connection refused")));
         QdrantCollectionManager manager = new QdrantCollectionManager(client, properties, scheduler);
 
         // 连接类失败沿用既有重试语义：不阻断启动，30s 后重试

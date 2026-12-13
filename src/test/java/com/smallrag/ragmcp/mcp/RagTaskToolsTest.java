@@ -79,6 +79,19 @@ class RagTaskToolsTest {
     }
 
     @Test
+    void taskStatusForUnknownIdIsAnErrorNotEmptyIdle() {
+        when(reindexTaskService.status("missing")).thenReturn(Optional.empty());
+        when(reindexTaskService.status("  ")).thenReturn(Optional.empty());
+
+        // 拼错或被 LRU 清理的 id 不能伪装成“从未执行过任务”
+        assertThat(tools.ragTaskStatus("missing"))
+                .contains("\"error\"")
+                .contains("任务不存在或已被清理: missing")
+                .doesNotContain("\"status\":\"IDLE\"");
+        assertThat(tools.ragTaskStatus("  ")).contains("\"status\":\"IDLE\"");
+    }
+
+    @Test
     void taskCancelDelegates() {
         when(reindexTaskService.cancel("task-4")).thenReturn(new ReindexTaskService.ReindexTaskView(
                 "task-4", "reindex", "reindexing", 4, 2, 2, 0, 50,

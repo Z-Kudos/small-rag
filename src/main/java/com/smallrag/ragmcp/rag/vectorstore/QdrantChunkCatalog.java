@@ -53,18 +53,17 @@ public class QdrantChunkCatalog implements ChunkCatalog {
         if (pointId == null || pointId.isBlank()) {
             return Optional.empty();
         }
-        // 本项目的 point id 恒为 UUID 字符串；非 UUID 直接视为未命中，
-        // 避免把无效 id 发给 Qdrant（服务端会以错误响应终止查询）。
-        try {
-            java.util.UUID.fromString(pointId);
-        } catch (IllegalArgumentException e) {
+        // 本项目的 point id 恒为规范 UUID 字符串；宽松解析（"1-1-1-1-1"）直接视为未命中，
+        // 避免把非规范 id 发给 Qdrant（服务端会以错误响应终止查询）。
+        Optional<java.util.UUID> uuid = PointIds.tryParsePointId(pointId);
+        if (uuid.isEmpty()) {
             return Optional.empty();
         }
         long timeout = Math.max(1L, properties.getRequestTimeoutMs());
         try {
             List<RetrievedPoint> points = client.retrieveAsync(
                     properties.getCollectionName(),
-                    List.of(PointId.newBuilder().setUuid(pointId).build()),
+                    List.of(PointId.newBuilder().setUuid(uuid.get().toString()).build()),
                     true, false, null).get(timeout, TimeUnit.MILLISECONDS);
             if (points == null || points.isEmpty()) {
                 return Optional.empty();
@@ -117,6 +116,7 @@ public class QdrantChunkCatalog implements ChunkCatalog {
         // 按 pointId 去重：重复 offset 时 Qdrant 可能再次返回同一页，
         // 不能把同一 chunk 消费两次（后续 trim 只保证终止，不保证不重复）
         Map<String, ChunkSummary> result = new java.util.LinkedHashMap<>();
+        java.util.Set<PointId> seenOffsets = new java.util.HashSet<>();
         PointId offset = null;
         try {
             do {
@@ -139,8 +139,9 @@ public class QdrantChunkCatalog implements ChunkCatalog {
                     }
                 }
                 PointId next = response.hasNextPageOffset() ? response.getNextPageOffset() : null;
-                if (next != null && next.equals(offset)) {
-                    log.warn("scroll offset 重复，停止枚举避免死循环: 集合={}",
+                if (next != null && !seenOffsets.add(next)) {
+                    // 记录已见 offset：不只防 A→A，也防 A→B→A 的循环永不终止
+                    log.warn("scroll offset 重复（循环），停止枚举避免死循环: 集合={}",
                             properties.getCollectionName());
                     break;
                 }

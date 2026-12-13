@@ -4,7 +4,6 @@ import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.graph.ChunkGraph;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.mcp.annotation.McpTool;
 import org.springframework.ai.mcp.annotation.McpToolParam;
 import tools.jackson.databind.ObjectMapper;
@@ -25,7 +24,6 @@ import java.util.Set;
  * @author zjk
  */
 @RequiredArgsConstructor
-@Slf4j
 public class RagGraphTools {
 
     private final RagService ragService;
@@ -36,16 +34,21 @@ public class RagGraphTools {
      * 子图查询：以 seed 为中心展开至多 depth 跳（depth 默认 1，最大 2）。
      *
      * @param seed  种子：{@code doc:<docId>}、{@code chunk:<pointId>}、{@code section|<docId>|<headingPath>}，
-     *              或裸的文档 UUID / heading_path（包含">"时按章节匹配）
+     *              或裸的文档 UUID / heading_path（包含"&gt;"时按章节匹配）
      * @param depth 扩展步数，默认 1，最大 2
      * @param limit 节点数上限，默认 500，最大 5000
-     * @return 包含 nodes、edges、warnings 的 JSON；nodes 不含正文，用 rag_get_chunk 看正文
+     * @return 包含 nodes、edges、warnings 的 JSON；nodes 不含正文，用 rag_get_chunk 看正文。
+     *         知识库为空且 seed 未命中时返回 {@code {"note":"知识库为空"}}（没有 nodes/edges 字段）
      */
     @McpTool(name = "rag_graph", description = "以 seed（doc:<id> / chunk:<pointId> / section|<...> / heading_path）为中心展开子图，返回 nodes/edges JSON")
     public String ragGraph(
             @McpToolParam(description = "种子节点：doc:<uuid>、chunk:<pointId>、section|<docId>|<headingPath>，或裸文档 UUID/heading_path", required = true) String seed,
             @McpToolParam(description = "扩展步数，默认 1，最大 2", required = false) Integer depth,
             @McpToolParam(description = "节点数上限，默认 500，最大 5000", required = false) Integer limit) {
+        String invalidSeed = McpToolSupport.requireNonBlank(objectMapper, "seed", seed);
+        if (invalidSeed != null) {
+            return invalidSeed;
+        }
         return McpToolSupport.call(objectMapper, "图查询", () -> {
             int effectiveLimit = limit == null ? 500 : Math.max(1, Math.min(5000, limit));
             Optional<ChunkGraph.BuildResult> graph = ChunkGraph.expandFromCatalog(
@@ -95,15 +98,14 @@ public class RagGraphTools {
         });
     }
 
+    /**
+     * @throws RuntimeException 序列化失败时由 {@link McpToolSupport#call} 统一收敛为 {@code 图查询失败: ...}
+     */
     private String graphJson(ChunkGraph.BuildResult result) {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("nodes", result.nodes());
         data.put("edges", result.edges());
         data.put("warnings", result.warnings());
-        try {
-            return objectMapper.writeValueAsString(data);
-        } catch (Exception e) {
-            throw new IllegalStateException("序列化图结果失败: " + e.getMessage(), e);
-        }
+        return objectMapper.writeValueAsString(data);
     }
 }

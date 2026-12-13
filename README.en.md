@@ -236,6 +236,8 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `CHAT_API_KEY` | empty | Chat key, injected via environment only; required when enabled |
 | `CHAT_MODEL` | empty | Chat model name; required when enabled |
 | `CHAT_TEMPERATURE` | `0.3` | Chat sampling temperature |
+| `CHAT_CONNECT_TIMEOUT_MS` | `10000` | Chat HTTP connect timeout (independent of Embedding) |
+| `CHAT_READ_TIMEOUT_MS` | `120000` | Chat read/write/total timeout per request (independent of Embedding) |
 | `MEM_LIMIT` | `4g` | Compose container memory limit; remote-only deployments can use `1536m` |
 | `JAVA_OPTS` | `-Xmx1024m -XX:MaxMetaspaceSize=256m -XX:MaxDirectMemorySize=256m -Xss512k -XX:+ExitOnOutOfMemoryError` | JVM memory pool limits |
 | `EMBEDDING_CTX_SIZE` | `4096` | llama.cpp context size; lowering it greatly reduces KV-cache memory |
@@ -300,6 +302,8 @@ Disabled by default; behavior is identical to pure RAG. With `CHAT_ENABLED=true`
 | `CHAT_API_KEY` | empty | Chat key, injected via environment only; required when enabled |
 | `CHAT_MODEL` | empty | Chat model name; required when enabled |
 | `CHAT_TEMPERATURE` | `0.3` | Sampling temperature |
+| `CHAT_CONNECT_TIMEOUT_MS` | `10000` | Chat HTTP connect timeout (independent of Embedding) |
+| `CHAT_READ_TIMEOUT_MS` | `120000` | Chat read/write/total timeout per request (independent of Embedding) |
 
 Usage example (follow-up in the same session):
 

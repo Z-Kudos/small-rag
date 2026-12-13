@@ -65,10 +65,16 @@ class McpToolSupportTest {
         assertThat(McpToolSupport.snippet("a   b\n\tc", 10)).isEqualTo("a b c");
         assertThat(McpToolSupport.snippet("abc", 2)).isEqualTo("ab…");
         assertThat(McpToolSupport.snippet("abc", 3)).isEqualTo("abc");
-        assertThat(McpToolSupport.snippet("😀".repeat(20), 5).codePoints()
-                .noneMatch(cp -> Character.isSurrogate((char) cp))).isTrue();
         assertThat(McpToolSupport.snippet("😀".repeat(20), 0)).isEmpty();
         assertThat(McpToolSupport.snippet("😀".repeat(20), -1)).isEmpty();
         assertThat(McpToolSupport.snippet(null, 10)).isEmpty();
+    }
+
+    @Test
+    void snippetNormalizesBeforeTruncating() {
+        // 前段大量空白：先按 maxChars*2 截断会得到空串并静默丢掉 hello
+        assertThat(McpToolSupport.snippet(" ".repeat(100) + "hello", 10)).isEqualTo("hello");
+        // 截断窗口可能切断代理对：归一化后必须返回完整码点
+        assertThat(McpToolSupport.snippet("     😀", 3)).isEqualTo("😀");
     }
 }

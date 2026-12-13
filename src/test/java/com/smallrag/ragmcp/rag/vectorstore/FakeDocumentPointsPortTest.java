@@ -51,22 +51,34 @@ class FakeDocumentPointsPortTest {
         assertThatCode(() -> port.deletePoints(Set.of())).doesNotThrowAnyException();
         assertThat(port.deletedBatches).isEmpty();
 
-        assertThatThrownBy(() -> port.deletePoints(Set.of("p-1")))
+        assertThatThrownBy(() -> port.deletePoints(Set.of(java.util.UUID.randomUUID().toString())))
                 .isInstanceOf(IllegalStateException.class);
+        assertThat(port.deletedBatches).isEmpty();
+    }
+
+    @Test
+    void deletePointsRejectsNonUuidElementsLikeRealPorts() {
+        FakeDocumentPointsPort port = new FakeDocumentPointsPort();
+
+        assertThatThrownBy(() -> port.deletePoints(Set.of("p-1")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("UUID");
         assertThat(port.deletedBatches).isEmpty();
     }
 
     @Test
     void deletePointsRecordsACopyOfEachBatch() {
         FakeDocumentPointsPort port = new FakeDocumentPointsPort();
-        Set<String> batch = new java.util.LinkedHashSet<>(java.util.List.of("p-1", "p-2"));
+        String first = java.util.UUID.randomUUID().toString();
+        String second = java.util.UUID.randomUUID().toString();
+        Set<String> batch = new java.util.LinkedHashSet<>(java.util.List.of(first, second));
 
         port.deletePoints(batch);
-        batch.add("p-3");
+        batch.add(java.util.UUID.randomUUID().toString());
 
         // 区分度：不拷贝入参时，后续修改会污染已记录的批次
         assertThat(port.deletedBatches).containsExactly(
-                new java.util.LinkedHashSet<>(java.util.List.of("p-1", "p-2")));
+                new java.util.LinkedHashSet<>(java.util.List.of(first, second)));
     }
 
     @Test

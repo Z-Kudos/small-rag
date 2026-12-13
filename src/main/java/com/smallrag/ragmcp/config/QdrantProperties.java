@@ -50,12 +50,19 @@ public class QdrantProperties {
     private long requestTimeoutMs = 30000;
 
     /**
-     * 校验关键数值配置：非法值在启动时 fail-fast，而不是留给 Qdrant 运行期
-     * 报难懂的维度/超时错误。
+     * 校验关键配置：非法值在启动时 fail-fast，而不是留给 Qdrant 运行期
+     * 报难懂的连接/维度/超时错误。
      *
-     * @throws IllegalStateException 任一数值非法时
+     * @throws IllegalStateException 任一配置非法时
      */
     public void validate() {
+        if (host == null || host.isBlank()) {
+            throw new IllegalStateException("rag.qdrant.host 不能为空（QDRANT_HOST），当前值: " + host);
+        }
+        if (collectionName == null || collectionName.isBlank()) {
+            throw new IllegalStateException(
+                    "rag.qdrant.collection-name 不能为空（QDRANT_COLLECTION），当前值: " + collectionName);
+        }
         if (dimension <= 0) {
             throw new IllegalStateException(
                     "rag.qdrant.dimension 必须大于 0（EMBEDDING_DIMENSION），当前值: " + dimension);

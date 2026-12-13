@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * {@link SqliteSupport} 的连接配置、schema 缓存与向量工具测试。
@@ -43,6 +44,18 @@ class SqliteSupportTest {
 
         // 只统计 DDL（PRAGMA 不在缓存范围内）：3 张表 + 3 个索引
         assertThat(executed).filteredOn(sql -> sql.stripLeading().startsWith("CREATE")).hasSize(6);
+    }
+
+    @Test
+    void encodeVectorRejectsNullAndRoundTrips() {
+        // 读侧 decodeVector 容忍 null/损坏输入，写侧 null 是调用方错误
+        assertThatThrownBy(() -> SqliteSupport.encodeVector(null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("vector");
+
+        float[] vector = {1.5f, -2f, 0f};
+        assertThat(SqliteSupport.decodeVector(SqliteSupport.encodeVector(vector)))
+                .containsExactly(vector);
     }
 
     @Test

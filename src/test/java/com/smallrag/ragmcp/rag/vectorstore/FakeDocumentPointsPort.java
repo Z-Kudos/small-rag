@@ -12,7 +12,8 @@ import java.util.Set;
  * 测试用内存实现 {@link DocumentPointsPort}：记录调用历史，可配置返回值。
  *
  * <p>null / 空集合语义与真实实现一致：{@code deletePoints(null)} 与
- * {@code deletePoints(Set.of())} 都是空操作（不触发配置的失败）；
+ * {@code deletePoints(Set.of())} 都是空操作（不触发配置的失败）；非空集合的元素必须是
+ * 规范 UUID，否则抛 {@link IllegalArgumentException}；
  * {@code findPointIds(null/空白)} 返回空集；{@code fetchParents(null/空集合)} 返回空 map，
  * 其余情况只返回被请求的父块。所有入参都会记录，供测试断言调用方传值。
  *
@@ -66,6 +67,10 @@ public final class FakeDocumentPointsPort implements DocumentPointsPort {
         // 与 Qdrant/SQLite 实现一致：先判 null/空，再访问后端
         if (pointIds == null || pointIds.isEmpty()) {
             return;
+        }
+        // 与真实实现一致：元素必须是规范 UUID，非法元素先失败
+        for (String pointId : pointIds) {
+            PointIds.parsePointId(pointId);
         }
         if (deleteFailure != null) {
             throw deleteFailure;
