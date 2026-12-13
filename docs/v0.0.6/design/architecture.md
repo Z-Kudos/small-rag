@@ -58,7 +58,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 - `rag/metadata/`：`DocumentTags`（规范化）、`TagService`（设置 / 统计）。
 - `rag/retention/`：`RetentionCleanupService`（定时 + 手动清理）。
 - `mcp/`：`RagRetrievalTools` / `RagTaskTools` / `RagSourceTools` / `RagGraphTools`（共 19）+ `TagMcpTools`（2）+ `RetentionMcpTools`（2），统一由 `McpServerConfig` 显式注册，错误收敛走 `McpToolSupport`。
-- `rag/` 核心：`RagService`（公开门面 + 单篇写）、`RagSearchService`（检索 / 父块展开 / MMR）、`ContextAssembler`（上下文预算与锚点截断）、`RagRebuildRunner`（重建 / 归档重切）、`ResilientCallBreaker`（统一熔断装配）。
+- `rag/` 核心：`RagService`（公开门面 + 单篇写）、`RagSearchService`（检索 / 父块展开 / MMR）、`ContextAssembler`（上下文预算与锚点截断）、`DocumentReindexer`（单篇切分 / 写入 / 写栅栏）、`RagRebuildRunner`（重建 / 归档重切）、`ResilientCallBreaker`（统一熔断装配）。
 - `rag/reindex/`：`ReindexTaskService`（调度 / 看门狗 / 续接）+ `ReindexTask`（状态机 / 快照）+ `ReindexTaskRegistry`（内存表 / LRU）。
 - `rag/sources/`：`SourceSyncService`（状态 / 墓碑 / 调度）+ `SourceScanner`（扫描）+ `SourceWatcher`（watcher 生命周期）。
 - `rag/chunking/`：`MarkdownChunker`（编排）+ `MarkdownDocumentParser`（frontmatter / 块 / 分节）+ `OversizedBlockSplitter`（超长块拆分）+ `ChunkWindow`（窗口归一化）。

@@ -18,7 +18,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - 上一版：`v0.0.5`（已发布 2026-11-12，`main` tag `v0.0.5`，切片图谱与编辑管理，MCP 19 工具）；`v0.0.4`（多形态部署）；`v0.0.3`（已封存，`cloud-rag`）。
 - 主题：**CI/CD 与分类打标签、向量数据有效期、内存优化**——补齐双平台流水线与镜像分类标签、文档标签过滤检索、TTL 定时/手动清理、容器与运行时内存治理；MCP 19 → 23（可选 `rag_chat` 开启后 24）。
 - 规划：[`docs/v0.0.6/plan.md`](docs/v0.0.6/plan.md)；ADR：[`docs/v0.0.6/adr/0001-ci-tagging-and-retention.md`](docs/v0.0.6/adr/0001-ci-tagging-and-retention.md)。
-- 状态：**v0.0.6 开发中**；2026-12-13 完成四轮全量审计与设计优化（`develop`）：`mvn clean package` 通过、**555** 单测全绿、真实环境验证通过（container-it 3/3、JVM SQLite+Ollama 双轮冒烟 32 + 22 项断言、tools/list 实测 23/24）；可选 Chat（`rag_chat`）已落地并在真实环境冒烟（Ollama qwen2.5:0.5b，grounded + 同 sessionId 追问，开启后 tools/list 24）；v0.0.5 已发布并冻结（`main` + tag `v0.0.5`）。
+- 状态：**v0.0.6 开发中**；2026-12-13 完成四轮全量审计与设计优化（`develop`）：`mvn clean package` 通过、**622** 单测全绿、真实环境验证通过（container-it 3/3、JVM SQLite+Ollama 双轮冒烟 32 + 22 项断言、tools/list 实测 23/24）；可选 Chat（`rag_chat`）已落地并在真实环境冒烟（Ollama qwen2.5:0.5b，grounded + 同 sessionId 追问，开启后 tools/list 24）；v0.0.5 已发布并冻结（`main` + tag `v0.0.5`）。
 - 提交与推送：第四轮设计优化提交（`7e149a0`..`0afa323`）仅在本地 `develop`，**未 push**；上一轮基线 `c012524` 已推送 Gitee `origin/develop` 与 GitHub `github/develop`；**未打 tag / Release**（本次是 0.0.6 开发，不是发布）。
 - 会话归档：本次开发会话在文档收尾后归档；后续接续从本文件、`docs/v0.0.6/plan.md` 与 ADR-0001 入手。
 - 文档：`README.md`（简体中文）/ `README.en.md`（English）；设计/ADR 在 `docs/v0.0.6/`（当前开发）；`docs/v0.0.5/`、`docs/v0.0.4/`、`docs/v0.0.3/` 冻结。
@@ -27,7 +27,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 ## 2. 构建与验证
 
 - JDK 25；`mvn clean package` 单模块产出 `target/small-rag-0.0.6.jar`。
-- 单测：`mvn test`，**555** 个测试全绿，不依赖外部服务。MCP 启动时默认注册 **23** 个工具（原 19 + 标签 2 + 有效期 2），`CHAT_ENABLED=true` 时增至 **24**（+`rag_chat`），已以 tools/list 实测核对。
+- 单测：`mvn test`，**622** 个测试全绿，不依赖外部服务。MCP 启动时默认注册 **23** 个工具（原 19 + 标签 2 + 有效期 2），`CHAT_ENABLED=true` 时增至 **24**（+`rag_chat`），已以 tools/list 实测核对。
 - 容器 E2E：`mvn verify -Pcontainer-it`，Qdrant Testcontainers **3** 个测试全绿（2026-12-13 本机 Podman 实测：`podman system service` socket + `DOCKER_HOST` + `TESTCONTAINERS_RYUK_DISABLED=true`）。
 - 本机 Docker Hub 受限时可用 `-Dsmallrag.qdrant.image=docker.1ms.run/qdrant/qdrant:latest` 覆盖镜像。
 
@@ -57,14 +57,14 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - 归档：`DocumentArchive` 按 `doc_id` 存原文；`.archive/index.json` 摘要索引；目录不可写时降级关闭自动重切。
 - SQLite 写路径：`SqliteVectorStore` 与 `SqliteDocumentPointsPort` 共享同一把进程内写锁（`SqliteVectorStoreConfig` 注入 `ReentrantLock`）；`SqliteSupport.open` 负责配置 PRAGMA（顺序 `busy_timeout` → `journal_mode=WAL`，并设 `synchronous=NORMAL`）并按数据库路径每进程只建一次 schema（内存库除外）。
 - Qdrant 集合初始化由 `QdrantCollectionManager.ensure()` 幂等完成：创建集合、维度校验、`doc_id` / `parent_id` / `heading_path` keyword payload 索引（已存在视为成功）；连接类失败由 daemon 每 30s 重试，维度不一致启动即 fail-fast；数值配置（dimension>0、port 1..65535、超时>0）启动校验。
-- `rag/` 核心拆分：`RagService` 保留公开门面与单篇写入口，`RagSearchService` 负责检索/父块展开/MMR，`ContextAssembler` 负责上下文拼装（预算计入编号/来源/标题/分数 header 与换行），`RagRebuildRunner` 负责重建与归档重切循环。
+- `rag/` 核心拆分：`RagService` 保留公开门面与单篇写入口，`RagSearchService` 负责检索/父块展开/MMR，`ContextAssembler` 负责上下文拼装（预算计入编号/来源/标题/分数 header 与换行），`DocumentReindexer` 负责单篇切分/写入与写栅栏，`RagRebuildRunner` 负责重建与归档重切循环（只依赖 `DocumentReindexer`，不回指 `RagService`）。
 - 值对象与批量：`ChunkSummary.metadata` 不可变防御拷贝；`ParentPoint` 向量入/出拷贝并按内容实现 equals/hashCode；Qdrant `scroll` 按 pointId 去重；`fetchParents` / `deletePoints` 按 500 分批，SQLite 多批删除同一事务。
 - SQLite 过滤对齐 Qdrant：`IsNull` 只匹配缺失/null（空白串是普通值）；范围比较对缺失字段不命中、期望 null 不命中、数组字段任一元满足即命中；检索 SQL 显式 `ORDER BY rowid`。
 - 包结构：`mcp/`、`config/`、`rag/`、`rag/archive/`、`rag/chunking/`、`rag/reindex/`、`rag/sources/`、`rag/metadata/`、`rag/retention/`、`rag/vectorstore/`、`rag/edit/`、`rag/graph/`。
 
 ### 4.6 文档分类 / 标签（v0.0.6 增量）
 
-- 元数据字段：`tags`（数组）、`category`（单值）；来源为业务 `tags`、`category` 与 Markdown frontmatter 的 `frontmatter_tags`（逗号字符串），在 `RagService.baseMetadata` 经 `DocumentTags.normalize` 统一为数组。
+- 元数据字段：`tags`（数组）、`category`（单值）；来源为业务 `tags`、`category` 与 Markdown frontmatter 的 `frontmatter_tags`（逗号字符串），在 `DocumentReindexer.baseMetadata` 经 `DocumentTags.normalize` 统一为数组。
 - 检索过滤：`rag_search` / `rag_query` 新增 `tags`（命中任一）与 `category` 参数，在 `RagService.searchInternal` 与 `chunk_type=child` 用 `AND` 组合为服务端过滤；SQLite 后端扩展 `SqliteFilters` 支持数组字段的 `IN` 语义。
 - MCP：`rag_set_tags(documentId,tags,category)`、`rag_list_tags()`（新增 `TagMcpTools` + `TagService`），由 `McpServerConfig` 显式注册。
 

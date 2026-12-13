@@ -6,11 +6,8 @@ import com.smallrag.ragmcp.rag.archive.ArchivedDocument;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocumentSummary;
 import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import com.smallrag.ragmcp.rag.reindex.ReindexListener;
-import com.smallrag.ragmcp.rag.reindex.ReindexRevokedException;
 import com.smallrag.ragmcp.rag.chunking.ChunkingService;
 import com.smallrag.ragmcp.rag.chunking.ChunkingSignature;
-import com.smallrag.ragmcp.rag.chunking.TextChunk;
-import com.smallrag.ragmcp.rag.metadata.DocumentTags;
 import com.smallrag.ragmcp.rag.vectorstore.IndexNamespaces;
 import com.smallrag.ragmcp.rag.vectorstore.CleanupResult;
 import com.smallrag.ragmcp.rag.vectorstore.DocumentPointsPort;
@@ -22,15 +19,12 @@ import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
 import org.springframework.stereotype.Service;
 
-import java.time.Instant;
-import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * RAG 检索服务：分块入库 + 向量检索 + 上下文拼装。
@@ -69,6 +63,7 @@ public class RagService {
     private final IndexActivityGuard activity;
     private final ContextAssembler contextAssembler;
     private final RagSearchService searchService;
+    private final DocumentReindexer documentReindexer;
     private final RagRebuildRunner rebuildRunner;
 
     public RagService(VectorStore vectorStore,
@@ -94,7 +89,11 @@ public class RagService {
         this.contextAssembler = new ContextAssembler(properties);
         this.searchService = new RagSearchService(vectorStore, properties, queryBreaker,
                 knowledgeBaseProbe, chunkingService, pointsPort, embeddingModel);
-        this.rebuildRunner = new RagRebuildRunner(this, documentArchive, vectorStore);
+        // 用构造参数（而非 this）生成签名 Supplier，避免构造期泄漏未完成的对象
+        Supplier<String> signature = () -> ChunkingSignature.of(properties,
+                IndexNamespaces.of(properties, qdrantProperties));
+        this.documentReindexer = new DocumentReindexer(vectorStore, chunkingService, pointsPort, signature);
+        this.rebuildRunner = new RagRebuildRunner(documentReindexer, documentArchive, vectorStore, signature);
     }
 
     /**
@@ -194,7 +193,7 @@ public class RagService {
      */
     public IngestResult ingest(String text, Map<String, String> metadata) {
         // 廉价参数校验先于门控：非法参数不应因他线程持锁而被报成“索引活动进行中”
-        requireText(text);
+        DocumentReindexer.requireText(text);
         IndexActivityGuard.Lease lease = activity.acquireServiceWrite("ingest");
         try {
             String documentId = UUID.randomUUID().toString();
@@ -226,9 +225,8 @@ public class RagService {
     /**
      * 使用当前切分配置重建单篇文档的向量。
      *
-     * <p>先完成切分（语义策略可能包含 Embedding 调用），再查询旧 point id：
-     * 能安全枚举时<b>先写入新片段、再删除旧片段</b>，避免 Embedding/Qdrant 失败导致
-     * 文档在重切窗口内不可检索；无法枚举时回退为先删后写。
+     * <p>切分、旧 point 处理与写栅栏由 {@link DocumentReindexer} 负责：
+     * 能安全枚举旧 point id 时先写新片段再删旧片段，否则回退为先删后写。
      *
      * @param documentId 原文档 id
      * @param text       原始全文
@@ -236,53 +234,15 @@ public class RagService {
      * @return 重切后的片段数
      */
     public IngestResult reindex(String documentId, String text, Map<String, String> metadata) {
-        // 廉价参数校验先于门控（私有重载内仍会再校验一次，保持内部调用一致）
-        requireDocumentId(documentId);
-        requireText(text);
+        // 廉价参数校验先于门控
+        DocumentReindexer.requireDocumentId(documentId);
+        DocumentReindexer.requireText(text);
         IndexActivityGuard.Lease lease = activity.acquireServiceWrite("reindex");
         try {
-            return reindex(documentId, text, metadata, ReindexListener.NOOP);
+            return documentReindexer.reindex(documentId, text, metadata, ReindexListener.NOOP);
         } finally {
             activity.releaseServiceWrite(lease);
         }
-    }
-
-    /**
-     * 带写栅栏的重建：Qdrant 变更前校验 {@link ReindexListener#isWritable()}，
-     * 被看门狗撤销后立即停止写入。
-     *
-     * <p>包私有供 {@link RagRebuildRunner} 复用，避免与单篇重建路径重复。
-     */
-    IngestResult reindex(String documentId, String text, Map<String, String> metadata,
-            ReindexListener progress) {
-        requireDocumentId(documentId);
-        requireText(text);
-
-        ChunkingService.ChunkingResult chunked = chunkingService.chunk(text, documentId);
-        List<Document> documents = buildDocuments(documentId, metadata, chunked);
-        Set<String> newPointIds = documentPointIds(documents);
-        Optional<Set<String>> oldPointIds = pointsPort.findPointIds(documentId);
-
-        if (oldPointIds.isPresent()) {
-            // 先写新片段：写入失败时旧片段仍然可检索
-            requireWritable(progress, "写入新片段");
-            addWithRetry(documents, documentId, progress);
-            Set<String> stale = new HashSet<>(oldPointIds.get());
-            stale.removeAll(newPointIds);
-            if (!stale.isEmpty()) {
-                requireWritable(progress, "删除旧片段");
-                pointsPort.deletePoints(stale);
-            }
-        } else {
-            // 无法枚举旧 point id 时退回先删后写，避免新旧片段重复
-            requireWritable(progress, "删除旧片段");
-            vectorStore.delete(new FilterExpressionBuilder().eq("doc_id", documentId).build());
-            requireWritable(progress, "写入新片段");
-            addWithRetry(documents, documentId, progress);
-        }
-        log.info("文档已重切: docId={}, strategy={}, chunks={}, parents={}",
-                documentId, chunkingService.strategy(), chunked.chunks().size(), chunked.parentCount());
-        return new IngestResult(documentId, chunked.chunks().size(), chunked.parentCount());
     }
 
     /**
@@ -304,17 +264,6 @@ public class RagService {
         }
     }
 
-    private static Set<String> documentPointIds(List<Document> documents) {
-        Set<String> ids = new HashSet<>();
-        for (Document document : documents) {
-            String id = document.getId();
-            if (id != null) {
-                ids.add(id);
-            }
-        }
-        return ids;
-    }
-
     /**
      * 使用指定文档 id 新增或覆盖文档：不存在则创建，存在则沿用/替换元数据并重建向量。
      *
@@ -328,8 +277,8 @@ public class RagService {
      */
     public IngestResult upsert(String documentId, String text, Map<String, String> metadata) {
         // 廉价参数校验先于门控
-        requireDocumentId(documentId);
-        requireText(text);
+        DocumentReindexer.requireDocumentId(documentId);
+        DocumentReindexer.requireText(text);
         IndexActivityGuard.Lease lease = activity.acquireServiceWrite("upsert");
         try {
             requireArchiveEnabled();
@@ -361,8 +310,8 @@ public class RagService {
      */
     public IngestResult update(String documentId, String text, Map<String, String> metadata) {
         // 廉价参数校验先于门控
-        requireDocumentId(documentId);
-        requireText(text);
+        DocumentReindexer.requireDocumentId(documentId);
+        DocumentReindexer.requireText(text);
         IndexActivityGuard.Lease lease = activity.acquireServiceWrite("update");
         try {
             requireArchiveEnabled();
@@ -391,7 +340,7 @@ public class RagService {
      */
     public DeleteResult delete(String documentId) {
         // 廉价参数校验先于门控
-        requireDocumentId(documentId);
+        DocumentReindexer.requireDocumentId(documentId);
         IndexActivityGuard.Lease lease = activity.acquireServiceWrite("delete");
         try {
             vectorStore.delete(new FilterExpressionBuilder().eq("doc_id", documentId).build());
@@ -422,7 +371,7 @@ public class RagService {
      */
     public IngestResult reindexDocument(String documentId) {
         // 廉价参数校验先于门控
-        requireDocumentId(documentId);
+        DocumentReindexer.requireDocumentId(documentId);
         IndexActivityGuard.Lease lease = activity.acquireServiceWrite("reindex-document");
         try {
             requireArchiveEnabled();
@@ -543,7 +492,7 @@ public class RagService {
     }
 
     String currentSignature() {
-        return ChunkingSignature.of(properties, IndexNamespaces.of(properties, qdrantProperties));
+        return documentReindexer.currentSignature();
     }
 
     void requireArchiveEnabled() {
@@ -552,107 +501,14 @@ public class RagService {
         }
     }
 
-    /**
-     * 批量写入失败时用确定性 point id 幂等重试一次：覆盖同一批 point，
-     * 避免瞬时故障留下新旧混合态（或先删后写路径下整篇消失）。
-     * 重试前必须复查写栅栏：首次失败后看门狗可能已撤销写权限。
-     */
-    private void addWithRetry(List<Document> documents, String documentId, ReindexListener progress) {
-        try {
-            vectorStore.add(documents);
-        } catch (RuntimeException e) {
-            log.warn("文档写入失败，重试一次: docId={}, 原因={}", documentId, e.toString());
-            requireWritable(progress, "重试写入新片段");
-            vectorStore.add(documents);
-        }
-    }
-
-    /**
-     * 写栅栏：看门狗撤销写权限后，旧任务不得再发起 Qdrant 变更。
-     */
-    static void requireWritable(ReindexListener progress, String action) {
-        if (!progress.isWritable()) {
-            throw new ReindexRevokedException("重建任务写权限已撤销，拒绝" + action);
-        }
-    }
-
-    private static void requireDocumentId(String documentId) {
-        if (documentId == null || documentId.isBlank()) {
-            throw new IllegalArgumentException("documentId 不能为空");
-        }
-        try {
-            UUID.fromString(documentId);
-        } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("documentId 必须是 UUID", e);
-        }
-    }
-
     private IngestResult index(String documentId, String text, Map<String, String> metadata) {
         ChunkingService.ChunkingResult chunked = chunkingService.chunk(text, documentId);
-        List<Document> documents = buildDocuments(documentId, metadata, chunked);
+        List<Document> documents = documentReindexer.buildDocuments(documentId, metadata, chunked);
         vectorStore.add(documents);
         log.info("文档已入库: docId={}, strategy={}, chunks={}, parents={}, metadata={}",
                 documentId, chunkingService.strategy(), chunked.chunks().size(),
                 chunked.parentCount(), metadata);
         return new IngestResult(documentId, chunked.chunks().size(), chunked.parentCount());
-    }
-
-    private List<Document> buildDocuments(String documentId,
-            Map<String, String> metadata,
-            ChunkingService.ChunkingResult chunked) {
-        List<TextChunk> chunks = chunked.chunks();
-        if (chunks.isEmpty()) {
-            throw new IllegalArgumentException("text 不能为空");
-        }
-        String ingestedAt = Instant.now().toString();
-        String signature = currentSignature();
-
-        List<Document> documents = new ArrayList<>(chunks.size() + chunked.parents().size());
-        for (int i = 0; i < chunks.size(); i++) {
-            TextChunk chunk = chunks.get(i);
-            Map<String, Object> documentMetadata = baseMetadata(metadata, chunk.metadata(), documentId, ingestedAt);
-            documentMetadata.put("chunk_index", i);
-            documentMetadata.put("chunk_count", chunks.size());
-            documents.add(Document.builder()
-                    .id(chunkPointUuid(documentId, signature, i).toString())
-                    .text(chunk.text())
-                    .metadata(documentMetadata)
-                    .build());
-        }
-        // 父块作为独立 point：id 由 parent_id 确定性生成，重切/更新后保持稳定
-        for (TextChunk parent : chunked.parents()) {
-            String parentId = String.valueOf(parent.metadata().get(ChunkingService.FIELD_PARENT_ID));
-            Map<String, Object> documentMetadata = baseMetadata(metadata, parent.metadata(), documentId, ingestedAt);
-            documents.add(Document.builder()
-                    .id(parentPointUuid(parentId).toString())
-                    .text(parent.text())
-                    .metadata(documentMetadata)
-                    .build());
-        }
-        return documents;
-    }
-
-    private Map<String, Object> baseMetadata(Map<String, String> businessMetadata,
-            Map<String, Object> chunkMetadata,
-            String documentId,
-            String ingestedAt) {
-        Map<String, Object> result = new LinkedHashMap<>();
-        if (businessMetadata != null) {
-            // 有效期标记只属于归档：写入向量 payload 会让“已删向量”的判定失真
-            businessMetadata.forEach((key, value) -> {
-                if (key == null || !key.startsWith(RETENTION_MARKER_PREFIX)) {
-                    result.put(key, value);
-                }
-            });
-        }
-        result.putAll(chunkMetadata);
-        result.put("doc_id", documentId);
-        result.put("chunk_strategy", ChunkingService.strategyName(chunkingService.strategy()));
-        result.put("ingested_at", ingestedAt);
-        // 统一标签 / 分类的表示形态：frontmatter_tags（逗号字符串）与业务 tags 合并为数组，
-        // 便于在 Qdrant 与 SQLite 两端使用同一套 in / eq 过滤表达式。
-        DocumentTags.normalize(result);
-        return result;
     }
 
     /**
@@ -686,12 +542,6 @@ public class RagService {
         return sanitized;
     }
 
-    private static void requireText(String text) {
-        if (text == null || text.isBlank()) {
-            throw new IllegalArgumentException("text 不能为空");
-        }
-    }
-
     /**
      * 把检索命中的分块拼装成带编号、来源与相似度的上下文文本。
      *
@@ -709,21 +559,6 @@ public class RagService {
      */
     public static UUID parentPointUuid(String parentId) {
         return PointIds.parentPointUuid(parentId);
-    }
-
-    /**
-     * 子块 point id：由文档 id、切分配置签名与块序号确定性生成。
-     *
-     * <p>同一文档在相同切分配置下重复写入会覆盖同一批 point，不再依赖“先写后删旧”；
-     * 切分配置变化时签名变化，新旧 id 不同，仍由 {@code reindex} 写入后删除旧片段。
-     *
-     * @param documentId 文档 id
-     * @param signature  切分配置签名
-     * @param index      块序号
-     * @return 稳定的 point UUID
-     */
-    private static UUID chunkPointUuid(String documentId, String signature, int index) {
-        return PointIds.chunkPointUuid(documentId, signature, index);
     }
 
     private static String rootMessage(Throwable throwable) {

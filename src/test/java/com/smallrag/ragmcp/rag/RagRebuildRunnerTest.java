@@ -1,6 +1,5 @@
 package com.smallrag.ragmcp.rag;
 
-import com.smallrag.ragmcp.config.QdrantProperties;
 import com.smallrag.ragmcp.config.RagProperties;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocument;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocumentSummary;
@@ -51,15 +50,16 @@ class RagRebuildRunnerTest {
         return new ChunkingService(properties, mock(EmbeddingModel.class));
     }
 
-    private static RagService service(VectorStore vectorStore, RagProperties properties,
-            DocumentArchive archive, FakeDocumentPointsPort pointsPort) {
-        return new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
-                new QdrantProperties(), () -> false, chunkingService(properties), archive, pointsPort,
-                mock(EmbeddingModel.class), new IndexActivityGuard());
+    private static RagRebuildRunner runner(VectorStore vectorStore, RagProperties properties,
+            DocumentArchive archive) {
+        return runner(vectorStore, properties, archive, new FakeDocumentPointsPort());
     }
 
-    private static RagRebuildRunner runner(RagService service, DocumentArchive archive, VectorStore vectorStore) {
-        return new RagRebuildRunner(service, archive, vectorStore);
+    private static RagRebuildRunner runner(VectorStore vectorStore, RagProperties properties,
+            DocumentArchive archive, FakeDocumentPointsPort pointsPort) {
+        DocumentReindexer reindexer = new DocumentReindexer(vectorStore, chunkingService(properties),
+                pointsPort, () -> "test-signature");
+        return new RagRebuildRunner(reindexer, archive, vectorStore, reindexer::currentSignature);
     }
 
     private static void stubArchive(DocumentArchive archive, ArchivedDocument... documents) {
@@ -84,8 +84,7 @@ class RagRebuildRunnerTest {
                 UUID.randomUUID().toString(), "第二篇文章", Map.of("source", "b"), "sig", "t2");
         stubArchive(archive, first, second);
 
-        RagService service = service(vectorStore, properties, archive, new FakeDocumentPointsPort());
-        RagRebuildRunner runner = runner(service, archive, vectorStore);
+        RagRebuildRunner runner = runner(vectorStore, properties, archive);
 
         RagService.RebuildResult result = runner.reindexAll();
 
@@ -110,8 +109,7 @@ class RagRebuildRunnerTest {
                 UUID.randomUUID().toString(), "第二篇文章", Map.of("source", "b"), "sig", "t2");
         stubArchive(archive, first, second);
 
-        RagService service = service(vectorStore, properties, archive, new FakeDocumentPointsPort());
-        RagRebuildRunner runner = runner(service, archive, vectorStore);
+        RagRebuildRunner runner = runner(vectorStore, properties, archive);
         List<ReindexProgress> events = new ArrayList<>();
 
         RagService.RebuildResult result = runner.reindexArchived(true, events::add);
@@ -141,8 +139,7 @@ class RagRebuildRunnerTest {
                 UUID.randomUUID().toString(), "第二篇文章", Map.of("source", "b"), "sig", "t2");
         stubArchive(archive, first, second);
 
-        RagService service = service(vectorStore, properties, archive, new FakeDocumentPointsPort());
-        RagRebuildRunner runner = runner(service, archive, vectorStore);
+        RagRebuildRunner runner = runner(vectorStore, properties, archive);
         List<ReindexProgress> events = new ArrayList<>();
         boolean[] cancelled = {false};
         ReindexListener listener = new ReindexListener() {
@@ -181,8 +178,7 @@ class RagRebuildRunnerTest {
                 UUID.randomUUID().toString(), "第二篇文章", Map.of("source", "b"), "sig", "t2");
         stubArchive(archive, first, second);
 
-        RagService service = service(vectorStore, properties, archive, new FakeDocumentPointsPort());
-        RagRebuildRunner runner = runner(service, archive, vectorStore);
+        RagRebuildRunner runner = runner(vectorStore, properties, archive);
         boolean[] revoked = {false};
         ReindexListener listener = new ReindexListener() {
             @Override
@@ -219,8 +215,7 @@ class RagRebuildRunnerTest {
                 UUID.randomUUID().toString(), "第二篇文章", Map.of("source", "b"), "sig", "t2");
         stubArchive(archive, first, second);
 
-        RagService service = service(vectorStore, properties, archive, new FakeDocumentPointsPort());
-        RagRebuildRunner runner = runner(service, archive, vectorStore);
+        RagRebuildRunner runner = runner(vectorStore, properties, archive);
         List<String> finished = new ArrayList<>();
         List<ReindexProgress> events = new ArrayList<>();
         ReindexListener listener = new ReindexListener() {
@@ -247,6 +242,31 @@ class RagRebuildRunnerTest {
     }
 
     @Test
+    void clearFirstIgnoresSkipDocumentIds() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        when(archive.isEnabled()).thenReturn(true);
+
+        ArchivedDocument first = new ArchivedDocument(
+                UUID.randomUUID().toString(), "第一篇文章", Map.of("source", "a"), "sig", "t1");
+        ArchivedDocument second = new ArchivedDocument(
+                UUID.randomUUID().toString(), "第二篇文章", Map.of("source", "b"), "sig", "t2");
+        stubArchive(archive, first, second);
+
+        RagRebuildRunner runner = runner(vectorStore, properties, archive);
+
+        // 清空后不存在已完成文档：skip 必须被忽略，否则被跳过的文档向量不会重建却计入成功
+        RagService.RebuildResult result = runner.reindexArchived(true, progress -> {
+        }, Set.of(first.documentId()));
+
+        assertThat(result.succeeded()).isEqualTo(2);
+        assertThat(result.failed()).isZero();
+        verify(vectorStore, times(2)).add(anyList());
+        verify(archive, times(2)).markIndexed(anyString(), anyString());
+    }
+
+    @Test
     void resumeSkipResetsConsecutiveFailures() {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();
@@ -262,8 +282,7 @@ class RagRebuildRunnerTest {
         // 所有未跳过文档都读不出归档正文 → 失败
         when(archive.find(anyString())).thenReturn(Optional.empty());
 
-        RagService service = service(vectorStore, properties, archive, new FakeDocumentPointsPort());
-        RagRebuildRunner runner = runner(service, archive, vectorStore);
+        RagRebuildRunner runner = runner(vectorStore, properties, archive);
         List<ReindexProgress> events = new ArrayList<>();
 
         // 失败、跳过、失败、失败：跳过代表进度，必须重置连续失败计数
@@ -291,8 +310,7 @@ class RagRebuildRunnerTest {
                 summary(first), summary(second), summary(third), summary(untouched)));
         when(archive.find(anyString())).thenReturn(Optional.empty());
 
-        RagService service = service(vectorStore, properties, archive, new FakeDocumentPointsPort());
-        RagRebuildRunner runner = runner(service, archive, vectorStore);
+        RagRebuildRunner runner = runner(vectorStore, properties, archive);
         List<ReindexProgress> events = new ArrayList<>();
 
         RagService.RebuildResult result = runner.reindexArchived(false, events::add, Set.of());
@@ -324,8 +342,7 @@ class RagRebuildRunnerTest {
         when(archive.listSummaries()).thenReturn(List.of());
 
         VectorStore vectorStore = mock(VectorStore.class);
-        RagService service = service(vectorStore, properties, archive, new FakeDocumentPointsPort());
-        RagRebuildRunner runner = runner(service, archive, vectorStore);
+        RagRebuildRunner runner = runner(vectorStore, properties, archive);
 
         assertThatThrownBy(runner::rebuild)
                 .isInstanceOf(IllegalStateException.class)
@@ -348,8 +365,7 @@ class RagRebuildRunnerTest {
         when(archive.find(readableId)).thenReturn(Optional.of(readable));
         when(archive.find(corruptId)).thenReturn(Optional.empty());
 
-        RagService service = service(vectorStore, properties, archive, new FakeDocumentPointsPort());
-        RagRebuildRunner runner = runner(service, archive, vectorStore);
+        RagRebuildRunner runner = runner(vectorStore, properties, archive);
 
         assertThatThrownBy(runner::rebuild)
                 .isInstanceOf(IllegalStateException.class)
@@ -378,8 +394,7 @@ class RagRebuildRunnerTest {
                 .extracting(ArchivedDocumentSummary::documentId)
                 .containsExactly(readableId);
 
-        RagService service = service(vectorStore, properties, reopened, new FakeDocumentPointsPort());
-        RagRebuildRunner runner = runner(service, reopened, vectorStore);
+        RagRebuildRunner runner = runner(vectorStore, properties, reopened);
 
         assertThatThrownBy(runner::rebuild)
                 .isInstanceOf(IllegalStateException.class)
@@ -399,8 +414,7 @@ class RagRebuildRunnerTest {
         when(archive.listSummaries()).thenReturn(List.of(summary(firstId), summary(secondId)));
         when(archive.find(anyString())).thenReturn(Optional.empty());
 
-        RagService service = service(vectorStore, properties, archive, new FakeDocumentPointsPort());
-        RagRebuildRunner runner = runner(service, archive, vectorStore);
+        RagRebuildRunner runner = runner(vectorStore, properties, archive);
         List<ReindexProgress> events = new ArrayList<>();
         int[] calls = {0};
         ReindexListener listener = new ReindexListener() {
@@ -438,8 +452,7 @@ class RagRebuildRunnerTest {
         ReindexListener listener = mock(ReindexListener.class);
         when(listener.isWritable()).thenReturn(true, false);
 
-        RagService service = service(vectorStore, properties, archive, pointsPort);
-        RagRebuildRunner runner = runner(service, archive, vectorStore);
+        RagRebuildRunner runner = runner(vectorStore, properties, archive, pointsPort);
 
         // 首次写入前栅栏放行、失败后看门狗撤销：重试必须撞栅栏，不得发出第二次写入
         assertThatThrownBy(() -> runner.reindexArchived(false, listener))

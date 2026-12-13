@@ -14,12 +14,13 @@ import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * 全量重建循环：清空、续接跳过、逐篇重建与进度上报。
  *
- * <p>从 {@link RagService} 抽出，行为不变。单篇重建、归档签名与写栅栏仍由
- * {@link RagService} 提供（同包 package-private），避免与单篇写入路径重复。
+ * <p>从 {@link RagService} 抽出，行为不变。单篇重建与写栅栏由
+ * {@link DocumentReindexer} 提供，本类不再回指 {@link RagService}。
  *
  * @author zjk
  */
@@ -28,14 +29,17 @@ class RagRebuildRunner {
 
     private static final int MAX_CONSECUTIVE_FAILURES = 3;
 
-    private final RagService owner;
+    private final DocumentReindexer reindexer;
     private final DocumentArchive documentArchive;
     private final VectorStore vectorStore;
+    private final Supplier<String> signature;
 
-    RagRebuildRunner(RagService owner, DocumentArchive documentArchive, VectorStore vectorStore) {
-        this.owner = owner;
+    RagRebuildRunner(DocumentReindexer reindexer, DocumentArchive documentArchive,
+            VectorStore vectorStore, Supplier<String> signature) {
+        this.reindexer = reindexer;
         this.documentArchive = documentArchive;
         this.vectorStore = vectorStore;
+        this.signature = signature;
     }
 
     /**
@@ -72,14 +76,21 @@ class RagRebuildRunner {
      *
      * @param clearFirst      是否先清空当前集合中由本服务写入的片段
      * @param listener        进度回调；为 null 时忽略
-     * @param skipDocumentIds 已完成、应跳过的文档 id
+     * @param skipDocumentIds 已完成、应跳过的文档 id；{@code clearFirst=true} 时忽略
      * @return 重建统计
      */
     RagService.RebuildResult reindexArchived(boolean clearFirst, ReindexListener listener,
             Set<String> skipDocumentIds) {
-        owner.requireArchiveEnabled();
+        if (!documentArchive.isEnabled()) {
+            throw new IllegalStateException("原始文档归档不可用，无法执行该管理操作");
+        }
         ReindexListener progress = listener == null ? ReindexListener.NOOP : listener;
         Set<String> skip = skipDocumentIds == null ? Set.of() : Set.copyOf(skipDocumentIds);
+        if (clearFirst && !skip.isEmpty()) {
+            // 清空后不存在“已完成”文档：继续跳过会让被清掉的向量永久缺失却计入成功
+            log.warn("clearFirst=true 时忽略 skipDocumentIds: ignored={}", skip.size());
+            skip = Set.of();
+        }
 
         if (progress.isCancelled()) {
             progress.onProgress(new ReindexProgress(
@@ -97,7 +108,7 @@ class RagRebuildRunner {
         }
 
         if (clearFirst) {
-            RagService.requireWritable(progress, "清空向量库");
+            DocumentReindexer.requireWritable(progress, "清空向量库");
             // 清空不可逆：先逐篇确认归档全文仍可读，损坏文档的向量被清掉后无法重建。
             // 摘要索引会静默跳过损坏文件，因此先直接扫描文件校验，再核对摘要条目。
             List<String> unreadable = new ArrayList<>(documentArchive.verifyAllReadable());
@@ -135,7 +146,7 @@ class RagRebuildRunner {
             return new RagService.RebuildResult(0, 0, 0, false);
         }
 
-        String signature = owner.currentSignature();
+        String currentSignature = signature.get();
         int succeeded = 0;
         int failed = 0;
         int consecutiveFailures = 0;
@@ -164,8 +175,8 @@ class RagRebuildRunner {
             try {
                 ArchivedDocument document = documentArchive.find(documentId)
                         .orElseThrow(() -> new IllegalStateException("归档文档不存在: " + documentId));
-                owner.reindex(documentId, document.text(), document.metadata(), progress);
-                documentArchive.markIndexed(documentId, signature);
+                reindexer.reindex(documentId, document.text(), document.metadata(), progress);
+                documentArchive.markIndexed(documentId, currentSignature);
                 succeeded++;
                 consecutiveFailures = 0;
                 progress.onDocumentFinished(documentId, true);
