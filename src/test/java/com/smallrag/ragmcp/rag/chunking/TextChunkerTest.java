@@ -111,6 +111,23 @@ class TextChunkerTest {
     }
 
     @Test
+    void highOverlapAfterWordBackoffNeverSplitsSurrogatePairs() {
+        // 审计复现输入：词边界回退把首块缩短后，from + 1 曾落在 emoji 的低代理项上
+        String text = "😀aaaaaaa " + "b".repeat(100);
+
+        List<String> chunks = TextChunker.chunk(text, 10, 9);
+
+        assertThat(chunks).hasSizeGreaterThan(1);
+        assertThat(chunks).allSatisfy(chunk -> {
+            assertThat(Character.isLowSurrogate(chunk.charAt(0))).isFalse();
+            assertThat(Character.isHighSurrogate(chunk.charAt(chunk.length() - 1))).isFalse();
+            assertThat(chunk.codePoints()
+                    .noneMatch(cp -> cp >= Character.MIN_SURROGATE && cp <= Character.MAX_SURROGATE))
+                    .isTrue();
+        });
+    }
+
+    @Test
     void overlapGreaterThanSizeFallsBackToTenPercent() {
         assertThat(TextChunker.chunk("字".repeat(1000), 100, 200))
                 .hasSizeGreaterThan(1);

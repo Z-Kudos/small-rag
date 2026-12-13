@@ -79,6 +79,7 @@ public class RagSourceTools {
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("documentId", documentId);
             data.put("deleted", true);
+            data.put("documentExisted", result.documentExisted());
             data.put("archiveStatus", archiveStatus(result.archiveStatus()));
             return objectMapper.writeValueAsString(data);
         });

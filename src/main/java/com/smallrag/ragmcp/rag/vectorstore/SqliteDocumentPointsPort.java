@@ -52,6 +52,10 @@ public class SqliteDocumentPointsPort implements DocumentPointsPort {
     /** {@inheritDoc} */
     @Override
     public Optional<Set<String>> findPointIds(String docId) {
+        // 端口契约：null / 空白 docId 返回空集，不查库
+        if (docId == null || docId.isBlank()) {
+            return Optional.of(Set.of());
+        }
         try (Connection connection = SqliteSupport.open(path)) {
             try (PreparedStatement select = connection.prepareStatement(
                     "SELECT id FROM small_rag_chunks WHERE doc_id = ?")) {

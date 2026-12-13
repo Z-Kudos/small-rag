@@ -298,6 +298,16 @@ class SqliteVectorStoreTest {
     }
 
     @Test
+    void sqliteDocumentPointsPortShortCircuitsNullAndBlankDocId() {
+        // 路径指向目录：一旦真的打开数据库就会失败并回退 Optional.empty()
+        SqliteDocumentPointsPort port = new SqliteDocumentPointsPort(tempDir.toString());
+
+        // 端口契约：null / 空白 docId 返回空集且不查库
+        assertThat(port.findPointIds(null)).isEqualTo(Optional.of(Set.of()));
+        assertThat(port.findPointIds("   ")).isEqualTo(Optional.of(Set.of()));
+    }
+
+    @Test
     void sqliteDocumentPointsPortCleansOrphanParents() {
         EmbeddingModel model = TestEmbeddingModels.hashing(32);
         SqliteVectorStore store = new SqliteVectorStore(properties(32), model);

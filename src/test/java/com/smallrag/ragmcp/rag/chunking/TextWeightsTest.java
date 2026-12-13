@@ -112,6 +112,16 @@ class TextWeightsTest {
     }
 
     @Test
+    void halfwidthSymbolsWeighHalf() {
+        // U+FFE8–FFEE（East Asian Width = H）也是半角形式
+        assertThat(TextWeights.weight("\uFFE8")).isEqualTo(0.5);
+        assertThat(TextWeights.weight("\uFFEE")).isEqualTo(0.5);
+        // 区间外仍是窄字符
+        assertThat(TextWeights.weight("\uFFE7")).isEqualTo(0.25);
+        assertThat(TextWeights.weight("\uFFEF")).isEqualTo(0.25);
+    }
+
+    @Test
     void wideFormsAndExtendedRangesAreWide() {
         // 全角形式只保留 0xFF01–0xFF60 与 0xFFE0–0xFFE6
         assertThat(TextWeights.weight("\uFF01")).isEqualTo(1.0);

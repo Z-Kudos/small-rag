@@ -415,6 +415,10 @@ public class RagService {
 
     /**
      * 手动重建单篇已归档文档的向量。
+     *
+     * <p>重切失败时把归档签名复位为 {@code null}（保留原文与元数据）：先删后写回退路径
+     * 可能已删除旧片段，签名若仍等于当前配置，启动自动重切会误判为最新而跳过，
+     * 文档将再也无法自动恢复。复位后启动自愈会按归档原文重新切分。
      */
     public IngestResult reindexDocument(String documentId) {
         // 廉价参数校验先于门控
@@ -425,11 +429,30 @@ public class RagService {
             ArchivedDocument document = documentArchive.find(documentId)
                     .orElseThrow(() -> new IllegalArgumentException("归档文档不存在: " + documentId));
 
-            IngestResult result = reindex(documentId, document.text(), document.metadata());
-            markIndexedQuietly(documentId);
-            return result;
+            try {
+                IngestResult result = reindex(documentId, document.text(), document.metadata());
+                markIndexedQuietly(documentId);
+                return result;
+            } catch (RuntimeException e) {
+                resetSignatureQuietly(document);
+                throw e;
+            }
         } finally {
             writeGate.release(lease);
+        }
+    }
+
+    /**
+     * 重切失败后把归档签名复位为 {@code null}，让启动自动重切按原文重建。
+     *
+     * <p>复位本身失败只告警：不能覆盖正在传播的原始重切异常。
+     */
+    private void resetSignatureQuietly(ArchivedDocument document) {
+        try {
+            documentArchive.save(document.documentId(), document.text(), document.metadata(), null);
+        } catch (RuntimeException e) {
+            log.warn("重切失败后复位归档签名失败，需手动重建: docId={}, 原因={}",
+                    document.documentId(), e.toString());
         }
     }
 

@@ -29,6 +29,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -99,6 +100,18 @@ class QdrantDocumentPointsPortTest {
         assertThat(legacy.getValue().getMustNotList()).singleElement()
                 .satisfies(condition -> assertThat(condition.getIsEmpty().getKey())
                         .isEqualTo("doc_id"));
+    }
+
+    @Test
+    void findPointIdsShortCircuitsNullAndBlankDocId() {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantDocumentPointsPort port = new QdrantDocumentPointsPort(client, new QdrantProperties());
+
+        // 端口契约：null / 空白 docId 返回空集且不查库
+        assertThat(port.findPointIds(null)).contains(Set.of());
+        assertThat(port.findPointIds("   ")).contains(Set.of());
+
+        verifyNoInteractions(client);
     }
 
     @Test

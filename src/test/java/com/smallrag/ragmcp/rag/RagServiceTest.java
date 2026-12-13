@@ -726,6 +726,51 @@ class RagServiceTest {
     }
 
     @Test
+    void reindexDocumentResetsArchiveSignatureWhenReindexFails() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        when(archive.isEnabled()).thenReturn(true);
+        String docId = UUID.randomUUID().toString();
+        String text = "重切失败的正文内容，足够形成分块。";
+        Map<String, String> metadata = Map.of("source", "handbook");
+        stubArchive(archive, new ArchivedDocument(docId, text, metadata, "old-signature", "2026-12-11T00:00:00Z"));
+        // 回退路径（旧 id 不可枚举）先删后写：两次写入都失败
+        doThrow(new IllegalStateException("embedding down")).when(vectorStore).add(anyList());
+        RagService service = newService(vectorStore, properties).archive(archive).build();
+
+        assertThatThrownBy(() -> service.reindexDocument(docId))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("embedding down");
+
+        // 旧片段可能已删除：归档签名必须复位为 null，启动自动重切才会按原文重建
+        verify(archive).save(docId, text, metadata, null);
+        verify(archive, never()).markIndexed(eq(docId), anyString());
+    }
+
+    @Test
+    void reindexDocumentKeepsOriginalFailureWhenSignatureResetFails() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        when(archive.isEnabled()).thenReturn(true);
+        String docId = UUID.randomUUID().toString();
+        String text = "重切失败的正文内容，足够形成分块。";
+        Map<String, String> metadata = Map.of("source", "handbook");
+        stubArchive(archive, new ArchivedDocument(docId, text, metadata, "old-signature", "2026-12-11T00:00:00Z"));
+        doThrow(new IllegalStateException("embedding down")).when(vectorStore).add(anyList());
+        doThrow(new IllegalStateException("archive down")).when(archive)
+                .save(docId, text, metadata, null);
+        RagService service = newService(vectorStore, properties).archive(archive).build();
+
+        // 复位签名失败只告警：原始重切异常必须继续传播，不能被归档异常覆盖
+        assertThatThrownBy(() -> service.reindexDocument(docId))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("embedding down")
+                .hasMessageNotContaining("archive down");
+    }
+
+    @Test
     void reindexFallbackPathRetriesAddAfterDelete() {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();

@@ -50,12 +50,13 @@ public final class TextWeights {
     }
 
     /**
-     * 半角形式：半角片假名（0xFF61–0xFF9F）与半角谚文（0xFFA0–0xFFDC），
-     * 宽度恰为对应全宽字符的一半。
+     * 半角形式：半角片假名（0xFF61–0xFF9F）、半角谚文（0xFFA0–0xFFDC）与
+     * 半角符号（0xFFE8–0xFFEE，East Asian Width = H），宽度为对应全宽字符的一半。
      */
     static boolean isHalfwidthForm(int codePoint) {
         return (codePoint >= 0xFF61 && codePoint <= 0xFF9F)
-                || (codePoint >= 0xFFA0 && codePoint <= 0xFFDC);
+                || (codePoint >= 0xFFA0 && codePoint <= 0xFFDC)
+                || (codePoint >= 0xFFE8 && codePoint <= 0xFFEE);
     }
 
     static double weightOf(int codePoint) {

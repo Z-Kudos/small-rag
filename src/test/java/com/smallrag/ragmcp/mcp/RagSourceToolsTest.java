@@ -81,10 +81,18 @@ class RagSourceToolsTest {
                 .thenReturn(new RagService.DeleteResult(false, RagService.ArchiveStatus.DISABLED))
                 .thenReturn(new RagService.DeleteResult(true, RagService.ArchiveStatus.FAILED));
 
-        assertThat(tools.ragDelete("doc-1")).contains("\"archiveStatus\":\"deleted\"");
-        assertThat(tools.ragDelete("doc-1")).contains("\"archiveStatus\":\"not-found\"");
-        assertThat(tools.ragDelete("doc-1")).contains("\"archiveStatus\":\"disabled\"");
-        assertThat(tools.ragDelete("doc-1")).contains("\"archiveStatus\":\"failed\"");
+        assertThat(tools.ragDelete("doc-1"))
+                .contains("\"archiveStatus\":\"deleted\"")
+                .contains("\"documentExisted\":true");
+        assertThat(tools.ragDelete("doc-1"))
+                .contains("\"archiveStatus\":\"not-found\"")
+                .contains("\"documentExisted\":false");
+        assertThat(tools.ragDelete("doc-1"))
+                .contains("\"archiveStatus\":\"disabled\"")
+                .contains("\"documentExisted\":false");
+        assertThat(tools.ragDelete("doc-1"))
+                .contains("\"archiveStatus\":\"failed\"")
+                .contains("\"documentExisted\":true");
     }
 
     @Test

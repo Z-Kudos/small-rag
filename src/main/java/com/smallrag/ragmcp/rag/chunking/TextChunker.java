@@ -46,8 +46,9 @@ public final class TextChunker {
                 break;
             }
             // 下一块从本块末尾回退 overlap 开始：与词边界回退解耦，配置的重叠不会被吞掉；
-            // from + 1 保证起点严格递增，循环必然终止
-            from = Math.max(from + 1, TextWeights.fitCharsBefore(normalized, to, effectiveOverlap));
+            // 守卫按 code point 前进（不是 from + 1），保证起点不会落进代理对中间且循环必然终止
+            from = Math.max(from + Character.charCount(normalized.codePointAt(from)),
+                    TextWeights.fitCharsBefore(normalized, to, effectiveOverlap));
         }
         return chunks;
     }

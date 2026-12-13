@@ -55,6 +55,10 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
     /** {@inheritDoc} */
     @Override
     public Optional<Set<String>> findPointIds(String docId) {
+        // 端口契约：null / 空白 docId 返回空集，不查库（否则 protobuf 会 NPE 并被吞成 empty）
+        if (docId == null || docId.isBlank()) {
+            return Optional.of(Set.of());
+        }
         long timeout = Math.max(1L, properties.getRequestTimeoutMs());
         try {
             Set<String> ids = new HashSet<>();
