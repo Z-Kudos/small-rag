@@ -176,8 +176,9 @@ class RagRebuildRunner {
             }
             progress.onProgress(new ReindexProgress(ReindexProgress.Stage.REINDEXING,
                     total, index, succeeded, failed, documentId, false));
+            ArchivedDocument document = null;
             try {
-                ArchivedDocument document = documentArchive.find(documentId)
+                document = documentArchive.find(documentId)
                         .orElseThrow(() -> new IllegalStateException("归档文档不存在: " + documentId));
                 reindexer.reindex(documentId, document.text(), document.metadata(), progress);
                 try {
@@ -199,6 +200,7 @@ class RagRebuildRunner {
                 consecutiveFailures++;
                 progress.onDocumentFinished(documentId, false);
                 log.warn("重建失败: docId={}, 原因={}", documentId, e.toString());
+                resetSignatureQuietly(documentId, document);
                 if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
                     log.error("连续 {} 篇重建失败，中止本次任务", consecutiveFailures);
                     progress.onProgress(new ReindexProgress(ReindexProgress.Stage.ABORTED,
@@ -213,5 +215,26 @@ class RagRebuildRunner {
         progress.onProgress(new ReindexProgress(
                 ReindexProgress.Stage.COMPLETED, total, total, succeeded, failed, null, false));
         return new RagService.RebuildResult(total, succeeded, failed, false);
+    }
+
+    /**
+     * 重建失败后把归档签名复位为 {@code null}，让启动自动重切按原文重建。
+     *
+     * <p>失败路径可能已经删除了旧向量（无法枚举 point id 时的先删后写回退）或留下重复片段：
+     * 若归档仍保留当前签名，启动自愈会误判文档已是最新而永久跳过。复位本身失败只告警，
+     * 不能覆盖正在传播的原始重建失败。
+     *
+     * @param documentId 文档 id
+     * @param document   已读取的归档文档；归档不可读时为 {@code null}，此时无需复位
+     */
+    private void resetSignatureQuietly(String documentId, ArchivedDocument document) {
+        if (document == null) {
+            return;
+        }
+        try {
+            documentArchive.save(documentId, document.text(), document.metadata(), null);
+        } catch (RuntimeException e) {
+            log.warn("重建失败后复位归档签名失败，需手动重建: docId={}, 原因={}", documentId, e.toString());
+        }
     }
 }

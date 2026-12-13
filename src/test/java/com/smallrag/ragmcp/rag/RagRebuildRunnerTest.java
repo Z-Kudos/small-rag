@@ -30,6 +30,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -481,6 +482,51 @@ class RagRebuildRunnerTest {
         }))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("归档");
+    }
+
+    @Test
+    void failedDocumentResetsArchiveSignatureForStartupSelfHeal() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        when(archive.isEnabled()).thenReturn(true);
+        ArchivedDocument document = new ArchivedDocument(
+                UUID.randomUUID().toString(), "归档正文", Map.of("source", "a"), "test-signature", "t1");
+        stubArchive(archive, document);
+        doThrow(new IllegalStateException("write failed")).when(vectorStore).add(anyList());
+
+        RagRebuildRunner runner = runner(vectorStore, properties, archive);
+
+        RagService.RebuildResult result = runner.reindexArchived(false, progress -> {
+        });
+
+        assertThat(result.failed()).isEqualTo(1);
+        // 回退路径可能已删掉旧向量：签名必须复位为 null，启动自愈才会按原文重切
+        verify(archive).save(document.documentId(), document.text(), document.metadata(), null);
+        verify(archive, never()).markIndexed(anyString(), anyString());
+    }
+
+    @Test
+    void signatureResetFailureDoesNotMaskRebuildFailure() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        when(archive.isEnabled()).thenReturn(true);
+        ArchivedDocument document = new ArchivedDocument(
+                UUID.randomUUID().toString(), "归档正文", Map.of(), "test-signature", "t1");
+        stubArchive(archive, document);
+        doThrow(new IllegalStateException("write failed")).when(vectorStore).add(anyList());
+        doThrow(new IllegalStateException("archive read-only"))
+                .when(archive).save(anyString(), anyString(), any(), isNull());
+
+        RagRebuildRunner runner = runner(vectorStore, properties, archive);
+
+        // 复位签名自身失败只告警：原始重建失败必须照常计数并继续
+        RagService.RebuildResult result = runner.reindexArchived(false, progress -> {
+        });
+
+        assertThat(result.failed()).isEqualTo(1);
+        assertThat(result.aborted()).isFalse();
     }
 
     @Test

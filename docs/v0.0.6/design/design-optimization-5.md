@@ -113,6 +113,21 @@ WP1 正确性/数据安全 → WP2 结构与设计模式 → WP3 契约/文档 M
 - `ChunkGraph.expand`（无向）与 `expandFromCatalog`（只顺 links_to 正向）的差异已在 Javadoc 明示。
 - `TextWeights.fitChars` 契约恢复为 substring 等价（不要求 from 对齐；孤立代理按窄字符计权）。
 
+Task 14 收口阶段补充（最终整支复核逐项核对代码后补登记）：
+
+- `rag_query`/`rag_chat` 上下文预算不足（有命中但全部装不进 `max-context-chars`）时返回固定提示「检索到相关内容，但全部超出上下文预算；请调大 max-context-chars 或减小 max-chunk-chars。」，不再回退到 `empty-context-answer`（MCP 可见）。
+- `rag_set_tags` 写入归档的 `category` 统一小写；仅大小写变化的设置不再触发整篇重切（MCP 回执可见）。
+- `rag_edit_chunk` 把最后一个 chunk 替换为纯空白字符时不再整篇删除（仅替换为空串且全文为空才删除，与 `rag_delete` 一致），而是走普通重切，全空白时由切分校验报错。
+- `rag_edit_chunk` 的归档签名标记失败改为只告警（与 `rag_update` 同一路径），编辑仍返回成功回执并带当前 `chunkingSignature`。
+- `rag_cleanup_expired(dryRun=true)` 不再申请索引活动锁：重建或目录导入进行中也能返回真实统计，而不是 `skipped`（MCP 可见）。
+- `rag_task_cancel` 与终态转换竞争时不再把 `cancelRequested` 写进终态快照（`rag_task_status` 不再出现 completed + cancelRequested）。
+- 关停时已撤销写权限的任务直接落 `failed` 终态（error「重建任务已撤销写权限」）并清理 running 标记，不再依赖重启恢复兜底。
+- SQLite 后端的恢复宽限期不再被 Qdrant 的 gRPC deadline 抬高：`inFlightWriteTimeoutMs` 只在 Qdrant 后端计入 `request-timeout-ms`（内部行为，仅影响宽限期下限）。
+- 启动自动重切取锁后重新列归档，并对预检后已被删除（`find` 为空）的文档跳过而不是计为失败（内部行为，日志可见）。
+- `DocumentPointsPort.deletePoints` 对非规范 UUID 元素在两个后端都先抛 `IllegalArgumentException`，不会发生部分删除。
+- `rag_graph` 的标签摘要按码点截断（`TextTruncation.atCodePoint`）并保留代理对（MCP 可见）。
+- `maxTopK` 实际被硬上限 100 约束：`resolveTopK` 对请求值、`maxTopK` 与内部 `MAX_FETCH_TOPK` 取最小值，配置超过 100 不生效。
+
 ## 4. 影响面
 
 | 维度 | 影响 |
