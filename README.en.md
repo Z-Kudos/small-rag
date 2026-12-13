@@ -6,7 +6,7 @@ A **pure-text RAG retrieval** MCP service built on Spring AI: by default it only
 
 **v0.0.6 is the single-node lightweight, agent-editable, tag-aware edition**: on top of v0.0.5 (agents can browse, edit, and delete chunks), it adds dual-platform CI/CD, document tags with filtered retrieval, vector-data retention (TTL), and memory optimization.
 
-> **Upgrading from v0.0.5**: the chunking signature bumps to `v0.0.6-r4` (overlap unified to full-width equivalents; semantic signature includes the embedding model name and endpoint; length measurement now iterates code points and covers supplementary-plane CJK / Hangul Jamo widths); on first start archives under the current signature trigger a one-time full reindex (originals archived safely; longer for bigger corpora). Change embedding models / endpoints via the single `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` sources (both are part of the signature).
+> **Upgrading from v0.0.5**: the chunking signature bumps to `v0.0.6-r5` (on top of r4's full-width equivalents, semantic model name + endpoint, and code-point measurement, it fixes setext headings, trailing `#`, frontmatter continuation lines / flow sequences, heading-only documents, tail-block separators, word-boundary overlap, wide-char ranges and surrogate-pair clamping, and CJK/Latin spacing; the signature canonical string is escaped and the Qdrant namespace includes host:port); on first start archives under the current signature trigger a one-time full reindex (originals archived safely; longer for bigger corpora). Change embedding models / endpoints via the single `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` sources (both are part of the signature).
 
 
 ![Java](https://img.shields.io/badge/Java-25-orange)
@@ -184,7 +184,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `EMBEDDING_API_KEY` | falls back to `OPENAI_API_KEY`, then `demo-key` | Embedding key |
-| `EMBEDDING_BASE_URL` | falls back to `OPENAI_BASE_URL`, then `https://api.openai.com/v1` | Must include `/v1` |
+| `EMBEDDING_BASE_URL` | falls back to `OPENAI_BASE_URL`, then `https://api.openai.com/v1` | Must contain `/v1` as a path segment (`/v1beta`, `/v10` do not count) |
 | `EMBEDDING_MODEL` | falls back to `OPENAI_EMBEDDING_MODEL`, then `text-embedding-3-small` | Embedding model |
 | `EMBEDDING_DIMENSION` | falls back to `QDRANT_DIMENSION`, then `1536` | Must match model output |
 | `EMBEDDING_CONNECT_TIMEOUT_MS` | `10000` | Embedding HTTP connect timeout |
@@ -232,7 +232,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `RAG_RETENTION_MAX_DOCUMENTS_PER_RUN` | `200` | Max documents cleaned per run; `0` unbounded |
 | `RAG_RETENTION_DELETE_ARCHIVE` | `true` | Delete the original archive too; `false` deletes vectors only |
 | `CHAT_ENABLED` | `false` | Enable the optional `rag_chat` tool and the independent chat model |
-| `CHAT_BASE_URL` | empty | OpenAI-compatible chat endpoint (usually ending in `/v1`); required when enabled |
+| `CHAT_BASE_URL` | empty | OpenAI-compatible chat endpoint (`/v1` must be a path segment); required when enabled |
 | `CHAT_API_KEY` | empty | Chat key, injected via environment only; required when enabled |
 | `CHAT_MODEL` | empty | Chat model name; required when enabled |
 | `CHAT_TEMPERATURE` | `0.3` | Chat sampling temperature |
@@ -296,7 +296,7 @@ Disabled by default; behavior is identical to pure RAG. With `CHAT_ENABLED=true`
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `CHAT_ENABLED` | `false` | Enable `rag_chat` and the chat model |
-| `CHAT_BASE_URL` | empty | OpenAI-compatible chat endpoint (usually ending in `/v1`); required when enabled |
+| `CHAT_BASE_URL` | empty | OpenAI-compatible chat endpoint (`/v1` must be a path segment); required when enabled |
 | `CHAT_API_KEY` | empty | Chat key, injected via environment only; required when enabled |
 | `CHAT_MODEL` | empty | Chat model name; required when enabled |
 | `CHAT_TEMPERATURE` | `0.3` | Sampling temperature |
@@ -350,7 +350,7 @@ Changing strategy or sizes changes `ChunkingSignature`, so archived documents ar
 mvn test
 ```
 
-Unit tests do not require Qdrant or model credentials; there are currently 353 tests.
+Unit tests do not require Qdrant or model credentials; there are currently 549 tests.
 
 - Container E2E (requires Docker / Podman): `mvn verify -Pcontainer-it`. Testcontainers starts a real Qdrant and covers ingestion, retrieval, idempotent upserts, and orphan cleanup.
 - Default image is `qdrant/qdrant:latest`; override with `-Dsmallrag.qdrant.image=...`.

@@ -2,7 +2,7 @@
 title: v0.0.6 已知限制与风险
 status: draft
 version: 0.0.6
-updated: 2026-12-12
+updated: 2026-12-13
 owners: [zjk]
 template: docs/templates/design.md
 related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-retention.md]
@@ -40,7 +40,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 | T1 | Qdrant `tags` / `category` 无 payload 索引 | 数据量增大 | 过滤扫描成本上升 | 后续按需建 keyword payload index |
 | T2 | `tags` 过滤是“命中任一”，无 AND 语义 | 需同时命中多标签 | 结果偏宽 | 用 `category` 做单值精确约束 |
 | T3 | `rag_set_tags` 会整篇重切 | 修改标签 | 大文档有 EMBEDDING 耗时 | 低峰期操作；该路径为同步重切，不受重建任务看门狗保护 |
-| T4 | 旧归档元数据未含 `tags` 数组 | 从 v0.0.5 升级 | 需重切后才可过滤 | 签名升 v0.0.6-r4 触发一次全量重切 |
+| T4 | 旧归档元数据未含 `tags` 数组 | 从 v0.0.5 升级 | 需重切后才可过滤 | 签名升 v0.0.6-r5 触发一次全量重切 |
 
 ### 向量数据有效期
 
@@ -66,7 +66,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 | # | 限制 | 触发条件 | 影响 | 缓解 |
 | --- | --- | --- | --- | --- |
 | W1 | 单篇写门控已下沉服务层（租约 + `ownerThread` 线程绑定）；残余：直接调用服务层内部 API（或门控前已进入的复合操作）仍可能与重建并发 | 重建/清理进行中经非 MCP 途径写入 | 归档与向量分叉 | 生产入口已门控（`service-write:*` 快速失败）；内部调用须自觉遵循活动锁纪律 |
-| W2 | ~~语义切分签名含 Embedding 模型名但不含 endpoint~~ **已解决**（v0.0.6-r4：endpoint 入签名） | — | 换端点同样触发全量重切 | 模型名 / 端点分别经 `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` 单一来源配置 |
+| W2 | ~~语义切分签名含 Embedding 模型名但不含 endpoint~~ **已解决**（endpoint 已入签名） | — | 换端点同样触发全量重切 | 模型名 / 端点分别经 `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` 单一来源配置 |
 
 ### 可选 Chat 对话
 
@@ -85,5 +85,5 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 
 ## 5. 演进
 
-- Qdrant 标签字段建 payload 索引，降低过滤扫描成本。
+- Qdrant `doc_id` / `parent_id` / `heading_path` payload 索引已完成；`tags` / `category` 标签字段索引仍待规模增大后评估，以降低过滤扫描成本。
 - TTL 改用后端条件删除 + 分页枚举，降低逐文档调用开销。

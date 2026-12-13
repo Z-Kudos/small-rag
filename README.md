@@ -6,7 +6,7 @@
 
 **v0.0.6 是单机轻量 + 可编辑知识库 + 分类标签/有效期版**：在 v0.0.5（AGENT 可浏览、编辑、删除 chunk）基础上，补齐双平台 CI/CD、文档分类标签与过滤检索、向量数据有效期（TTL）与内存优化。
 
-> **从 v0.0.5 升级**：`ChunkingSignature` 升 `v0.0.6-r4`（overlap 统一为全宽当量、语义切分签名纳入 Embedding 模型名与 endpoint、长度度量改为按 code point 并补齐增补平面 CJK / 谚文 Jamo 宽度），升级后归档按当前签名触发一次全量重切（归档原文兜底，语料量越大重切越久）。切 Embedding 模型 / 端点请分别走 `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` 单一来源（两者均入签名）。
+> **从 v0.0.5 升级**：`ChunkingSignature` 升 `v0.0.6-r5`（在 r4 的全宽当量、SEMANTIC 模型名与 endpoint、code point 计量的基础上，修正 setext 标题、行尾 `#`、frontmatter 续行/flow 序列、纯标题文档、尾块分隔符、词边界 overlap、宽字符区间与代理对钳制、中英文拼接空格；签名 canonical 串转义，Qdrant 命名空间含 host:port），升级后归档按当前签名触发一次全量重切（归档原文兜底，语料量越大重切越久）。切 Embedding 模型 / 端点请分别走 `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` 单一来源（两者均入签名）。
 
 
 ![Java](https://img.shields.io/badge/Java-25-orange)
@@ -184,7 +184,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `EMBEDDING_API_KEY` | 回退 `OPENAI_API_KEY`，再回退 `demo-key` | Embedding 密钥 |
-| `EMBEDDING_BASE_URL` | 回退 `OPENAI_BASE_URL`，再回退 `https://api.openai.com/v1` | 必须含 `/v1` |
+| `EMBEDDING_BASE_URL` | 回退 `OPENAI_BASE_URL`，再回退 `https://api.openai.com/v1` | 必须含 `/v1` 路径段（`/v1beta`、`/v10` 不算） |
 | `EMBEDDING_MODEL` | 回退 `OPENAI_EMBEDDING_MODEL`，再回退 `text-embedding-3-small` | 向量模型 |
 | `EMBEDDING_DIMENSION` | 回退 `QDRANT_DIMENSION`，再回退 `1536` | 必须与模型输出一致 |
 | `EMBEDDING_CONNECT_TIMEOUT_MS` | `10000` | Embedding HTTP 建连超时 |
@@ -232,7 +232,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `RAG_RETENTION_MAX_DOCUMENTS_PER_RUN` | `200` | 单轮最多清理文档数；`0` 不限制 |
 | `RAG_RETENTION_DELETE_ARCHIVE` | `true` | 清理时是否同时删除原文归档；`false` 只删向量 |
 | `CHAT_ENABLED` | `false` | 是否启用可选 `rag_chat` 与独立 Chat 模型 |
-| `CHAT_BASE_URL` | 空 | OpenAI 兼容 Chat 端点（通常以 `/v1` 结尾）；启用时必填 |
+| `CHAT_BASE_URL` | 空 | OpenAI 兼容 Chat 端点（`/v1` 必须是路径段）；启用时必填 |
 | `CHAT_API_KEY` | 空 | Chat 密钥，仅经环境变量注入；启用时必填 |
 | `CHAT_MODEL` | 空 | 对话模型名；启用时必填 |
 | `CHAT_TEMPERATURE` | `0.3` | Chat 采样温度 |
@@ -296,7 +296,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `CHAT_ENABLED` | `false` | 是否启用 `rag_chat` 与 Chat 模型 |
-| `CHAT_BASE_URL` | 空 | OpenAI 兼容 Chat 端点（通常以 `/v1` 结尾）；启用时必填 |
+| `CHAT_BASE_URL` | 空 | OpenAI 兼容 Chat 端点（`/v1` 必须是路径段）；启用时必填 |
 | `CHAT_API_KEY` | 空 | Chat 密钥，仅经环境变量注入；启用时必填 |
 | `CHAT_MODEL` | 空 | 对话模型名；启用时必填 |
 | `CHAT_TEMPERATURE` | `0.3` | 采样温度 |
@@ -350,7 +350,7 @@ npx @modelcontextprotocol/inspector
 mvn test
 ```
 
-单测不依赖 Qdrant / 模型密钥；当前 353 个测试。
+单测不依赖 Qdrant / 模型密钥；当前 549 个测试。
 
 - 容器 E2E（需要 Docker / Podman）：`mvn verify -Pcontainer-it`。Testcontainers 启动真实 Qdrant，覆盖入库、检索、幂等 upsert 与孤儿清理。
 - 默认镜像 `qdrant/qdrant:latest`，可用 `-Dsmallrag.qdrant.image=...` 覆盖。

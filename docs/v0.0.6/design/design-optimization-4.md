@@ -1,6 +1,6 @@
 ---
 title: v0.0.6 设计优化第四轮：全量精读审计后的设计模式、健壮性与测试收口
-status: draft
+status: done
 version: 0.0.6
 updated: 2026-12-13
 owners: [zjk]
@@ -133,6 +133,22 @@ related: [docs/v0.0.6/design/design-optimization-3.md, docs/v0.0.6/plan.md, DEV-
 14. 归档摘要索引延迟落盘：进程崩溃时索引可能落后，但可从原文重建（F-3-2）。
 15. 熔断器统一后 Chat 与检索共享同一实现（配置与默认值不变，慢调用阈值 60s 保留并注明）。
 16. Chat 会话淘汰不再淘汰使用中的会话；同会话并发调用仍串行（F-9-2）。
+
+#### Task 22 收口阶段新增的可观察变化
+
+- MMR 排序：与已选集合的最大余弦取真实最大值（可为负）；无向量候选仍为 0（已知退化）；已选为空时为 0。
+- `rag_query` 上下文预算计入编号/来源/标题/分数 header 与换行（全宽当量）：同预算下可能装入更少片段，`maxContextChars` 更接近硬上限。
+- SQLite 过滤语义对齐 Qdrant：`IsNull` 只匹配缺失/null（空白串是普通值）；范围比较对缺失字段不命中、期望 null 不命中、数组字段任一元满足即命中。
+- `/v1` 判定改为路径段（`/v1beta`、`/v10` 不再通过），Embedding 与 Chat 共用。
+- Qdrant 数值配置启动校验（dimension>0、port 1..65535、超时>0）。
+- `rag_set_tags`：两参均缺省报参数错误；两参均无变化时不重切（回执计数取自 chunk 目录，重建窗口内可能瞬时 0/0）；清空 tags 删除键。
+- `rag_edit_chunk`：跨度定位优先从上一片段结束后查找；摘要按码点截断。
+- `cleanupOrphans` / `reindexAll()` / `rebuild()` 也走服务层写门控（可能返回“索引活动进行中”）。
+- Reindex：提交/续接后调用线程不再保留租约登记；活动锁被占用时恢复任务仍对启动流程可见；关停清理运行标记。
+- `embedAll` 维度不一致抛 `IllegalStateException`（不再静默逐句退化）。
+- Embedding 端点/模型与签名来源不一致时启动告警。
+- `IndexNamespaces`：SQLite 空路径在签名计算时失败；路径解析符号链接归一。
+- 归档摘要索引批量落盘（崩溃后从原文重建）；恢复宽限期按秒向上取整。
 
 ## 4. 影响面
 
