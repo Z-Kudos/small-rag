@@ -57,7 +57,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - 归档：`DocumentArchive` 按 `doc_id` 存原文；`.archive/index.json` 摘要索引；目录不可写时降级关闭自动重切。
 - SQLite 写路径：`SqliteVectorStore` 与 `SqliteDocumentPointsPort` 共享同一把进程内写锁（`SqliteVectorStoreConfig` 注入 `ReentrantLock`）；`SqliteSupport.open` 负责配置 PRAGMA（顺序 `busy_timeout` → `journal_mode=WAL`，并设 `synchronous=NORMAL`）并按数据库路径每进程只建一次 schema（内存库除外）。
 - Qdrant 集合初始化由 `QdrantCollectionManager.ensure()` 幂等完成：创建集合、维度校验、`doc_id` / `parent_id` / `heading_path` keyword payload 索引（已存在视为成功）；连接类失败由 daemon 每 30s 重试，维度不一致启动即 fail-fast；数值配置（dimension>0、port 1..65535、超时>0）启动校验。
-- `rag/` 核心拆分：`RagService` 保留公开门面与单篇写入口，`RagSearchService` 负责检索/父块展开/MMR，`ContextAssembler` 负责上下文拼装（预算计入编号/来源/标题/分数 header 与换行），`RagRebuildRunner` 负责重建与归档重切循环，`WriteGate` 负责服务层写门控。
+- `rag/` 核心拆分：`RagService` 保留公开门面与单篇写入口，`RagSearchService` 负责检索/父块展开/MMR，`ContextAssembler` 负责上下文拼装（预算计入编号/来源/标题/分数 header 与换行），`RagRebuildRunner` 负责重建与归档重切循环。
 - 值对象与批量：`ChunkSummary.metadata` 不可变防御拷贝；`ParentPoint` 向量入/出拷贝并按内容实现 equals/hashCode；Qdrant `scroll` 按 pointId 去重；`fetchParents` / `deletePoints` 按 500 分批，SQLite 多批删除同一事务。
 - SQLite 过滤对齐 Qdrant：`IsNull` 只匹配缺失/null（空白串是普通值）；范围比较对缺失字段不命中、期望 null 不命中、数组字段任一元满足即命中；检索 SQL 显式 `ORDER BY rowid`。
 - 包结构：`mcp/`、`config/`、`rag/`、`rag/archive/`、`rag/chunking/`、`rag/reindex/`、`rag/sources/`、`rag/metadata/`、`rag/retention/`、`rag/vectorstore/`、`rag/edit/`、`rag/graph/`。

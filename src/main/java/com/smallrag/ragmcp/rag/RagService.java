@@ -66,7 +66,7 @@ public class RagService {
     private final DocumentArchive documentArchive;
     private final DocumentPointsPort pointsPort;
     private final EmbeddingModel embeddingModel;
-    private final WriteGate writeGate;
+    private final IndexActivityGuard activity;
     private final ContextAssembler contextAssembler;
     private final RagSearchService searchService;
     private final RagRebuildRunner rebuildRunner;
@@ -90,7 +90,7 @@ public class RagService {
         this.documentArchive = documentArchive;
         this.pointsPort = pointsPort;
         this.embeddingModel = embeddingModel;
-        this.writeGate = new WriteGate(activity);
+        this.activity = activity;
         this.contextAssembler = new ContextAssembler(properties);
         this.searchService = new RagSearchService(vectorStore, properties, queryBreaker,
                 knowledgeBaseProbe, chunkingService, pointsPort, embeddingModel);
@@ -195,7 +195,7 @@ public class RagService {
     public IngestResult ingest(String text, Map<String, String> metadata) {
         // 廉价参数校验先于门控：非法参数不应因他线程持锁而被报成“索引活动进行中”
         requireText(text);
-        IndexActivityGuard.Lease lease = writeGate.acquire("ingest");
+        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("ingest");
         try {
             String documentId = UUID.randomUUID().toString();
             Map<String, String> businessMetadata = withoutRetentionMarkers(metadata);
@@ -219,7 +219,7 @@ public class RagService {
                 throw e;
             }
         } finally {
-            writeGate.release(lease);
+            activity.releaseServiceWrite(lease);
         }
     }
 
@@ -239,11 +239,11 @@ public class RagService {
         // 廉价参数校验先于门控（私有重载内仍会再校验一次，保持内部调用一致）
         requireDocumentId(documentId);
         requireText(text);
-        IndexActivityGuard.Lease lease = writeGate.acquire("reindex");
+        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("reindex");
         try {
             return reindex(documentId, text, metadata, ReindexListener.NOOP);
         } finally {
-            writeGate.release(lease);
+            activity.releaseServiceWrite(lease);
         }
     }
 
@@ -296,11 +296,11 @@ public class RagService {
      * @throws IllegalStateException 任一步失败时
      */
     public CleanupResult cleanupOrphans() {
-        IndexActivityGuard.Lease lease = writeGate.acquire("cleanup-orphans");
+        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("cleanup-orphans");
         try {
             return pointsPort.cleanupOrphans();
         } finally {
-            writeGate.release(lease);
+            activity.releaseServiceWrite(lease);
         }
     }
 
@@ -330,7 +330,7 @@ public class RagService {
         // 廉价参数校验先于门控
         requireDocumentId(documentId);
         requireText(text);
-        IndexActivityGuard.Lease lease = writeGate.acquire("upsert");
+        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("upsert");
         try {
             requireArchiveEnabled();
 
@@ -347,7 +347,7 @@ public class RagService {
                     documentId, result.chunkCount(), existing == null);
             return result;
         } finally {
-            writeGate.release(lease);
+            activity.releaseServiceWrite(lease);
         }
     }
 
@@ -363,7 +363,7 @@ public class RagService {
         // 廉价参数校验先于门控
         requireDocumentId(documentId);
         requireText(text);
-        IndexActivityGuard.Lease lease = writeGate.acquire("update");
+        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("update");
         try {
             requireArchiveEnabled();
 
@@ -379,7 +379,7 @@ public class RagService {
             log.info("文档已更新: docId={}, chunks={}", documentId, result.chunkCount());
             return result;
         } finally {
-            writeGate.release(lease);
+            activity.releaseServiceWrite(lease);
         }
     }
 
@@ -392,7 +392,7 @@ public class RagService {
     public DeleteResult delete(String documentId) {
         // 廉价参数校验先于门控
         requireDocumentId(documentId);
-        IndexActivityGuard.Lease lease = writeGate.acquire("delete");
+        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("delete");
         try {
             vectorStore.delete(new FilterExpressionBuilder().eq("doc_id", documentId).build());
             boolean archiveEnabled = documentArchive.isEnabled();
@@ -409,7 +409,7 @@ public class RagService {
             log.info("文档已删除: docId={}, archiveStatus={}", documentId, archiveStatus);
             return new DeleteResult(documentExisted, archiveStatus);
         } finally {
-            writeGate.release(lease);
+            activity.releaseServiceWrite(lease);
         }
     }
 
@@ -423,7 +423,7 @@ public class RagService {
     public IngestResult reindexDocument(String documentId) {
         // 廉价参数校验先于门控
         requireDocumentId(documentId);
-        IndexActivityGuard.Lease lease = writeGate.acquire("reindex-document");
+        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("reindex-document");
         try {
             requireArchiveEnabled();
             ArchivedDocument document = documentArchive.find(documentId)
@@ -438,7 +438,7 @@ public class RagService {
                 throw e;
             }
         } finally {
-            writeGate.release(lease);
+            activity.releaseServiceWrite(lease);
         }
     }
 
@@ -460,11 +460,11 @@ public class RagService {
      * 手动重建全部已归档文档的向量；不会清理归档之外的残留片段。
      */
     public RebuildResult reindexAll() {
-        IndexActivityGuard.Lease lease = writeGate.acquire("reindex-all");
+        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("reindex-all");
         try {
             return rebuildRunner.reindexAll();
         } finally {
-            writeGate.release(lease);
+            activity.releaseServiceWrite(lease);
         }
     }
 
@@ -474,11 +474,11 @@ public class RagService {
      * <p>没有归档文档时拒绝执行，避免误清空知识库。
      */
     public RebuildResult rebuild() {
-        IndexActivityGuard.Lease lease = writeGate.acquire("rebuild");
+        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("rebuild");
         try {
             return rebuildRunner.rebuild();
         } finally {
-            writeGate.release(lease);
+            activity.releaseServiceWrite(lease);
         }
     }
 

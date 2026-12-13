@@ -119,8 +119,7 @@ public class ChunkEditService {
     }
 
     /**
-     * 写入门控：委托 {@link IndexActivityGuard#acquireServiceWrite(String)}，
-     * 与 RagService 的 WriteGate 共用同一协议。
+     * 写入门控：委托 {@link IndexActivityGuard#acquireServiceWrite(String)}。
      *
      * @param kind 写入类型
      * @return 本次获取的租约；嵌套写入时为 null

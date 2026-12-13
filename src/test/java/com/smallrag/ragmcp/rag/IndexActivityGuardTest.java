@@ -4,10 +4,13 @@ import com.smallrag.ragmcp.rag.IndexActivityGuard.Lease;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class IndexActivityGuardTest {
 
@@ -161,5 +164,55 @@ class IndexActivityGuardTest {
         assertThat(guard.isHeldByCurrentThread()).isFalse();
         Lease next = guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
         assertThat(guard.release(next)).isTrue();
+    }
+
+    @Test
+    void serviceWriteWhenFreeHoldsLeaseUntilReleased() {
+        Lease lease = guard.acquireServiceWrite("ingest");
+
+        assertThat(lease).isNotNull();
+        assertThat(guard.isHeldByCurrentThread()).isTrue();
+        assertThat(guard.owner()).contains("service-write:ingest");
+
+        guard.releaseServiceWrite(lease);
+
+        assertThat(guard.isHeldByCurrentThread()).isFalse();
+        assertThat(guard.owner()).isEmpty();
+    }
+
+    @Test
+    void serviceWriteRejectedWhenAnotherThreadHoldsLease() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        Lease lease;
+        try {
+            lease = executor.submit(() -> guard.tryAcquire(IndexActivityGuard.reindex("task-1"))
+                    .orElseThrow()).get(5, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+
+        try {
+            assertThatThrownBy(() -> guard.acquireServiceWrite("ingest"))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("索引活动进行中（reindex:task-1），请稍后重试");
+        } finally {
+            guard.release(lease);
+        }
+    }
+
+    @Test
+    void nestedServiceWriteReusesOuterLeaseWithoutReleasingIt() {
+        Lease outer = guard.tryAcquire(IndexActivityGuard.reindex("task-1")).orElseThrow();
+
+        try {
+            Lease nested = guard.acquireServiceWrite("ingest");
+
+            assertThat(nested).isNull();
+            guard.releaseServiceWrite(nested);
+            assertThat(guard.isHeldByCurrentThread()).isTrue();
+            assertThat(guard.owner()).contains(IndexActivityGuard.reindex("task-1"));
+        } finally {
+            guard.release(outer);
+        }
     }
 }
