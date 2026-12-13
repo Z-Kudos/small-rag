@@ -21,6 +21,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
@@ -288,6 +289,47 @@ class RagSearchServiceTest {
 
         assertThat(service.search("  ", 3, true, null, null)).isEmpty();
         verifyNoInteractions(vectorStore);
+    }
+
+    @Test
+    void fetchTopKDoesNotOverflowAndStaysWithinInternalCap() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.FIXED);
+        properties.setMaxTopK(Integer.MAX_VALUE);
+        properties.setMmrLambda(0.5);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(
+                plainHit("甲", 0.9), plainHit("乙", 0.8)));
+        RagSearchService service = searchService(vectorStore, properties,
+                new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+
+        service.search("问题", Integer.MAX_VALUE, true, null, null);
+
+        ArgumentCaptor<SearchRequest> request = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(vectorStore).similaritySearch(request.capture());
+        // requestedTopK * 倍数不得溢出为负值，也不得超过内部候选硬上限
+        assertThat(request.getValue().getTopK()).isPositive().isLessThanOrEqualTo(100);
+    }
+
+    @Test
+    void mmrEmbeddingFailureReturnsImmutableCopyInsteadOfSubListView() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        EmbeddingModel embeddingModel = mock(EmbeddingModel.class);
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.FIXED);
+        properties.setMmrLambda(0.5);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(
+                new ArrayList<>(List.of(plainHit("甲", 0.95), plainHit("乙", 0.94), plainHit("丙", 0.90))));
+        when(embeddingModel.embed(anyList())).thenThrow(new IllegalStateException("embedding down"));
+        RagSearchService service = searchService(vectorStore, properties,
+                new FakeDocumentPointsPort(), embeddingModel);
+
+        List<Document> results = service.search("问题", 2, true, null, null);
+
+        assertThat(results).extracting(Document::getText).containsExactly("甲", "乙");
+        // 回退返回值必须与其它分支一致是不可变副本：subList 视图可被调用方修改且持有整个 backing list
+        assertThatThrownBy(() -> results.add(plainHit("丁", 0.1)))
+                .isInstanceOf(UnsupportedOperationException.class);
     }
 
     private static Document childHit(String parentId, String text, double score) {

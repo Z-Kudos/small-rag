@@ -71,9 +71,11 @@ public class IndexActivityGuard {
          * 同一租约的登记，也会因所有者线程不符而不再被判定为持有者。
          *
          * <p>顺序有意为“先登记、后发布”：{@link #isHeldByCurrentThread()} 同时要求
-         * ThreadLocal 指向现役租约且 {@code ownerThread} 是当前线程。若先发布
-         * {@code ownerThread} 再登记，就会出现 ownerThread 已指向 worker、而 worker
-         * 尚未登记的窗口，worker 在该窗口内会被误判为未持有。
+         * ThreadLocal 指向现役租约且 {@code ownerThread} 是当前线程。先登记可保证移交
+         * 期间旧 owner（若仍登记）至少还被识别为持有者，不会出现“没有任何线程持有”
+         * 的窗口而让嵌套写入被误拒；worker 自身在方法返回后两条条件都满足。
+         * 若先发布 {@code ownerThread}，旧 owner 会在 worker 尚未登记时立刻失去资格，
+         * 窗口内反而无人持有。
          */
         public void transferToCurrentThread() {
             guard.current.set(this);

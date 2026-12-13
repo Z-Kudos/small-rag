@@ -62,6 +62,10 @@ final class OversizedBlockSplitter {
         if (budget <= 0) {
             return splitLines(text, maxChars);
         }
+        if (budget < 1) {
+            // 预算不足 1 个当量时硬切必然超出小数预算：改用完整上限按行切分
+            return splitLines(text, maxChars);
+        }
         List<String> groups = groupLines(Arrays.asList(lines).subList(2, lines.length), budget);
         List<String> pieces = new ArrayList<>(groups.size());
         for (String group : groups) {
@@ -91,6 +95,10 @@ final class OversizedBlockSplitter {
         if (budget <= 0) {
             return splitLines(text, maxChars);
         }
+        if (budget < 1) {
+            // 预算不足 1 个当量时硬切必然超出小数预算：改用完整上限按行切分
+            return splitLines(text, maxChars);
+        }
         List<String> groups = groupLines(
                 Arrays.asList(lines).subList(1, lines.length - 1), budget);
         List<String> pieces = new ArrayList<>(groups.size());
@@ -116,6 +124,10 @@ final class OversizedBlockSplitter {
         }
         double budget = maxChars - 1.5;
         if (budget <= 0) {
+            return splitLines(text, maxChars);
+        }
+        if (budget < 1) {
+            // 预算不足 1 个当量时硬切必然超出小数预算：改用完整上限按行切分
             return splitLines(text, maxChars);
         }
         List<String> groups = groupLines(

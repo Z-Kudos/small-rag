@@ -459,4 +459,51 @@ class RagRebuildRunnerTest {
                 .isInstanceOf(ReindexRevokedException.class);
         verify(vectorStore, times(1)).add(anyList());
     }
+
+    @Test
+    void rebuildFailsInsteadOfReportingCompletedWhenArchiveDisappearsAfterClear() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        when(archive.isEnabled()).thenReturn(true);
+        String documentId = UUID.randomUUID().toString();
+        ArchivedDocument document = new ArchivedDocument(
+                documentId, "归档正文", Map.of(), "sig", "t1");
+        // 预检时归档非空（且可读），清空向量库后归档列表变为空
+        when(archive.listSummaries()).thenReturn(
+                List.of(ArchivedDocumentSummary.of(document)), List.of());
+        when(archive.find(documentId)).thenReturn(Optional.of(document));
+
+        RagRebuildRunner runner = runner(vectorStore, properties, archive);
+
+        // 向量已清空而归档又读不到：必须报错而不是 COMPLETED（否则任务显示成功但知识库为空）
+        assertThatThrownBy(() -> runner.reindexArchived(true, progress -> {
+        }))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("归档");
+    }
+
+    @Test
+    void markIndexedFailureDoesNotCountDocumentAsFailed() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        when(archive.isEnabled()).thenReturn(true);
+        ArchivedDocument document = new ArchivedDocument(
+                UUID.randomUUID().toString(), "归档正文", Map.of(), "sig", "t1");
+        stubArchive(archive, document);
+        doThrow(new IllegalStateException("archive read-only"))
+                .when(archive).markIndexed(anyString(), anyString());
+
+        RagRebuildRunner runner = runner(vectorStore, properties, archive);
+
+        RagService.RebuildResult result = runner.reindexArchived(false, progress -> {
+        });
+
+        // 向量已成功写入：归档签名失败只应告警（启动自愈会重切），不能计为文档失败
+        assertThat(result.succeeded()).isEqualTo(1);
+        assertThat(result.failed()).isZero();
+        assertThat(result.aborted()).isFalse();
+        verify(vectorStore).add(anyList());
+    }
 }

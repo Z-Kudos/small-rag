@@ -12,7 +12,7 @@ import java.util.function.Supplier;
 /**
  * 通用 Resilience4j 熔断器封装：检索与对话共用同一套配置装配、直通与诊断语义。
  *
- * <p>连续失败或慢调用达到阈值后打开熔断，后续调用快速失败，避免请求线程被慢调用占满。
+ * <p>滑动窗口内的失败率或慢调用率达到阈值后打开熔断，后续调用快速失败，避免请求线程被慢调用占满。
  * 被拒绝的调用由构造时注入的工厂翻译成调用方的领域异常（检索
  * {@link QueryUnavailableException}、对话 {@code ChatUnavailableException}），熔断本身不感知业务。
  * 配置关闭时退化为直接调用，保持单机部署的简单行为。

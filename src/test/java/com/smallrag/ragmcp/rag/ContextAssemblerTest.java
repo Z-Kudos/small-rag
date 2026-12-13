@@ -1,6 +1,7 @@
 package com.smallrag.ragmcp.rag;
 
 import com.smallrag.ragmcp.config.RagProperties;
+import com.smallrag.ragmcp.rag.chunking.TextWeights;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.document.Document;
 
@@ -80,8 +81,20 @@ class ContextAssemblerTest {
                 .metadata(Map.of("source", "很长的来源名称"))
                 .build();
 
-        // header（来源等）同样占用预算：只按正文计权时这里会错误地装入
+        // header（来源等）同样占用预算：只按正文计权时这里会错误地装入；
+        // 有命中但装不进预算时不能伪装成“没有相关内容”
         assertThat(new ContextAssembler(properties).buildContext(List.of(document)))
+                .isEqualTo(ContextAssembler.BUDGET_EXCEEDED_ANSWER);
+    }
+
+    @Test
+    void noDocumentsStillReturnsEmptyContextAnswer() {
+        RagProperties properties = new RagProperties();
+
+        assertThat(new ContextAssembler(properties).buildContext(List.of()))
+                .isEqualTo(properties.getEmptyContextAnswer());
+        // 只有空白片段等同于没有可装入的内容，而不是预算不足
+        assertThat(new ContextAssembler(properties).buildContext(List.of(document("   ", null))))
                 .isEqualTo(properties.getEmptyContextAnswer());
     }
 
@@ -116,9 +129,30 @@ class ContextAssemblerTest {
         assertThat(new ContextAssembler(properties).buildContext(List.of(doc)))
                 .isEqualTo("[1] abc\n");
 
-        // 少 1 个当量则装不下：回退空上下文提示
+        // 少 1 个当量则装不下：返回预算不足提示，而不是“没有检索到内容”
         properties.setMaxContextChars(1);
         assertThat(new ContextAssembler(properties).buildContext(List.of(doc)))
-                .isEqualTo(properties.getEmptyContextAnswer());
+                .isEqualTo(ContextAssembler.BUDGET_EXCEEDED_ANSWER);
+    }
+
+    @Test
+    void truncationNeverExceedsTinyMaxChunkChars() {
+        for (int maxChunkChars : new int[] {1, 2, 3}) {
+            RagProperties properties = new RagProperties();
+            properties.setMaxChunkChars(maxChunkChars);
+
+            String context = new ContextAssembler(properties).buildContext(List.of(
+                    document("前".repeat(10) + "目标锚点" + "后".repeat(10), "目标锚点"),
+                    document("字".repeat(40), null)));
+
+            assertThat(context.lines()).as("maxChunkChars=%s", maxChunkChars).isNotEmpty()
+                    .allSatisfy(line -> {
+                        String body = line.substring(line.indexOf("] ") + 2);
+                        // 省略号同样计权：极小上限下也不能同时塞入两个省略号与超量正文
+                        assertThat(TextWeights.weight(body))
+                                .as("maxChunkChars=%s, body=%s", maxChunkChars, body)
+                                .isLessThanOrEqualTo(maxChunkChars);
+                    });
+        }
     }
 }

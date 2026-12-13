@@ -7,8 +7,8 @@ import org.springframework.stereotype.Component;
 /**
  * 检索路径熔断器（单机版）：{@link ResilientCallBreaker} 的检索配置。
  *
- * <p>只包住 {@code rag_search} / {@code rag_query} 的检索调用（Embedding + Qdrant）。
- * 连续失败或慢调用达到阈值后打开熔断，后续请求快速失败，避免线程被慢调用占满；
+ * <p>只包住 {@code rag_search} / {@code rag_query} 的检索调用（Embedding + 向量库查询）。
+ * 滑动窗口内的失败率或慢调用率达到阈值后打开熔断，后续请求快速失败，避免线程被慢调用占满；
  * 入库与重建不经过这里，仍按原有的重试/续接策略处理。熔断打开时抛
  * {@link QueryUnavailableException}。
  *

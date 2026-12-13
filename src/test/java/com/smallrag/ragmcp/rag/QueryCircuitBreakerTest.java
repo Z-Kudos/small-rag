@@ -77,7 +77,8 @@ class QueryCircuitBreakerTest {
     @Test
     void slowCallsOpenBreaker() {
         RagProperties.QueryBreaker properties = config(true);
-        properties.setSlowCallDurationThreshold(Duration.ofMillis(50));
+        // 阈值 10ms、实际耗时 100ms：留足余量，避免高负载 CI 上“不够慢”导致抖动
+        properties.setSlowCallDurationThreshold(Duration.ofMillis(10));
         properties.setSlowCallRateThreshold(100f);
         QueryCircuitBreaker breaker = new QueryCircuitBreaker(properties);
 
@@ -136,7 +137,7 @@ class QueryCircuitBreakerTest {
     private static java.util.function.Supplier<String> slow(String value) {
         return () -> {
             try {
-                Thread.sleep(80);
+                Thread.sleep(100);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

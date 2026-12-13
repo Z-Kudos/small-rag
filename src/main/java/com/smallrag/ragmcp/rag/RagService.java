@@ -231,7 +231,7 @@ public class RagService {
      * @param documentId 原文档 id
      * @param text       原始全文
      * @param metadata   入库时的业务元数据
-     * @return 重切后的片段数
+     * @return 重切结果（文档 id、子块数、父块数）
      */
     public IngestResult reindex(String documentId, String text, Map<String, String> metadata) {
         // 廉价参数校验先于门控
@@ -459,18 +459,27 @@ public class RagService {
      * <p>先校验归档非空（避免误清空），再执行清空（如需），随后重新读取归档列表，
      * 尽量收窄“清空后、重建前”新入库文档被漏掉的时间窗。
      *
+     * <p>与其它公共写入口一致，本方法自行获取索引活动租约；重建任务线程已持有租约时
+     * 作为嵌套写入复用（{@link IndexActivityGuard#acquireServiceWrite(String)}）。
+     *
      * @param clearFirst 是否先清空当前集合中由本服务写入的片段
      * @param listener   进度回调；为 null 时忽略
      * @return 重建统计
      */
     public RebuildResult reindexArchived(boolean clearFirst, ReindexListener listener) {
-        return rebuildRunner.reindexArchived(clearFirst, listener);
+        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("reindex-archived");
+        try {
+            return rebuildRunner.reindexArchived(clearFirst, listener);
+        } finally {
+            activity.releaseServiceWrite(lease);
+        }
     }
 
     /**
      * 按归档重建全部文档；{@code skipDocumentIds} 中的文档视为已完成，直接跳过。
      *
-     * <p>重启续接时使用：不重新清空，只补做上次未完成的文档。
+     * <p>重启续接时使用：不重新清空，只补做上次未完成的文档。与
+     * {@link #reindexArchived(boolean, ReindexListener)} 一样自行获取索引活动租约。
      *
      * @param clearFirst      是否先清空当前集合中由本服务写入的片段
      * @param listener        进度回调；为 null 时忽略
@@ -479,7 +488,12 @@ public class RagService {
      */
     public RebuildResult reindexArchived(boolean clearFirst, ReindexListener listener,
             Set<String> skipDocumentIds) {
-        return rebuildRunner.reindexArchived(clearFirst, listener, skipDocumentIds);
+        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("reindex-archived");
+        try {
+            return rebuildRunner.reindexArchived(clearFirst, listener, skipDocumentIds);
+        } finally {
+            activity.releaseServiceWrite(lease);
+        }
     }
 
     private void markIndexedQuietly(String documentId) {
@@ -631,11 +645,5 @@ public class RagService {
      * @param aborted   是否因连续失败而中止
      */
     public record RebuildResult(int total, int succeeded, int failed, boolean aborted) {
-    }
-
-    /**
-     * MMR 候选：文档 + 参与多样性计算的向量（可为 null）+ 相关性分数。
-     */
-    private record Candidate(Document document, float[] vector, double score) {
     }
 }

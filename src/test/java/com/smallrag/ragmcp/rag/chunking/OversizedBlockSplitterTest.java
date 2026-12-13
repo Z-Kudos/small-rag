@@ -100,4 +100,18 @@ class OversizedBlockSplitterTest {
                 .toList();
         assertThat(String.join("\n", groups)).isEqualTo(expectedInner);
     }
+
+    @Test
+    void fractionalBudgetBelowOneStillRespectsMaxChars() {
+        // 预算 = maxChars - 围栏开销 = 0.5（0 < budget < 1）：硬切至少 1 个当量，
+        // 旧实现会产出权重 2.5 > 2 的片段
+        String oversized = "$$\n" + "字".repeat(3) + "\n$$";
+        assertThat(TextWeights.weight(oversized)).isGreaterThan(2);
+
+        List<String> pieces = OversizedBlockSplitter.split(
+                new Block(BlockType.MATH, oversized, 0, null), 2, 0);
+
+        assertThat(pieces).isNotEmpty().allSatisfy(piece ->
+                assertThat(TextWeights.weight(piece)).isLessThanOrEqualTo(2));
+    }
 }

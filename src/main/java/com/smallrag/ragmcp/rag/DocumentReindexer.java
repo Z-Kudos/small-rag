@@ -118,7 +118,8 @@ class DocumentReindexer {
             ChunkingService.ChunkingResult chunked) {
         List<TextChunk> chunks = chunked.chunks();
         if (chunks.isEmpty()) {
-            throw new IllegalArgumentException("text 不能为空");
+            // 文本已在入口通过 requireText：这里为空是切分器/配置没有产出，不是入参为空
+            throw new IllegalArgumentException("切分结果为空，请检查文本内容或切分配置");
         }
         String ingestedAt = Instant.now().toString();
         String signature = currentSignature();

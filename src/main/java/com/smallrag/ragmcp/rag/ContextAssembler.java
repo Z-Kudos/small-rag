@@ -18,6 +18,13 @@ import java.util.Locale;
  */
 class ContextAssembler {
 
+    /**
+     * 有命中但全部装不进上下文预算时的提示：与“没有检索到内容”区分开，
+     * 避免把预算不足误导成需要重新入库。
+     */
+    static final String BUDGET_EXCEEDED_ANSWER =
+            "检索到相关内容，但全部超出上下文预算；请调大 max-context-chars 或减小 max-chunk-chars。";
+
     private final RagProperties properties;
 
     ContextAssembler(RagProperties properties) {
@@ -28,7 +35,9 @@ class ContextAssembler {
      * 把检索命中的分块拼装成带编号、来源与相似度的上下文文本。
      *
      * <p>供 {@code rag_query} 与对话服务共用：按全宽字符当量预算截断（正文与
-     * 编号/来源/标题/分数 header 都计权），全部片段都装不进预算时回退固定提示。
+     * 编号/来源/标题/分数 header 都计权）。没有可装入的命中时区分两种回退：
+     * 有内容但全部超预算返回 {@link #BUDGET_EXCEEDED_ANSWER}，确实没有内容才返回
+     * {@code empty-context-answer}。
      *
      * @param documents 检索命中的分块，按相似度降序
      * @return 上下文文本
@@ -40,6 +49,7 @@ class ContextAssembler {
         StringBuilder context = new StringBuilder();
         double contextWeight = 0d;
         int index = 1;
+        boolean skippedForBudget = false;
         for (Document document : documents) {
             String text = document.getText();
             if (text == null || text.isBlank()) {
@@ -68,14 +78,19 @@ class ContextAssembler {
             double entryWeight = TextWeights.weight(header.toString()) + textWeight + TextWeights.weight("\n");
             if (contextWeight + entryWeight > maxContextChars) {
                 // 预算不足时跳过当前片段，继续尝试装载后续更短的片段
+                skippedForBudget = true;
                 continue;
             }
             contextWeight += entryWeight;
             context.append(header).append(text).append('\n');
             index++;
         }
-        // 全部命中都装不进预算（如 maxContextChars < maxChunkChars）时回退友好提示，而非空串
-        return context.isEmpty() ? properties.getEmptyContextAnswer() : context.toString();
+        if (!context.isEmpty()) {
+            return context.toString();
+        }
+        // 有命中但全部装不进预算（如 maxContextChars < maxChunkChars）与“没有检索到内容”
+        // 是两种不同状态：前者提示调整预算，不能误导用户重新入库
+        return skippedForBudget ? BUDGET_EXCEEDED_ANSWER : properties.getEmptyContextAnswer();
     }
 
     /**
@@ -91,13 +106,22 @@ class ContextAssembler {
         String anchor = anchorObj == null ? null : String.valueOf(anchorObj);
         int[] located = locateAnchor(text, anchor);
         if (located == null) {
-            // 头部截断：保留权重预算内的前缀
-            return text.substring(0, TextWeights.fitChars(text, Math.max(1, maxChars - 1))) + "…";
+            // 头部截断：省略号同样计权，极小预算下宁可不放正文也不能超限
+            double ellipsis = TextWeights.weight("…");
+            int keep = TextWeights.fitChars(text, Math.max(0d, maxChars - ellipsis));
+            if (keep == 0) {
+                return text.substring(0, TextWeights.fitChars(text, maxChars));
+            }
+            return text.substring(0, keep) + "…";
         }
         int anchorIndex = located[0];
 
         // 内容预算扣掉可能出现的省略号，保证结果不超过 maxChars（全宽字符当量）
-        double budget = Math.max(1, maxChars - 2);
+        double budget = Math.max(0d, maxChars - 2);
+        if (budget <= 0d) {
+            // 预算连省略号都放不下时，优先保留锚点内容本身
+            return anchor.substring(0, TextWeights.fitChars(anchor, maxChars));
+        }
         // fallback 只匹配到锚点头部时，实际可用锚点长度不得超过命中长度
         int anchorLen = Math.min(located[1], TextWeights.fitChars(anchor, budget));
         double anchorWeight = TextWeights.weight(anchor.substring(0, anchorLen));

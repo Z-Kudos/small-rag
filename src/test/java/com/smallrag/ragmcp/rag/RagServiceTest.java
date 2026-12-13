@@ -408,6 +408,8 @@ class RagServiceTest {
         assertThatThrownBy(() -> service.ingest("hello", null))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("qdrant down");
+        // 入库可能已部分写入：回滚必须同时清理该文档的残留向量，而不只是删归档
+        verify(vectorStore).delete(any(Filter.Expression.class));
         verify(archive).delete(anyString());
     }
 
@@ -504,6 +506,10 @@ class RagServiceTest {
                     .hasMessageContaining(IndexActivityGuard.SOURCES);
             assertThatThrownBy(service::rebuild).isInstanceOf(IllegalStateException.class);
             assertThatThrownBy(service::cleanupOrphans).isInstanceOf(IllegalStateException.class);
+            // 归档重建同样是复合写入入口：不能绕过活动锁直接并发写
+            assertThatThrownBy(() -> service.reindexArchived(false, null))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining(IndexActivityGuard.SOURCES);
         } finally {
             release.countDown();
             holder.join(5000);
@@ -702,7 +708,7 @@ class RagServiceTest {
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(document));
         RagService service = newService(vectorStore, properties).build();
 
-        assertThat(service.query("任意问题", 3)).isEqualTo(properties.getEmptyContextAnswer());
+        assertThat(service.query("任意问题", 3)).isEqualTo(ContextAssembler.BUDGET_EXCEEDED_ANSWER);
     }
 
     @Test
@@ -786,7 +792,23 @@ class RagServiceTest {
         RagService.IngestResult result = service.reindexDocument(docId);
 
         assertThat(result.documentId()).isEqualTo(docId);
-        verify(vectorStore, times(2)).add(anyList());
+        // 回退路径必须严格“先删旧、再写、失败后重试写”，顺序错乱会留下新旧混合态
+        var ordered = inOrder(vectorStore);
+        ordered.verify(vectorStore).delete(any(Filter.Expression.class));
+        ordered.verify(vectorStore, times(2)).add(anyList());
+    }
+
+    @Test
+    void emptyChunkingResultReportsChunkingCauseInsteadOfBlankText() {
+        DocumentReindexer reindexer = new DocumentReindexer(mock(VectorStore.class),
+                chunkingService(new RagProperties()), new FakeDocumentPointsPort(), () -> "sig");
+
+        // 文本已通过 requireText：切分结果为空是切分器/配置问题，不能再报“text 不能为空”
+        assertThatThrownBy(() -> reindexer.buildDocuments(UUID.randomUUID().toString(), Map.of(),
+                new ChunkingService.ChunkingResult(List.of(), List.of(), 0)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("切分结果为空")
+                .hasMessageNotContaining("text 不能为空");
     }
 
     @Test

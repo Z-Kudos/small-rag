@@ -11,7 +11,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
 
-import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -111,7 +111,7 @@ class RagRebuildRunner {
             DocumentReindexer.requireWritable(progress, "清空向量库");
             // 清空不可逆：先逐篇确认归档全文仍可读，损坏文档的向量被清掉后无法重建。
             // 摘要索引会静默跳过损坏文件，因此先直接扫描文件校验，再核对摘要条目。
-            List<String> unreadable = new ArrayList<>(documentArchive.verifyAllReadable());
+            Set<String> unreadable = new HashSet<>(documentArchive.verifyAllReadable());
             for (ArchivedDocumentSummary summary : documentArchive.listSummaries()) {
                 if (progress.isCancelled()) {
                     progress.onProgress(new ReindexProgress(
@@ -141,6 +141,10 @@ class RagRebuildRunner {
         List<ArchivedDocumentSummary> documents = documentArchive.listSummaries();
         int total = documents.size();
         if (total == 0) {
+            if (clearFirst) {
+                // 预检时归档非空，清空向量库后却读不到文档：任务不能假装 COMPLETED
+                throw new IllegalStateException("清空向量库后归档列表为空，拒绝报告重建完成");
+            }
             progress.onProgress(new ReindexProgress(
                     ReindexProgress.Stage.COMPLETED, 0, 0, 0, 0, null, false));
             return new RagService.RebuildResult(0, 0, 0, false);
@@ -176,7 +180,13 @@ class RagRebuildRunner {
                 ArchivedDocument document = documentArchive.find(documentId)
                         .orElseThrow(() -> new IllegalStateException("归档文档不存在: " + documentId));
                 reindexer.reindex(documentId, document.text(), document.metadata(), progress);
-                documentArchive.markIndexed(documentId, currentSignature);
+                try {
+                    documentArchive.markIndexed(documentId, currentSignature);
+                } catch (RuntimeException e) {
+                    // 向量已写入：签名失败只影响下次启动是否重切，不应计为文档失败或中止任务
+                    log.warn("重建后归档签名更新失败，将在下次启动重新切分: docId={}, 原因={}",
+                            documentId, e.toString());
+                }
                 succeeded++;
                 consecutiveFailures = 0;
                 progress.onDocumentFinished(documentId, true);

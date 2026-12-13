@@ -41,7 +41,8 @@ class RagSearchService {
     private static final int CANDIDATE_MULTIPLIER = 4;
 
     /**
-     * 内部检索候选量的硬上限，与对客户端暴露的 maxTopK 无关。
+     * 内部检索候选量的硬上限：即使 {@code maxTopK} 配置得更大，单次检索也不会取回更多候选，
+     * 因此 {@link #resolveTopK(Integer)} 把请求量一并钳制到这里，避免“请求 500、静默只返回 100”。
      */
     private static final int MAX_FETCH_TOPK = 100;
 
@@ -101,6 +102,8 @@ class RagSearchService {
      * @param topK          返回片段数，null 或非正数时使用默认值
      * @param expandParents Parent-Child 策略下是否展开为去重后的父块结果；
      *                      false 时返回原始子块命中
+     * @param tags          标签列表（命中任一）；null 或空表示不过滤
+     * @param category      分类（单值，大小写不敏感）；null 或空表示不过滤
      * @return 按相似度降序排列的分块
      */
     private List<Document> searchInternal(String query, Integer topK, boolean expandParents,
@@ -110,9 +113,10 @@ class RagSearchService {
         boolean expand = parentChild && expandParents;
         boolean mmr = mmrEnabled();
         List<String> effectiveTags = DocumentTags.copyOf(tags);
-        // 过滤条件会缩小候选集，按与 MMR / 父块展开相同的倍数放大召回
+        // 过滤条件会缩小候选集，按与 MMR / 父块展开相同的倍数放大召回；
+        // 先转 long 再乘，避免 maxTopK 接近 Integer.MAX_VALUE 时溢出为负数
         int fetchTopK = expand || mmr || !effectiveTags.isEmpty() || (category != null && !category.isBlank())
-                ? Math.min(requestedTopK * CANDIDATE_MULTIPLIER, MAX_FETCH_TOPK)
+                ? (int) Math.min((long) requestedTopK * CANDIDATE_MULTIPLIER, MAX_FETCH_TOPK)
                 : requestedTopK;
 
         SearchRequest.Builder request = SearchRequest.builder()
@@ -155,8 +159,8 @@ class RagSearchService {
     }
 
     /**
-     * Parent-Child 检索结果展开：按 parent_id 去重，从 Qdrant 取回父块独立 point，
-     * 用父块正文替换命中的子块正文。
+     * Parent-Child 检索结果展开：按 parent_id 去重，从向量库（Qdrant / SQLite 后端
+     * 共用 {@link DocumentPointsPort}）取回父块独立 point，用父块正文替换命中的子块正文。
      *
      * <p>同一父块的多个子块命中只保留最高分的一条，避免父块正文重复占用
      * 上下文预算；子块原文（去除 heading 前缀）保留在 {@code matched_text}
@@ -273,6 +277,13 @@ class RagSearchService {
     /**
      * 非 Parent-Child 策略的 MMR：对候选文本做一次批量 Embedding 后选择。
      * 向量化失败时回退为纯相关排序（输入本身已按分数降序）。
+     *
+     * <p>这里的降级是刻意的：检索主调用已经成功，只损失多样性，不应让整次查询失败。
+     * 也因为异常被吞掉，外层 {@link QueryCircuitBreaker} 不会把这次 Embedding 失败计入
+     * 熔断统计（熔断只覆盖检索主调用）。
+     *
+     * <p>成本：最多对 {@code fetchTopK} 条候选重新 Embedding 一次（向量库中的已存向量
+     * 对非父块候选不可取回），批量大小复用语义切分配置。
      */
     private List<Document> selectByMmrWithEmbedding(List<Document> documents, int limit) {
         try {
@@ -286,7 +297,8 @@ class RagSearchService {
             return selectByMmr(candidates, limit);
         } catch (RuntimeException e) {
             log.warn("MMR 候选向量化失败，回退为纯相关排序: {}", e.toString());
-            return documents.subList(0, limit);
+            // 与其它分支一致返回不可变副本，而不是持有整个 backing list 的 subList 视图
+            return List.copyOf(documents.subList(0, limit));
         }
     }
 
@@ -329,7 +341,8 @@ class RagSearchService {
     private int resolveTopK(Integer topK) {
         int requested = (topK == null || topK <= 0) ? properties.getDefaultTopK() : topK;
         int max = Math.max(1, properties.getMaxTopK());
-        return Math.min(requested, max);
+        // 候选硬上限同时约束最终返回量：超过 MAX_FETCH_TOPK 的请求本来也只能拿到这么多
+        return Math.min(Math.min(requested, max), MAX_FETCH_TOPK);
     }
 
     /**
