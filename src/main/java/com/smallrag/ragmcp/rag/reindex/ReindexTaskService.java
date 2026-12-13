@@ -15,6 +15,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -60,6 +61,11 @@ import java.util.concurrent.TimeUnit;
 @Slf4j
 public class ReindexTaskService {
 
+    /**
+     * 状态不可读时的后台重载间隔（秒）：看门狗周期性重试，成功后无需重启。
+     */
+    static final long STATE_RELOAD_INTERVAL_SECONDS = 30;
+
     private final RagService ragService;
     private final DocumentArchive documentArchive;
     private final RagProperties properties;
@@ -81,6 +87,16 @@ public class ReindexTaskService {
      */
     private volatile ReindexTask pendingRecoveredTask;
 
+    /**
+     * 启动时状态后端不可读：持久化任务暂时不可见。
+     *
+     * <p>置位期间 {@link #submit(String, boolean)}、{@link #resume(String)}、
+     * {@link #cancel(String)} 与 {@link #status(String)} 都以明确错误拒绝，避免覆盖不可见状态；
+     * {@link #hasRecoveredTask()} 保守返回 true，让启动自动重切跳过。
+     * 看门狗每 {@value #STATE_RELOAD_INTERVAL_SECONDS} 秒重试读取，成功后恢复任务并清除标志。
+     */
+    private volatile boolean stateUnreadable;
+
     public ReindexTaskService(RagService ragService, DocumentArchive documentArchive,
             RagProperties properties, QdrantProperties qdrantProperties, ReindexStateStore stateStore,
             IndexActivityGuard activity) {
@@ -98,16 +114,51 @@ public class ReindexTaskService {
             long interval = config.effectiveCheckIntervalSeconds();
             watchdog.scheduleWithFixedDelay(this::checkStalled, interval, interval, TimeUnit.SECONDS);
         }
+        watchdog.scheduleWithFixedDelay(this::reloadStateIfUnreadable,
+                STATE_RELOAD_INTERVAL_SECONDS, STATE_RELOAD_INTERVAL_SECONDS, TimeUnit.SECONDS);
         restore();
     }
 
     /**
-     * 从状态存储恢复任务快照。单实例下不需要抢锁：最近一个未完成任务直接标为
-     * {@code interrupted}，等待自动/手动续接。
+     * 从状态存储恢复任务快照。单实例下不需要跨副本租约：最近一个未完成任务直接标为
+     * {@code interrupted}，等待自动/手动续接；仍在进程内获取 {@link IndexActivityGuard} 活动锁。
+     *
+     * <p>读取失败时置 {@link #stateUnreadable} 并拒绝任务操作，由看门狗每
+     * {@value #STATE_RELOAD_INTERVAL_SECONDS} 秒重试（{@link #reloadStateIfUnreadable()}）。
      */
     private void restore() {
-        for (ReindexStateStore.PersistedTask persisted : stateStore.loadAll()) {
-            registry.add(new ReindexTask(persisted, activity, stateStore, this::onTaskTerminal));
+        try {
+            restoreTasks(stateStore.loadAllOrThrow());
+            stateUnreadable = false;
+        } catch (Exception e) {
+            stateUnreadable = true;
+            log.error("重建任务状态不可读，任务操作暂时被拒绝（后台每 {} 秒重试）: {}",
+                    STATE_RELOAD_INTERVAL_SECONDS, e.toString());
+        }
+    }
+
+    /**
+     * 后台重载不可读的状态：成功后恢复任务并清除标志，不要求重启；失败保持标志并继续拒绝操作。
+     */
+    void reloadStateIfUnreadable() {
+        if (!stateUnreadable) {
+            return;
+        }
+        try {
+            restoreTasks(stateStore.loadAllOrThrow());
+            stateUnreadable = false;
+            log.warn("重建任务状态已恢复可读，任务操作解除限制");
+        } catch (Exception e) {
+            log.warn("重建任务状态仍不可读，{} 秒后重试: {}", STATE_RELOAD_INTERVAL_SECONDS,
+                    e.toString());
+        }
+    }
+
+    private void restoreTasks(List<ReindexStateStore.PersistedTask> persistedTasks) {
+        for (ReindexStateStore.PersistedTask persisted : persistedTasks) {
+            if (registry.get(persisted.view().taskId()) == null) {
+                registry.add(new ReindexTask(persisted, activity, stateStore, this::onTaskTerminal));
+            }
         }
         registry.trim();
 
@@ -118,6 +169,8 @@ public class ReindexTaskService {
         // 其余未终态任务（正常单互斥下不可达）逐个放弃，避免陈旧状态残留且无人可续接
         for (ReindexTask other : registry.all()) {
             if (other != candidate && !other.isTerminal()) {
+                // abandon 只接受 interrupted：先把陈旧任务归入可放弃状态
+                other.markInterrupted();
                 other.abandon();
                 log.warn("恢复时发现多个未终态重建任务，放弃非最新任务: taskId={}", other.taskId);
             }
@@ -128,6 +181,7 @@ public class ReindexTaskService {
             return;
         }
         if (candidate.isCancelRequested()) {
+            candidate.markInterrupted();
             candidate.abandon();
             log.info("重启前已请求取消重建任务，直接置为 cancelled: taskId={}", candidate.taskId);
             return;
@@ -168,10 +222,11 @@ public class ReindexTaskService {
     }
 
     /**
-     * @return 是否存在重启时恢复出来、等待续接的重建任务（不要求活动锁已到手）
+     * @return 是否存在重启时恢复出来、等待续接的重建任务（不要求活动锁已到手）；
+     *         状态不可读时保守返回 true，让启动自动重切跳过
      */
     public boolean hasRecoveredTask() {
-        return pendingRecoveredTask != null || recoveredTask != null;
+        return stateUnreadable || pendingRecoveredTask != null || recoveredTask != null;
     }
 
     /**
@@ -207,6 +262,7 @@ public class ReindexTaskService {
      * @return 刚创建的任务快照（通常为 {@code queued}，执行很快时可能已完成）
      */
     public ReindexTaskView submit(String mode, boolean clearFirst) {
+        ensureStateReadable();
         if (!documentArchive.isEnabled()) {
             throw new IllegalStateException("原始文档归档不可用，无法执行该管理操作");
         }
@@ -249,6 +305,7 @@ public class ReindexTaskService {
      * @throws IllegalStateException    任务不在 interrupted 状态或索引活动锁被占用
      */
     public ReindexTaskView resume(String taskId) {
+        ensureStateReadable();
         ReindexTask task = registry.resolve(taskId)
                 .orElseThrow(() -> new IllegalArgumentException("没有可续接的重建任务"));
         if (task.isTerminal()) {
@@ -358,17 +415,25 @@ public class ReindexTaskService {
      * @throws IllegalStateException    任务已经结束
      */
     public ReindexTaskView cancel(String taskId) {
+        ensureStateReadable();
         ReindexTask task = registry.resolve(taskId)
                 .orElseThrow(() -> new IllegalArgumentException("没有可取消的重建任务"));
         if (task.isTerminal()) {
             throw new IllegalStateException("任务已结束，无法取消: " + task.taskId);
         }
         if (task.isInterrupted()) {
-            task.abandon();
-            releaseLock(task);
-            registry.trim();
-            log.info("已放弃重启时中断的重建任务并释放写锁: taskId={}", task.taskId);
-            return task.snapshot();
+            // abandon 在任务监视器内复查状态，并与 resume 的 beginResume 互斥：
+            // 只有真正转入终态才释放锁，不得误放已续接任务的租约
+            if (task.abandon()) {
+                releaseLock(task);
+                registry.trim();
+                log.info("已放弃重启时中断的重建任务并释放写锁: taskId={}", task.taskId);
+                return task.snapshot();
+            }
+            if (task.isTerminal()) {
+                return task.snapshot();
+            }
+            // resume 已抢先认领：按运行中任务继续协作取消
         }
         task.requestCancel();
         log.info("已请求取消重建任务（协作式，文档边界生效）: taskId={}", task.taskId);
@@ -380,9 +445,21 @@ public class ReindexTaskService {
      *
      * @param taskId 任务 id，可为空
      * @return 任务快照；从未提交过任务或任务已被清理时为空
+     * @throws IllegalStateException 重建任务状态不可读（无法区分“无任务”与“任务不可见”）
      */
     public Optional<ReindexTaskView> status(String taskId) {
+        ensureStateReadable();
         return registry.resolve(taskId).map(ReindexTask::snapshot);
+    }
+
+    /**
+     * 状态不可读时拒绝任务操作：不可见任务可能仍在持久化层，写入会覆盖它们。
+     */
+    private void ensureStateReadable() {
+        if (stateUnreadable) {
+            throw new IllegalStateException("重建任务状态暂时不可读（状态存储后端不可用），已拒绝该操作以免覆盖不可见任务；后台每 "
+                    + STATE_RELOAD_INTERVAL_SECONDS + " 秒自动重试");
+        }
     }
 
     /**
@@ -612,14 +689,19 @@ public class ReindexTaskService {
                 log.debug("等待重建线程退出失败: taskId={}, 原因={}", task.taskId, e.toString());
             }
         }
-        // 工作线程可能已写入终态：以“中断待续接”状态覆盖
-        task.persist();
+        // 等待期间任务可能已转终态：终态快照优先，不得覆盖为 interrupted（否则重启会错误续接）；
+        // 仍未终态才写 interrupted，并保留检查点里的已完成集合
+        if (task.persistInterruptedIfNotTerminal()) {
+            log.warn("服务关闭：重建任务已保存为 interrupted，重启后自动续接: taskId={}",
+                    task.taskId);
+        } else {
+            log.info("服务关闭：重建任务已进入终态，保留终态快照: taskId={}, status={}",
+                    task.taskId, task.snapshot().status());
+        }
         // 关停后本实例不再代表该任务持有活动锁：清掉运行标记，否则热重启/测试中永远 busy
         registry.releaseRunning(task.taskId);
         task.markLockReleased();
         releaseLease(task);
-        log.warn("服务关闭：重建任务已保存为 interrupted，重启后自动续接: taskId={}",
-                task.taskId);
     }
 
     private static Thread daemonThread(Runnable runnable, String name) {

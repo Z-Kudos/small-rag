@@ -107,21 +107,23 @@ final class ReindexTaskRegistry {
     }
 
     /**
-     * 释放当前运行任务标记：仅当仍指向该任务时清空。
+     * 释放当前运行任务标记：仅当仍指向该任务时清空（原子 CAS）。
+     *
+     * <p>不能先读后写：宽限期释放与 worker 的 finally 可能并发释放同一旧任务，
+     * 中间若已有新任务认领标记，后到的旧释放不得清掉新任务的标记。
      *
      * @return true 表示本次调用清空了标记
      */
     boolean releaseRunning(String taskId) {
-        if (!Objects.equals(runningTaskId.get(), taskId)) {
-            return false;
-        }
-        runningTaskId.set(null);
-        return true;
+        return runningTaskId.compareAndSet(taskId, null);
     }
 
     /**
-     * 只清理已结束的任务（内存 + 磁盘）；最老的未终态任务会让本轮清理暂停，
-     * 避免误删正在执行的任务，但其之前已收集的 stale id 仍要删除。
+     * 只清理已结束的任务（内存 + 磁盘），把保留窗口收敛到 {@value #MAX_RETAINED_TASKS}。
+     *
+     * <p>未终态条目跳过但<b>不中断整轮收集</b>：长期不结束的任务（如重启后未续接的
+     * interrupted）不得让其后的终态任务永远无法清理。始终保护当前运行任务与最近一个
+     * 未完成任务（即使它们在收集期间刚转终态）。
      *
      * <p>待删 id 在注册表监视器内收集，后端删除在监视器外逐个执行：只有删除成功才摘除内存条目；
      * 删除失败立即停止本轮，保留条目到下轮重试，避免重启后残留行复活。
@@ -130,13 +132,25 @@ final class ReindexTaskRegistry {
         List<String> stale = new ArrayList<>();
         synchronized (this) {
             int excess = taskOrder.size() - MAX_RETAINED_TASKS;
-            Iterator<String> iterator = taskOrder.iterator();
-            while (excess > 0 && iterator.hasNext()) {
-                String oldest = iterator.next();
+            if (excess <= 0) {
+                return;
+            }
+            String running = runningTaskId.get();
+            ReindexTask latestUnfinished = latestUnfinished();
+            for (String oldest : taskOrder) {
+                if (excess <= 0) {
+                    break;
+                }
+                if (oldest.equals(running)) {
+                    continue;
+                }
                 ReindexTask task = tasks.get(oldest);
                 if (task != null && !task.isTerminal()) {
-                    // 只停止继续收集：已收集的 stale id 仍要删除；下一轮再从该任务处停止
-                    break;
+                    continue;
+                }
+                if (task != null && task == latestUnfinished) {
+                    // 最近一个未完成任务可能刚转终态但 worker 尚未收尾：保留到下一轮
+                    continue;
                 }
                 stale.add(oldest);
                 excess--;

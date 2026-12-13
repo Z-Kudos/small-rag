@@ -11,6 +11,7 @@ import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -25,12 +26,14 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -634,7 +637,60 @@ class ReindexTaskServiceTest {
     }
 
     @Test
-    void shutdownPersistsInterruptedTaskAndKeepsLockForRestart() throws Exception {
+    void shutdownPersistsInterruptedSnapshotWithCompletedIds() throws Exception {
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
+
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch stopWorker = new CountDownLatch(1);
+        when(ragService.reindexArchived(anyBoolean(), any(), any())).thenAnswer(invocation -> {
+            ReindexListener listener = invocation.getArgument(1);
+            listener.onProgress(new ReindexProgress(
+                    ReindexProgress.Stage.REINDEXING, 1, 0, 0, 0, "doc-1", false));
+            for (int i = 0; i < 5; i++) {
+                listener.onDocumentFinished("doc-" + i, true);
+            }
+            started.countDown();
+            // 故意忽略中断：模拟关停时卡在 IO、2 秒等待内无法退出的 worker
+            while (stopWorker.getCount() > 0) {
+                try {
+                    stopWorker.await();
+                } catch (InterruptedException e) {
+                    // 忽略，继续存活
+                }
+            }
+            return new RagService.RebuildResult(1, 1, 0, false);
+        });
+
+        service = newService();
+        String taskId = service.submit("reindex", false).taskId();
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+
+        try {
+            service.shutdown();
+
+            // 关停时仍未终态：落盘 interrupted 快照，且检查点里的已完成 id 不得被清空
+            ReindexStateStore.PersistedTask persisted = persistedTask(stateBackend, taskId);
+            assertThat(persisted.view().status()).isEqualTo("interrupted");
+            assertThat(persisted.completedDocumentIds())
+                    .containsExactlyInAnyOrder("doc-0", "doc-1", "doc-2", "doc-3", "doc-4");
+
+            // 模拟重启：同一状态后端上的新实例
+            service = newService();
+            ReindexTaskService.ReindexTaskView restored = service.status(taskId).orElseThrow();
+            assertThat(restored.status()).isEqualTo("interrupted");
+            assertThatThrownBy(() -> service.submit("reindex", false))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("rag_task_resume");
+
+            service.cancel(taskId);
+        } finally {
+            stopWorker.countDown();
+        }
+    }
+
+    @Test
+    void shutdownKeepsTerminalSnapshotWhenWorkerFinishesDuringWait() throws Exception {
         when(archive.isEnabled()).thenReturn(true);
         when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
 
@@ -643,9 +699,18 @@ class ReindexTaskServiceTest {
             ReindexListener listener = invocation.getArgument(1);
             listener.onProgress(new ReindexProgress(
                     ReindexProgress.Stage.REINDEXING, 1, 0, 0, 0, "doc-1", false));
+            for (int i = 0; i < 3; i++) {
+                listener.onDocumentFinished("doc-" + i, true);
+            }
             started.countDown();
-            Thread.sleep(30_000);
-            return new RagService.RebuildResult(1, 1, 0, false);
+            try {
+                Thread.sleep(30_000);
+            } catch (InterruptedException e) {
+                // 关停中断：worker 在 2 秒等待内完成
+                listener.onProgress(new ReindexProgress(
+                        ReindexProgress.Stage.COMPLETED, 3, 3, 3, 0, null, false));
+            }
+            return new RagService.RebuildResult(3, 3, 0, false);
         });
 
         service = newService();
@@ -654,15 +719,15 @@ class ReindexTaskServiceTest {
 
         service.shutdown();
 
-        // 模拟重启：同一 Qdrant 状态后端上的新实例
-        service = newService();
-        ReindexTaskService.ReindexTaskView restored = service.status(taskId).orElseThrow();
-        assertThat(restored.status()).isEqualTo("interrupted");
-        assertThatThrownBy(() -> service.submit("reindex", false))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("rag_task_resume");
+        // 等待期间任务已终态：不得再用 interrupted 覆盖，重启后也不提供续接
+        ReindexStateStore.PersistedTask persisted = persistedTask(stateBackend, taskId);
+        assertThat(persisted.view().status()).isEqualTo("completed");
+        assertThat(persisted.completedDocumentIds())
+                .containsExactlyInAnyOrder("doc-0", "doc-1", "doc-2");
 
-        service.cancel(taskId);
+        service = newService();
+        assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("completed");
+        assertThat(service.hasRecoveredTask()).isFalse();
     }
 
     @Test
@@ -801,32 +866,44 @@ class ReindexTaskServiceTest {
     }
 
     @Test
-    void shutdownPreservesPendingCancelRequest() throws Exception {        when(archive.isEnabled()).thenReturn(true);
+    void shutdownPreservesPendingCancelRequest() throws Exception {
+        when(archive.isEnabled()).thenReturn(true);
         when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
 
         CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch stopWorker = new CountDownLatch(1);
         when(ragService.reindexArchived(anyBoolean(), any(), any())).thenAnswer(invocation -> {
             ReindexListener listener = invocation.getArgument(1);
             listener.onProgress(new ReindexProgress(
                     ReindexProgress.Stage.REINDEXING, 1, 0, 0, 0, "doc-1", false));
             started.countDown();
-            Thread.sleep(30_000);
+            while (stopWorker.getCount() > 0) {
+                try {
+                    stopWorker.await();
+                } catch (InterruptedException e) {
+                    // 忽略中断：让关停落盘 interrupted（携带 cancelRequested）
+                }
+            }
             return new RagService.RebuildResult(1, 1, 0, false);
         });
 
         service = newService();
         String taskId = service.submit("reindex", false).taskId();
         assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
-        service.cancel(taskId);
-        service.shutdown();
+        try {
+            service.cancel(taskId);
+            service.shutdown();
 
-        service = newService();
-        // 关停时已请求取消的意图不得丢失：恢复后应直接 cancelled 而非可续接的 interrupted
-        assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("cancelled");
+            service = newService();
+            // 关停时已请求取消的意图不得丢失：恢复后应直接 cancelled 而非可续接的 interrupted
+            assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("cancelled");
+        } finally {
+            stopWorker.countDown();
+        }
     }
 
     @Test
-    void trimDeletesCollectedStaleIdsEvenWhenNonTerminalTaskFollows() {
+    void trimSkipsNonTerminalTaskAndKeepsCollectingLaterTerminalOnes() throws Exception {
         InMemoryReindexStateBackend backend = new InMemoryReindexStateBackend();
         backend.save(persisted("task-1", "completed"));
         backend.save(persisted("task-2", "completed"));
@@ -834,24 +911,184 @@ class ReindexTaskServiceTest {
         for (int i = 4; i <= 23; i++) {
             backend.save(persisted("task-" + i, "completed"));
         }
+        when(archive.isEnabled()).thenReturn(true);
+        when(ragService.reindexArchived(anyBoolean(), any(), any()))
+                .thenReturn(new RagService.RebuildResult(0, 0, 0, false));
         service = new ReindexTaskService(ragService, archive, properties, qdrantProperties,
                 new ReindexStateStore(backend), guard);
 
-        // excess=3：task-1/task-2 已收集后遇到非终态 task-3；必须删除已收集项而不是整轮丢弃
+        // excess=3：跳过非终态 task-3，继续删除其后的终态 task-4；保留窗口回到上限
         assertThat(backend.loadAll())
                 .extracting(task -> task.view().taskId())
-                .doesNotContain("task-1", "task-2")
-                .contains("task-3");
-        // 非终态任务与其后的任务保留到下一轮
+                .doesNotContain("task-1", "task-2", "task-4")
+                .contains("task-3", "task-5");
         assertThat(service.status("task-3")).isPresent();
-        assertThat(service.status("task-4")).isPresent();
+        assertThat(service.status("task-4")).isEmpty();
 
-        // 非终态任务结束后，下一轮从它处继续清理
+        // 窗口已满：取消 task-3 的这一轮不再删除；新任务触发下一轮 trim 时清理
         service.cancel("task-3");
+        assertThat(service.status("task-3")).isPresent();
+
+        ReindexTaskService.ReindexTaskView next = service.submit("reindex", false);
+        assertThat(awaitTerminal(next.taskId(), 5).status()).isEqualTo("completed");
         assertThat(backend.loadAll())
                 .extracting(task -> task.view().taskId())
-                .doesNotContain("task-3")
-                .contains("task-4");
+                .doesNotContain("task-3");
+    }
+
+    @Test
+    void trimProtectsRunningAndLatestUnfinishedTasks() {
+        InMemoryReindexStateBackend backend = new InMemoryReindexStateBackend();
+        ReindexStateStore store = new ReindexStateStore(backend);
+        ReindexTaskRegistry registry = new ReindexTaskRegistry(store);
+
+        ReindexTask running = new ReindexTask("running", "reindex", 1, guard, store, ignored -> {
+        });
+        registry.add(running);
+        assertThat(registry.claimRunning("running")).isTrue();
+        for (int i = 0; i < 20; i++) {
+            registry.add(new ReindexTask(persisted("terminal-" + i, "completed"), guard, store,
+                    ignored -> {
+                    }));
+        }
+        ReindexTask latest = new ReindexTask("latest", "reindex", 1, guard, store, ignored -> {
+        });
+        registry.add(latest);
+
+        registry.trim();
+
+        // 22 → 20：跳过队首运行任务并继续删除其后的终态任务，窗口仍有界
+        assertThat(registry.all()).hasSize(ReindexTaskRegistry.MAX_RETAINED_TASKS);
+        assertThat(registry.get("running")).isSameAs(running);
+        assertThat(registry.get("latest")).isSameAs(latest);
+        assertThat(registry.get("terminal-0")).isNull();
+        assertThat(registry.get("terminal-1")).isNull();
+        assertThat(registry.get("terminal-2")).isNotNull();
+    }
+
+    @Test
+    void releaseRunningDoesNotClearNewlyClaimedTask() throws Exception {
+        ReindexTaskRegistry registry = new ReindexTaskRegistry(new ReindexStateStore(stateBackend));
+        AtomicReference<String> markerState = new AtomicReference<>("old");
+        CountDownLatch checked = new CountDownLatch(1);
+        CountDownLatch proceed = new CountDownLatch(1);
+        @SuppressWarnings("unchecked")
+        AtomicReference<String> marker = mock(AtomicReference.class);
+        when(marker.get()).thenAnswer(invocation -> {
+            // 旧实现：先读取判断，再置空；读取后暂停，模拟被抢占
+            String seen = markerState.get();
+            checked.countDown();
+            assertThat(proceed.await(5, TimeUnit.SECONDS)).isTrue();
+            return seen;
+        });
+        when(marker.compareAndSet(any(), any())).thenAnswer(invocation ->
+                markerState.compareAndSet(invocation.getArgument(0), invocation.getArgument(1)));
+        doAnswer(invocation -> {
+            markerState.set(invocation.getArgument(0));
+            return null;
+        }).when(marker).set(any());
+        Field field = ReindexTaskRegistry.class.getDeclaredField("runningTaskId");
+        field.setAccessible(true);
+        field.set(registry, marker);
+
+        CountDownLatch finished = new CountDownLatch(1);
+        Thread releaser = new Thread(() -> {
+            registry.releaseRunning("old");
+            finished.countDown();
+        });
+        releaser.start();
+        while (checked.getCount() > 0 && finished.getCount() > 0) {
+            Thread.sleep(5);
+        }
+        if (checked.getCount() == 0) {
+            // 旧实现已通过检查但尚未置空：另一线程先置空，随后新任务认领
+            markerState.set(null);
+        }
+        assertThat(registry.claimRunning("new")).isTrue();
+        proceed.countDown();
+        releaser.join(5_000);
+
+        assertThat(markerState.get())
+                .as("旧任务的释放不得清掉新任务的运行标记")
+                .isEqualTo("new");
+    }
+
+    @Test
+    void abandonDoesNotCancelTaskClaimedByResume() throws Exception {
+        ReindexTask task = new ReindexTask("task-race", "reindex", 0, guard,
+                new ReindexStateStore(stateBackend), ignored -> {
+                });
+        task.markInterrupted();
+
+        CountDownLatch resumeClaimed = new CountDownLatch(1);
+        CountDownLatch releaseResume = new CountDownLatch(1);
+        Thread resume = new Thread(() -> {
+            synchronized (task) {
+                assertThat(task.beginResume()).isNotNull();
+                resumeClaimed.countDown();
+                try {
+                    releaseResume.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        AtomicReference<Boolean> abandoned = new AtomicReference<>();
+        Thread cancel = new Thread(() -> abandoned.set(task.abandon()));
+        try {
+            resume.start();
+            assertThat(resumeClaimed.await(5, TimeUnit.SECONDS)).isTrue();
+            cancel.start();
+            awaitThreadState(cancel, Thread.State.BLOCKED, 5);
+            releaseResume.countDown();
+            cancel.join(5_000);
+
+            // resume 已把任务认领为 queued：abandon 不得把它置为 cancelled
+            assertThat(abandoned.get()).isFalse();
+            assertThat(task.isTerminal()).isFalse();
+            assertThat(task.snapshot().status()).isEqualTo("queued");
+        } finally {
+            releaseResume.countDown();
+            resume.join(5_000);
+            cancel.join(5_000);
+        }
+    }
+
+    @Test
+    void unreadableStateRejectsOperationsUntilReloadSucceeds() {
+        String taskId = UUID.randomUUID().toString();
+        FlakyLoadReindexStateBackend backend = new FlakyLoadReindexStateBackend();
+        backend.save(new ReindexStateStore.PersistedTask(
+                view(taskId, "reindex", "reindexing", 2, 1, 1, 0, "doc-1", null),
+                false, Set.of("doc-1")));
+        when(archive.isEnabled()).thenReturn(true);
+
+        service = new ReindexTaskService(ragService, archive, properties, qdrantProperties,
+                new ReindexStateStore(backend), guard);
+
+        // 状态不可读：保守认为有任务待恢复，任务操作一律明确拒绝
+        assertThat(service.hasRecoveredTask()).isTrue();
+        assertThatThrownBy(() -> service.status(taskId))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("不可读");
+        assertThatThrownBy(() -> service.submit("reindex", false))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("不可读");
+        assertThatThrownBy(() -> service.resume(taskId))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("不可读");
+        assertThatThrownBy(() -> service.cancel(taskId))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("不可读");
+
+        // 后台重试成功：恢复任务并清除标志，无需重启
+        backend.recover();
+        service.reloadStateIfUnreadable();
+
+        assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("interrupted");
+        assertThat(service.hasRecoveredTask()).isTrue();
+        service.cancel(taskId);
+        assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("cancelled");
     }
 
     @Test
@@ -933,6 +1170,27 @@ class ReindexTaskServiceTest {
             }
         }
         throw new AssertionError("重建任务锁未在 " + seconds + " 秒内释放");
+    }
+
+    private static void awaitThreadState(Thread thread, Thread.State state, int seconds)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+        while (System.nanoTime() < deadline) {
+            if (thread.getState() == state) {
+                return;
+            }
+            Thread.sleep(5);
+        }
+        throw new AssertionError(
+                "线程未在 " + seconds + " 秒内进入 " + state + ": " + thread.getName());
+    }
+
+    private static ReindexStateStore.PersistedTask persistedTask(
+            InMemoryReindexStateBackend backend, String taskId) {
+        return backend.loadAll().stream()
+                .filter(task -> task.view().taskId().equals(taskId))
+                .findFirst()
+                .orElseThrow();
     }
 
     private ReindexTaskService.ReindexTaskView awaitStalled(String taskId, int seconds)
@@ -1039,6 +1297,42 @@ class ReindexTaskServiceTest {
         boolean contains(String taskId) {
             return delegate.loadAll().stream()
                     .anyMatch(task -> task.view().taskId().equals(taskId));
+        }
+    }
+
+    /**
+     * loadAll 可控失败的内存后端：验证“状态不可读”标志、操作拒绝与后台重载恢复。
+     */
+    private static final class FlakyLoadReindexStateBackend implements ReindexStateBackend {
+
+        private final InMemoryReindexStateBackend delegate = new InMemoryReindexStateBackend();
+        private final AtomicBoolean failing = new AtomicBoolean(true);
+
+        void recover() {
+            failing.set(false);
+        }
+
+        @Override
+        public List<ReindexStateStore.PersistedTask> loadAll() {
+            if (failing.get()) {
+                throw new IllegalStateException("状态后端不可用");
+            }
+            return delegate.loadAll();
+        }
+
+        @Override
+        public void save(ReindexStateStore.PersistedTask task) {
+            delegate.save(task);
+        }
+
+        @Override
+        public void delete(String taskId) {
+            delegate.delete(taskId);
+        }
+
+        @Override
+        public String location() {
+            return "memory-flaky-load";
         }
     }
 

@@ -16,7 +16,8 @@ import java.util.Set;
  * <p>单实例下只持久化任务快照与检查点，不保存锁镜像；互斥由
  * {@link com.smallrag.ragmcp.rag.IndexActivityGuard} 在进程内完成。
  *
- * <p>读失败只告警并返回空（应用继续启动）；写失败由调用方决定是否降级。
+ * <p>{@link #loadAll()} 读失败只告警并返回空（应用继续启动）；需要区分“空”与“不可读”的恢复流程
+ * 使用 {@link #loadAllOrThrow()}。写失败由调用方决定是否降级。
  *
  * @author zjk
  */
@@ -73,10 +74,25 @@ public class ReindexStateStore {
      */
     public synchronized List<PersistedTask> loadAll() {
         try {
-            return backend.loadAll();
-        } catch (Exception e) {
+            return loadAllOrThrow();
+        } catch (RuntimeException e) {
             log.warn("读取重建任务状态失败，按无历史任务处理: {}", e.toString());
             return List.of();
+        }
+    }
+
+    /**
+     * 严格读取全部任务状态：失败抛出异常，调用方可据此区分“没有历史任务”与“状态不可读”，
+     * 后者必须保守处理（不得覆盖不可见任务）。
+     *
+     * @return 按 {@code startedAt} 升序排列的任务状态
+     * @throws IllegalStateException 状态后端不可读（含后端原因）
+     */
+    public synchronized List<PersistedTask> loadAllOrThrow() {
+        try {
+            return backend.loadAll();
+        } catch (Exception e) {
+            throw new IllegalStateException("读取重建任务状态失败: " + e, e);
         }
     }
 

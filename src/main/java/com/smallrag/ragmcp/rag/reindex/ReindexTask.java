@@ -356,7 +356,9 @@ final class ReindexTask implements ReindexListener {
     private SequencedSnapshot captureLocked() {
         long sequence = ++persistSequence;
         try {
-            ReindexTaskView view = suspendedForRestart ? interruptedSnapshot() : snapshot();
+            // 已终态的任务必须落盘真实终态：关停挂起后 worker 仍可能完成，
+            // 若继续伪装成 interrupted，重启后会错误地把它当作可续接任务
+            ReindexTaskView view = suspendedForRestart && !terminal ? interruptedSnapshot() : snapshot();
             return new SequencedSnapshot(sequence,
                     new ReindexStateStore.PersistedTask(view, cleared, completedDocumentIds()));
         } catch (Exception e) {
@@ -504,19 +506,25 @@ final class ReindexTask implements ReindexListener {
     }
 
     /**
-     * 放弃（重启时中断的任务）：直接进入 cancelled 终态。
+     * 放弃（重启时中断的任务）：无工作线程且仍处于 interrupted 时进入 cancelled 终态。
+     *
+     * <p>状态检查与终态转换在同一任务监视器内完成，与 {@link #beginResume()} 互斥：
+     * 已被续接认领为 {@code queued} 的任务不会被放弃，也不会为已取消任务再启动 worker。
+     *
+     * @return true 表示本次调用真正转入了终态
      */
-    void abandon() {
+    boolean abandon() {
         SequencedSnapshot snapshot;
         synchronized (this) {
-            if (terminal || workerThread != null) {
+            if (terminal || workerThread != null || !STATUS_INTERRUPTED.equals(status)) {
                 // 仅无工作线程挂起/待续接的任务可被放弃；运行中任务走协作取消路径
-                return;
+                return false;
             }
             cancelRequested = true;
             snapshot = markTerminal("cancelled");
         }
         savePersisted(snapshot);
+        return true;
     }
 
     /**
@@ -544,7 +552,10 @@ final class ReindexTask implements ReindexListener {
         if (!terminal) {
             return;
         }
-        completedDocumentIds.clear();
+        if (!suspendedForRestart) {
+            // 关停续接仍需要检查点：挂起期间不得清空已完成集合
+            completedDocumentIds.clear();
+        }
         workerThread = null;
         scope = null;
     }
@@ -600,6 +611,26 @@ final class ReindexTask implements ReindexListener {
             snapshot = captureLocked();
         }
         savePersisted(snapshot);
+    }
+
+    /**
+     * 关停专用：仅在任务仍未进入终态时落盘可续接快照（interrupted，保留已完成集合）。
+     *
+     * <p>等待 worker 退出的窗口内任务可能已经完成：终态快照必须保留，
+     * 否则重启后会把已结束的任务误判为可续接并重复重建。
+     *
+     * @return true 表示写入了 interrupted 快照；false 表示任务已终态、未覆盖
+     */
+    boolean persistInterruptedIfNotTerminal() {
+        SequencedSnapshot snapshot;
+        synchronized (this) {
+            if (terminal) {
+                return false;
+            }
+            snapshot = captureLocked();
+        }
+        savePersisted(snapshot);
+        return true;
     }
 
     /**

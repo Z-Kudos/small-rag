@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * @author zjk
@@ -29,7 +30,7 @@ class ReindexStateStoreTest {
     }
 
     @Test
-    void readFailuresDegradeToEmpty() {
+    void readFailuresDegradeToEmptyButStrictReadPropagates() {
         ReindexStateBackend broken = new InMemoryReindexStateBackend() {
             @Override
             public java.util.List<ReindexStateStore.PersistedTask> loadAll() {
@@ -39,6 +40,10 @@ class ReindexStateStoreTest {
         ReindexStateStore degraded = new ReindexStateStore(broken);
 
         assertThat(degraded.loadAll()).isEmpty();
+        // 恢复流程必须能区分“空”与“不可读”：严格读取向上抛出
+        assertThatThrownBy(degraded::loadAllOrThrow)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("qdrant down");
     }
 
     @Test
