@@ -37,10 +37,12 @@ public final class ChunkingSignature {
      * →v0.0.6-r3（TextWeights 按 code point 计量并补增补平面 CJK / 谚文 Jamo 宽度）
      * →v0.0.6-r4（semantic 签名纳入 embedding 端点）
      * →v0.0.6-r5（canonical 字段改为长度前缀编码，消除分隔符碰撞；显式默认分隔符与
-     * null/空列表等价；Qdrant 命名空间纳入 host:port）。
+     * null/空列表等价；Qdrant 命名空间纳入 host:port）
+     * →v0.0.6-r6（Markdown 解析边界收紧；semantic 合并消歧；overlap 进度守卫与
+     * 下一块起点按 code point 前进；半角符号 0xFFE8–0xFFEE 计入半角宽度）。
      * 版本号变化时旧归档会自动重切。
      */
-    private static final String VERSION = "v0.0.6-r5";
+    private static final String VERSION = "v0.0.6-r6";
 
     private ChunkingSignature() {
     }

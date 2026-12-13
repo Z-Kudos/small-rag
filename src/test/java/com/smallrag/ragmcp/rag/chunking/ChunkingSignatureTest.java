@@ -77,12 +77,12 @@ class ChunkingSignatureTest {
     }
 
     @Test
-    void versionIsR5() throws Exception {
+    void versionIsR6() throws Exception {
         // VERSION 是私有常量，签名哈希无法反推版本字面值，这里直接读取常量
         Field version = ChunkingSignature.class.getDeclaredField("VERSION");
         version.setAccessible(true);
 
-        assertThat(version.get(null)).isEqualTo("v0.0.6-r5");
+        assertThat(version.get(null)).isEqualTo("v0.0.6-r6");
     }
 
     @Test
