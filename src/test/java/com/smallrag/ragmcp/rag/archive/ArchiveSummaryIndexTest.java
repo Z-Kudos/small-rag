@@ -1,0 +1,246 @@
+package com.smallrag.ragmcp.rag.archive;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.ObjectMapper;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * @author zjk
+ */
+class ArchiveSummaryIndexTest {
+
+    @TempDir
+    Path tempDir;
+
+    private final ObjectMapper mapper = new ObjectMapper();
+
+    @Test
+    void rebuildsMissingIndexFromDocumentFiles() throws Exception {
+        String first = "11111111-1111-1111-1111-111111111111";
+        String second = "22222222-2222-2222-2222-222222222222";
+        writeDocument(first, "第一段原文", "sig-1");
+        writeDocument(second, "第二段原文", "sig-2");
+
+        CountingIndex index = new CountingIndex(tempDir);
+        index.ensureLoaded(documentFiles(), this::readDocument);
+
+        assertThat(index.summariesSorted())
+                .extracting(ArchivedDocumentSummary::documentId)
+                .containsExactly(first, second);
+        assertThat(index.persistCount()).isEqualTo(1);
+        assertThat(persistedIndex().get("version")).isEqualTo(1);
+        assertThat(persistedFingerprints()).containsOnlyKeys(first, second);
+    }
+
+    @Test
+    void rebuildsStaleIndexWhenFingerprintsDiffer() throws Exception {
+        String documentId = "33333333-3333-3333-3333-333333333333";
+        writeDocument(documentId, "原始文本", "sig-1");
+        CountingIndex first = new CountingIndex(tempDir);
+        first.ensureLoaded(documentFiles(), this::readDocument);
+
+        // 同 id 文件外部替换：id 集合不变，size+mtime 指纹变化必须触发重建
+        writeDocument(documentId, "外部替换后的更长文本", "sig-2");
+        CountingIndex reopened = new CountingIndex(tempDir);
+        reopened.ensureLoaded(documentFiles(), this::readDocument);
+
+        assertThat(reopened.summariesSorted()).singleElement().satisfies(summary -> {
+            assertThat(summary.chunkSignature()).isEqualTo("sig-2");
+            assertThat(summary.textLength()).isEqualTo("外部替换后的更长文本".length());
+        });
+    }
+
+    @Test
+    void rebuildsIndexWithUnknownVersion() throws Exception {
+        String documentId = "44444444-4444-4444-4444-444444444444";
+        writeDocument(documentId, "原文", "sig-original");
+        CountingIndex first = new CountingIndex(tempDir);
+        first.ensureLoaded(documentFiles(), this::readDocument);
+
+        Path indexFile = tempDir.resolve(".archive").resolve("index.json");
+        Map<String, Object> index = readIndexMap(indexFile);
+        index.put("version", 999);
+        Files.writeString(indexFile, mapper.writeValueAsString(index));
+
+        CountingIndex reopened = new CountingIndex(tempDir);
+        reopened.ensureLoaded(documentFiles(), this::readDocument);
+
+        assertThat(reopened.summariesSorted()).singleElement()
+                .extracting(ArchivedDocumentSummary::chunkSignature)
+                .isEqualTo("sig-original");
+        assertThat(reopened.persistCount()).isEqualTo(1);
+    }
+
+    @Test
+    void readsPersistedIndexWhenFingerprintsMatch() throws Exception {
+        String documentId = "55555555-5555-5555-5555-555555555555";
+        writeDocument(documentId, "原文", "sig-original");
+        CountingIndex first = new CountingIndex(tempDir);
+        first.ensureLoaded(documentFiles(), this::readDocument);
+
+        // 在索引里写入哨兵（文档指纹不变）：读到哨兵说明没有从原文重建
+        Path indexFile = tempDir.resolve(".archive").resolve("index.json");
+        Map<String, Object> index = readIndexMap(indexFile);
+        documentEntry(index, documentId).put("chunkSignature", "sentinel-from-index");
+        Files.writeString(indexFile, mapper.writeValueAsString(index));
+
+        AtomicInteger reads = new AtomicInteger();
+        ArchiveSummaryIndex reopened = new ArchiveSummaryIndex(mapper, tempDir);
+        reopened.ensureLoaded(documentFiles(), path -> {
+            reads.incrementAndGet();
+            return readDocument(path);
+        });
+
+        assertThat(reopened.summariesSorted()).singleElement()
+                .extracting(ArchivedDocumentSummary::chunkSignature)
+                .isEqualTo("sentinel-from-index");
+        assertThat(reads).hasValue(0);
+    }
+
+    @Test
+    void batchesPersistCallsAcrossManyWrites() throws Exception {
+        CountingIndex index = new CountingIndex(tempDir);
+        index.ensureLoaded(List.of(), path -> null);
+        int afterRebuild = index.persistCount();
+
+        for (int i = 0; i < 50; i++) {
+            String documentId = documentId(i);
+            writeDocument(documentId, "第 " + i + " 篇原文", "sig");
+            Path file = tempDir.resolve(documentId + ".json");
+            index.put(readDocument(file), file);
+        }
+
+        // 每 20 次写落盘一次：50 次写 = 2 次；摘要内存中立即可见
+        assertThat(index.summariesSorted()).hasSize(50);
+        assertThat(index.persistCount() - afterRebuild).isEqualTo(2);
+
+        index.flush();
+        assertThat(index.persistCount() - afterRebuild).isEqualTo(3);
+
+        // 无变更时 flush 不重复写
+        index.flush();
+        assertThat(index.persistCount() - afterRebuild).isEqualTo(3);
+    }
+
+    @Test
+    void flushOnDemandPersistsPendingWrites() throws Exception {
+        String documentId = "66666666-6666-6666-6666-666666666666";
+        writeDocument(documentId, "原文", "sig-1");
+        ArchiveSummaryIndex index = new ArchiveSummaryIndex(mapper, tempDir);
+        index.ensureLoaded(documentFiles(), this::readDocument);
+        assertThat(persistedSignature(documentId)).isEqualTo("sig-1");
+
+        Path file = tempDir.resolve(documentId + ".json");
+        ArchivedDocument updated = new ArchivedDocument(
+                documentId, "原文", Map.of(), "sig-2", "2026-12-13T00:00:00Z");
+        mapper.writeValue(file.toFile(), updated);
+        index.put(updated, file);
+
+        // 未到批量间隔：落盘的仍是旧摘要
+        assertThat(persistedSignature(documentId)).isEqualTo("sig-1");
+        index.flush();
+        assertThat(persistedSignature(documentId)).isEqualTo("sig-2");
+    }
+
+    @Test
+    void inconsistentIdsReportsSummariesMissingFromFilesAndViceVersa() throws Exception {
+        String readableId = "77777777-7777-7777-7777-777777777777";
+        String corruptId = "88888888-8888-8888-8888-888888888888";
+        writeDocument(readableId, "可读原文", "sig");
+        Files.writeString(tempDir.resolve(corruptId + ".json"), "{corrupt");
+
+        ArchiveSummaryIndex index = new ArchiveSummaryIndex(mapper, tempDir);
+        index.ensureLoaded(documentFiles(), this::readDocument);
+
+        // 损坏文件在重建时被静默跳过：摘要集合与文件集合不一致
+        assertThat(index.summariesSorted())
+                .extracting(ArchivedDocumentSummary::documentId)
+                .containsExactly(readableId);
+        assertThat(index.inconsistentIds(Set.of(readableId, corruptId)))
+                .containsExactly(corruptId);
+        assertThat(index.inconsistentIds(Set.of(readableId))).isEmpty();
+    }
+
+    private void writeDocument(String documentId, String text, String signature) throws Exception {
+        mapper.writeValue(tempDir.resolve(documentId + ".json").toFile(), new ArchivedDocument(
+                documentId, text, Map.of("source", "test"), signature, "2026-12-12T00:00:00Z"));
+    }
+
+    private ArchivedDocument readDocument(Path path) {
+        try {
+            return mapper.readValue(path, ArchivedDocument.class);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private List<Path> documentFiles() throws Exception {
+        try (var paths = Files.list(tempDir)) {
+            return paths.filter(Files::isRegularFile)
+                    .filter(path -> path.getFileName().toString().endsWith(".json"))
+                    .sorted()
+                    .toList();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> persistedIndex() throws Exception {
+        Path indexFile = tempDir.resolve(".archive").resolve("index.json");
+        return readIndexMap(indexFile);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> readIndexMap(Path indexFile) throws Exception {
+        return mapper.readValue(Files.readString(indexFile), Map.class);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> persistedFingerprints() throws Exception {
+        return (Map<String, Object>) persistedIndex().get("fingerprints");
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> documentEntry(Map<String, Object> index, String documentId) {
+        Map<String, Object> documents = (Map<String, Object>) index.get("documents");
+        return (Map<String, Object>) documents.get(documentId);
+    }
+
+    private String persistedSignature(String documentId) throws Exception {
+        return (String) documentEntry(persistedIndex(), documentId).get("chunkSignature");
+    }
+
+    private static String documentId(int index) {
+        return String.format("%08d-0000-4000-8000-000000000000", index);
+    }
+
+    /**
+     * 计数子类：把 {@code persist} 作为接缝统计索引实际落盘次数。
+     */
+    private static final class CountingIndex extends ArchiveSummaryIndex {
+
+        private int persists;
+
+        private CountingIndex(Path directory) {
+            super(new ObjectMapper(), directory);
+        }
+
+        @Override
+        void persist() {
+            persists++;
+            super.persist();
+        }
+
+        private int persistCount() {
+            return persists;
+        }
+    }
+}

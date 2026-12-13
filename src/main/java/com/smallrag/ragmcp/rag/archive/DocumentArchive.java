@@ -10,7 +10,6 @@ import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
@@ -23,7 +22,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 /**
  * 基于文件系统的原始文档归档。
@@ -32,10 +30,11 @@ import java.util.stream.Collectors;
  * 归档只服务于自动重切：Qdrant 仍然是唯一的向量库，归档不参与检索。
  *
  * <p>另维护一份轻量摘要索引（{@code .archive/index.json}），避免 {@code rag_list}
- * 和启动重切每次都读取全部原文 JSON；索引缺失、版本不符或文档 id 集合不一致时自动重建。
+ * 和启动重切每次都读取全部原文 JSON；索引的加载/重建/指纹/批量落盘由
+ * {@link ArchiveSummaryIndex} 负责，本类只做委托。
  *
  * <p>摘要索引只是加速读的缓存：写操作只更新内存摘要并标记脏，每
- * {@value #INDEX_FLUSH_INTERVAL} 次写操作、显式 {@link #flush()} 或关停时批量落盘，
+ * {@value ArchiveSummaryIndex#FLUSH_INTERVAL} 次写操作、显式 {@link #flush()} 或关停时批量落盘，
  * 避免批量导入 / 重建时每篇文档都全量重写索引（O(N²) 写放大）。
  * 进程在落盘前崩溃也是安全的：下次启动 {@code ensureIndex} 会按文件指纹发现索引陈旧，
  * 从原文文件重建，不丢数据。
@@ -49,31 +48,16 @@ import java.util.stream.Collectors;
 @Slf4j
 public class DocumentArchive {
 
-    private static final int INDEX_VERSION = 1;
-    private static final String INDEX_DIRECTORY = ".archive";
-    private static final String INDEX_FILE = "index.json";
-    /**
-     * 摘要索引批量落盘间隔：每 N 次写操作强制落盘一次。
-     *
-     * <p>批量导入 / 重建通常是数百到数千次写，逐次落盘是 O(N²) 的全量 JSON 重写；
-     * 保留一个有限的落盘间隔即可限制崩溃时的丢失窗口，索引本身可从原文重建。
-     */
-    private static final int INDEX_FLUSH_INTERVAL = 20;
-
     private final ObjectMapper objectMapper;
     private final Path directory;
-    private final Path indexFile;
+    private final ArchiveSummaryIndex index;
     private volatile boolean enabled;
-    private final Map<String, ArchivedDocumentSummary> summaries = new LinkedHashMap<>();
-    private final Map<String, String> fingerprints = new LinkedHashMap<>();
-    private boolean indexLoaded;
-    private boolean indexDirty;
-    private int writesSinceIndexFlush;
 
     public DocumentArchive(ObjectMapper objectMapper, RagProperties properties) {
         this.objectMapper = objectMapper;
         this.directory = Paths.get(properties.getArchiveDir()).toAbsolutePath().normalize();
-        this.indexFile = directory.resolve(INDEX_DIRECTORY).resolve(INDEX_FILE);
+        // 落盘动作回指本类的 persistIndex：既保留 enabled 降级判断，也保留测试子类计数接缝
+        this.index = new ArchiveSummaryIndex(objectMapper, directory, this::persistIndex);
         try {
             Files.createDirectories(directory);
             // 仅创建目录不代表可写（例如只读挂载已存在目录），做一次真实写入探测
@@ -131,9 +115,7 @@ public class DocumentArchive {
         ArchivedDocument document = new ArchivedDocument(
                 documentId, text, metadata, chunkSignature, Instant.now().toString());
         write(document);
-        summaries.put(documentId, ArchivedDocumentSummary.of(document));
-        fingerprints.put(documentId, fingerprintOf(fileFor(documentId)));
-        markIndexDirty();
+        index.put(document, fileFor(documentId));
     }
 
     /**
@@ -142,11 +124,14 @@ public class DocumentArchive {
      * <p>没有待写内容时为空操作；索引可从原文重建，落盘失败只告警，不影响归档数据本身。
      */
     public synchronized void flush() {
-        flushIndex();
+        index.flush();
     }
 
     /**
      * 关停时落盘最后一批摘要，避免白丢一个落盘间隔内的索引更新（丢失也可从原文重建）。
+     *
+     * <p>{@link ArchiveSummaryIndex} 是普通协作者而非 Spring bean，{@code @PreDestroy}
+     * 仍由本类承载，保证关停时恰好 flush 一次。
      */
     @PreDestroy
     void flushOnShutdown() {
@@ -182,9 +167,7 @@ public class DocumentArchive {
             return List.of();
         }
         ensureIndex();
-        return summaries.values().stream()
-                .sorted(Comparator.comparing(ArchivedDocumentSummary::documentId))
-                .toList();
+        return index.summariesSorted();
     }
 
     /**
@@ -225,16 +208,7 @@ public class DocumentArchive {
             }
         }
         // 摘要与文件集合不一致同样不可信：索引可能已经静默漏掉损坏文件
-        for (String documentId : summaries.keySet()) {
-            if (!fileIds.contains(documentId)) {
-                unreadable.add(documentId);
-            }
-        }
-        for (String documentId : fileIds) {
-            if (!summaries.containsKey(documentId)) {
-                unreadable.add(documentId);
-            }
-        }
+        unreadable.addAll(index.inconsistentIds(fileIds));
         return unreadable.stream().sorted().toList();
     }
 
@@ -260,9 +234,7 @@ public class DocumentArchive {
                     chunkSignature,
                     Instant.now().toString());
             write(updated);
-            summaries.put(documentId, ArchivedDocumentSummary.of(updated));
-            fingerprints.put(documentId, fingerprintOf(path));
-            markIndexDirty();
+            index.put(updated, path);
         } catch (Exception e) {
             throw new IllegalStateException("更新归档文档切分签名失败: " + documentId, e);
         }
@@ -300,9 +272,7 @@ public class DocumentArchive {
                     current.chunkSignature(),
                     current.updatedAt());
             write(updated);
-            summaries.put(documentId, ArchivedDocumentSummary.of(updated));
-            fingerprints.put(documentId, fingerprintOf(path));
-            markIndexDirty();
+            index.put(updated, path);
             return true;
         } catch (Exception e) {
             throw new IllegalStateException("更新归档文档元数据失败: " + documentId, e);
@@ -321,9 +291,7 @@ public class DocumentArchive {
         ensureIndex();
         try {
             Files.deleteIfExists(fileFor(documentId));
-            summaries.remove(documentId);
-            fingerprints.remove(documentId);
-            markIndexDirty();
+            index.remove(documentId);
             return true;
         } catch (Exception e) {
             log.warn("删除归档文档失败: docId={}, 原因={}", documentId, e.toString());
@@ -332,141 +300,20 @@ public class DocumentArchive {
     }
 
     private void ensureIndex() {
-        if (indexLoaded) {
-            return;
-        }
-        // 先置位，避免 rebuild 过程中递归调用
-        indexLoaded = true;
-        IndexFile loaded = loadIndexFile();
-        // 指纹（size+mtime）不一致也必须重建：同 id 文件外部替换时 id 集合不变，
-        // 仅靠 id 集合会沿用陈旧摘要（驱动 TTL 误判/漏重切）
-        Map<String, String> actualFingerprints = fingerprintsOf(documentFiles());
-        if (loaded == null || !actualFingerprints.equals(loaded.fingerprints())) {
-            summaries.clear();
-            for (Path path : documentFiles()) {
-                ArchivedDocument document = readDocument(path);
-                if (document == null) {
-                    continue;
-                }
-                String stem = path.getFileName().toString();
-                stem = stem.substring(0, stem.length() - ".json".length());
-                if (!stem.equals(document.documentId())) {
-                    log.warn("归档文件内容 id 与文件名不一致，跳过摘要重建: file={}, contentId={}",
-                            stem, document.documentId());
-                    continue;
-                }
-                summaries.put(document.documentId(), ArchivedDocumentSummary.of(document));
-            }
-            fingerprints.clear();
-            fingerprints.putAll(actualFingerprints);
-            persistIndex();
-            log.info("重建归档摘要索引: {} 篇", summaries.size());
-        } else {
-            summaries.clear();
-            summaries.putAll(loaded.documents());
-            fingerprints.clear();
-            fingerprints.putAll(loaded.fingerprints());
-        }
-    }
-
-    private IndexFile loadIndexFile() {
-        if (!Files.isRegularFile(indexFile)) {
-            return null;
-        }
-        try {
-            IndexFile index = objectMapper.readValue(indexFile, IndexFile.class);
-            if (index == null || index.version() != INDEX_VERSION || index.documents() == null
-                    || index.fingerprints() == null) {
-                return null;
-            }
-            return index;
-        } catch (Exception e) {
-            log.warn("读取归档摘要索引失败，将重建: {} ({})", indexFile, e.toString());
-            return null;
-        }
-    }
-
-    /**
-     * 标记摘要索引待落盘；达到 {@link #INDEX_FLUSH_INTERVAL} 次写操作时强制落盘一次。
-     *
-     * <p>调用方必须持有对象监视器（本类写路径均为 synchronized 方法）。
-     */
-    private void markIndexDirty() {
-        indexDirty = true;
-        if (++writesSinceIndexFlush >= INDEX_FLUSH_INTERVAL) {
-            flushIndex();
-        }
-    }
-
-    /**
-     * 把待落盘的摘要索引写入磁盘；没有变更时为空操作。
-     *
-     * <p>索引只是缓存：即使这里写失败或进程随后崩溃，下次启动也会从原文文件重建。
-     */
-    private void flushIndex() {
-        writesSinceIndexFlush = 0;
-        if (!indexDirty) {
-            return;
-        }
-        indexDirty = false;
-        persistIndex();
+        index.ensureLoaded(documentFiles(), this::readDocument);
     }
 
     /**
      * 全量重写摘要索引。
      *
-     * <p>包私有是为了让测试子类统计落盘次数（见 {@code DocumentArchiveTest.CountingArchive}）。
+     * <p>包私有是为了让测试子类统计落盘次数（见 {@code DocumentArchiveTest.CountingArchive}）；
+     * 实际写入委托给 {@link ArchiveSummaryIndex}。
      */
     void persistIndex() {
         if (!enabled) {
             return;
         }
-        Path temporary = null;
-        try {
-            Files.createDirectories(indexFile.getParent());
-            temporary = Files.createTempFile(indexFile.getParent(), "archive-index", ".tmp");
-            objectMapper.writeValue(temporary, new IndexFile(
-                    INDEX_VERSION, new LinkedHashMap<>(summaries), new LinkedHashMap<>(fingerprints)));
-            try {
-                Files.move(temporary, indexFile,
-                        StandardCopyOption.REPLACE_EXISTING,
-                        StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(temporary, indexFile, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } catch (Exception e) {
-            log.warn("写入归档摘要索引失败，下次读取将重建: {} ({})", indexFile, e.toString());
-        } finally {
-            if (temporary != null) {
-                try {
-                    Files.deleteIfExists(temporary);
-                } catch (IOException e) {
-                    log.debug("清理归档摘要索引临时文件失败: {}", temporary, e);
-                }
-            }
-        }
-    }
-
-    /**
-     * 每篇归档文件的指纹（size:mtimeMillis）：同 id 内容变更时据此发现索引陈旧。
-     */
-    private Map<String, String> fingerprintsOf(List<Path> files) {
-        Map<String, String> result = new LinkedHashMap<>();
-        for (Path path : files) {
-            String name = path.getFileName().toString();
-            String id = name.substring(0, name.length() - ".json".length());
-            result.put(id, fingerprintOf(path));
-        }
-        return result;
-    }
-
-    private static String fingerprintOf(Path path) {
-        try {
-            var attrs = Files.readAttributes(path, BasicFileAttributes.class);
-            return attrs.size() + ":" + attrs.lastModifiedTime().toMillis();
-        } catch (IOException e) {
-            return "?";
-        }
+        index.persist();
     }
 
     private List<Path> documentFiles() {
@@ -548,12 +395,5 @@ public class DocumentArchive {
             throw new IllegalArgumentException("非法文档 id: " + documentId, e);
         }
         return directory.resolve(documentId + ".json");
-    }
-
-    /**
-     * 摘要索引文件结构。
-     */
-    private record IndexFile(int version, Map<String, ArchivedDocumentSummary> documents,
-                             Map<String, String> fingerprints) {
     }
 }
