@@ -14,6 +14,7 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.Map;
+
 /**
  * 目录导入的增量状态：记录每个源文件的指纹与对应文档 id。
  *
@@ -117,6 +118,10 @@ public class SourceStateStore {
     private final ObjectMapper objectMapper;
     private final Path path;
 
+    /**
+     * @param objectMapper JSON 序列化
+     * @param properties   目录导入配置（状态文件路径默认在归档目录下）
+     */
     public SourceStateStore(ObjectMapper objectMapper, RagProperties properties) {
         this.objectMapper = objectMapper;
         this.path = resolvePath(properties);

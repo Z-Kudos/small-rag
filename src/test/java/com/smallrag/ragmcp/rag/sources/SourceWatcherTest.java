@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -128,6 +129,47 @@ class SourceWatcherTest {
         // 关闭是终态：之后的 start 不得留下线程，并应关闭传入的 service
         verify(service).close();
         assertThat(watcherThread()).isNull();
+    }
+
+    @Test
+    void excludedDirectoryIsNotRegisteredWhenCreatedAtRuntime() throws Exception {
+        Path root = Files.createDirectories(tempDir.resolve("notes"));
+        Path excluded = Files.createDirectories(root.resolve("node_modules"));
+        RagProperties.Sources sources = new RagProperties.Sources();
+        sources.setExclude("node_modules/**");
+        SourceWatcher watcher = new SourceWatcher(() -> {
+        });
+
+        try (WatchService watchService = FileSystems.getDefault().newWatchService()) {
+            // 运行时新建目录以 child 自身作为 dir 传入：被排除目录不得注册 watch key
+            watcher.registerRecursively(excluded, watchService, sources, root);
+
+            Files.writeString(excluded.resolve("x.md"), "X", StandardCharsets.UTF_8);
+            assertThat(watchService.poll(1, TimeUnit.SECONDS))
+                    .as("node_modules 命中排除规则，不应注册 watch key").isNull();
+        }
+    }
+
+    @Test
+    void processWatchKeySwallowsClosedServiceDuringDirectoryRegister() throws Exception {
+        Path root = Files.createDirectories(tempDir.resolve("notes"));
+        Path newDir = Files.createDirectories(root.resolve("newdir"));
+        RagProperties.Sources sources = new RagProperties.Sources();
+        SourceWatcher watcher = new SourceWatcher(() -> {
+        });
+        WatchKey key = mock(WatchKey.class);
+        WatchEvent<?> create = mock(WatchEvent.class);
+        doReturn(StandardWatchEventKinds.ENTRY_CREATE).when(create).kind();
+        doReturn(newDir.getFileName()).when(create).context();
+        when(key.pollEvents()).thenReturn(List.of(create));
+        when(key.watchable()).thenReturn(root);
+        WatchService service = FileSystems.getDefault().newWatchService();
+        service.close();
+
+        // 关停竞态：close() 之后处理“新建目录”事件，register 抛 ClosedWatchServiceException，
+        // 处理路径必须像 take()/poll() 一样安静退出，而不是让 watcher 线程死于未捕获异常
+        assertThatCode(() -> watcher.processWatchKey(key, service, sources,
+                List.of(new SourceScanner.Root(root, "notes")))).doesNotThrowAnyException();
     }
 
     private static Thread watcherThread() {

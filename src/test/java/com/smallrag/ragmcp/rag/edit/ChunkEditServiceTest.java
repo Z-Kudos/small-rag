@@ -243,6 +243,27 @@ class ChunkEditServiceTest {
     }
 
     @Test
+    void whitespaceOnlyRechunkedChunkIsNotLocated() {
+        ChunkingService whitespace = mock(ChunkingService.class);
+        when(whitespace.chunk("abc", "doc-1")).thenReturn(new ChunkingService.ChunkingResult(
+                List.of(new TextChunk("   ", Map.of("chunk_type", "chunk"))), List.of(), 0));
+        ChunkCatalog catalog = catalogOf(List.of(new ChunkSummary("p-1", "   ", Map.of(
+                "doc_id", "doc-1", "chunk_type", "chunk"))));
+        ChunkEditService editService = new ChunkEditService(catalog, archive, ragService, whitespace,
+                new ObjectMapper(), sourceSyncService, activity);
+        when(archive.find("doc-1")).thenReturn(Optional.of(
+                new ArchivedDocument("doc-1", "abc", Map.of(), "v0.0.5", null)));
+        when(ragService.update(anyString(), anyString(), any()))
+                .thenReturn(new RagService.IngestResult("doc-1", 1, 0));
+
+        // 纯空白 needle 不是可定位的片段：不得以零宽 span 静默插入
+        assertThatThrownBy(() -> editService.editChunk("p-1", "X", null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("定位 chunk 失败");
+        verifyNoInteractions(ragService);
+    }
+
+    @Test
     void validationPrecedesActivityGateForChunkEdits() throws Exception {
         IndexActivityGuard.Lease lease = acquireOnAnotherThread(IndexActivityGuard.reindex("task-1"));
         try {

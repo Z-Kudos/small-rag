@@ -96,6 +96,16 @@ class LinkResolverTest {
     }
 
     @Test
+    void invalidCurrentSourcePathStillResolvesRelativeLink() {
+        // source_path 来自可配置/用户元数据：NUL 等非法字符不能中断整个图构建
+        LinkResolver.Result result = LinkResolver.resolve(
+                "c.md", "/data/sources/notes/sub/\0broken.md", PATHS);
+
+        assertThat(result.found()).isTrue();
+        assertThat(result.docIds()).containsExactly("doc-c");
+    }
+
+    @Test
     void parentRelativeLinkResolvesAgainstParentDirectory() {
         // 两个目录下都有 x.md：../x.md 应唯一命中父目录那份，不得被误判为当前目录同名文件
         Map<String, String> paths = Map.of(

@@ -449,6 +449,45 @@ class ChunkGraphTest {
                 docAChildWithLink, "document:docB", "links_to"));
     }
 
+    @Test
+    void expandFromCatalogQueriesSectionChunksOnce() {
+        ChunkCatalog catalog = mock(ChunkCatalog.class);
+        ChunkSummary chunk = withHeading(chunk("c1", "docA", "chunk", null, null, "0",
+                "正文", "/data/notes/a.md", null), "安装");
+        when(catalog.findByHeadingPath("docA", "安装")).thenReturn(List.of(chunk));
+
+        Optional<ChunkGraph.BuildResult> result =
+                ChunkGraph.expandFromCatalog(catalog, "section|docA|安装", 1, 100);
+
+        // 种子已取过的标题片段在 BFS 展开 section 节点时必须复用，不再查一次目录
+        assertThat(result).isPresent();
+        verify(catalog, org.mockito.Mockito.times(1)).findByHeadingPath("docA", "安装");
+    }
+
+    @Test
+    void fromSearchHitsSkipsMissingIdsAndNullDocId() {
+        Map<String, Object> noId = new java.util.LinkedHashMap<>();
+        noId.put("id", null);
+        noId.put("text", "没有 id");
+        noId.put("metadata", Map.of("doc_id", "docA"));
+        Map<String, Object> nullDocIdMetadata = new java.util.LinkedHashMap<>();
+        nullDocIdMetadata.put("doc_id", null);
+        Map<String, Object> nullDocId = new java.util.LinkedHashMap<>();
+        nullDocId.put("id", "p1");
+        nullDocId.put("text", "doc_id 为 null");
+        nullDocId.put("metadata", nullDocIdMetadata);
+
+        Map<String, Object> graph = ChunkGraph.fromSearchHits(List.of(noId, nullDocId));
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> nodes = (List<Map<String, Object>>) graph.get("nodes");
+        // null 不得变成字面量 "null" 节点：无 id 的命中直接跳过，doc_id 为 null 时不建文档节点
+        assertThat(nodes).extracting(node -> node.get("id")).containsExactly("p1");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> edges = (List<Map<String, Object>>) graph.get("edges");
+        assertThat(edges).isEmpty();
+    }
+
     private static List<ChunkGraph.GraphEdge> edgesOf(ChunkGraph.BuildResult result, String type) {
         return result.edges().stream().filter(edge -> type.equals(edge.type())).toList();
     }

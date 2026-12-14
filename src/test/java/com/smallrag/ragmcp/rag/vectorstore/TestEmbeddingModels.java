@@ -25,6 +25,17 @@ public final class TestEmbeddingModels {
     }
 
     /**
+     * 确定性哈希向量：与 {@link #hashing(int)} 同一算法，供手工构造 point 的测试使用。
+     *
+     * @param text       原文
+     * @param dimensions 维度
+     * @return 归一化向量
+     */
+    public static float[] hashingEmbedding(String text, int dimensions) {
+        return HashingEmbeddingModel.embed(text, dimensions);
+    }
+
+    /**
      * 返回固定向量（仅用于验证维度校验等不关心语义的场景）。
      */
     public static EmbeddingModel fixed(float[] vector) {
@@ -91,6 +102,10 @@ public final class TestEmbeddingModels {
         }
 
         private float[] embedText(String text) {
+            return embed(text, dimensions);
+        }
+
+        private static float[] embed(String text, int dimensions) {
             float[] vector = new float[dimensions];
             if (text == null || text.isBlank()) {
                 return vector;

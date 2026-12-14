@@ -168,12 +168,14 @@ class ArchiveSummaryIndex {
      * 立即落盘待写摘要（批量操作边界可显式调用）；没有变更时为空操作。
      */
     void flush() {
-        writesSinceFlush = 0;
         if (!dirty) {
+            writesSinceFlush = 0;
             return;
         }
-        dirty = false;
+        // 先落盘再清标记：落盘失败时保留脏状态，下一次 flush 立即重试而不是再等一个间隔
         persistAction.run();
+        dirty = false;
+        writesSinceFlush = 0;
     }
 
     /**
@@ -225,7 +227,10 @@ class ArchiveSummaryIndex {
         try {
             IndexFile index = objectMapper.readValue(indexFile, IndexFile.class);
             if (index == null || index.version() != INDEX_VERSION || index.documents() == null
-                    || index.fingerprints() == null) {
+                    || index.fingerprints() == null
+                    // 条目集合必须一一对应、摘要非 null：半损坏索引按缺失处理并重建
+                    || !index.documents().keySet().equals(index.fingerprints().keySet())
+                    || index.documents().values().stream().anyMatch(java.util.Objects::isNull)) {
                 return null;
             }
             return index;

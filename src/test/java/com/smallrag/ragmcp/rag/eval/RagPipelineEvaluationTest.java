@@ -9,13 +9,11 @@ import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import com.smallrag.ragmcp.rag.chunking.ChunkingService;
 import com.smallrag.ragmcp.rag.chunking.ChunkingStrategy;
 import com.smallrag.ragmcp.rag.vectorstore.FakeDocumentPointsPort;
+import com.smallrag.ragmcp.rag.vectorstore.TestEmbeddingModels;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.ai.document.Document;
-import org.springframework.ai.embedding.Embedding;
 import org.springframework.ai.embedding.EmbeddingModel;
-import org.springframework.ai.embedding.EmbeddingRequest;
-import org.springframework.ai.embedding.EmbeddingResponse;
 import org.springframework.ai.vectorstore.SimpleVectorStore;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -24,7 +22,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -49,12 +46,6 @@ class RagPipelineEvaluationTest {
     private static final int MAX_CHUNK_CHARS = 2_000;
     private static final int MAX_CONTEXT_CHARS = 20_000;
     private static final int EMBEDDING_DIMENSIONS = 64;
-
-    private static final List<String> STOPWORDS = List.of(
-            "the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with", "is", "are",
-            "be", "by", "as", "it", "this", "that", "these", "those", "which", "how", "does",
-            "do", "can", "while", "into", "over", "only", "one", "all", "any", "but", "not",
-            "from", "than", "then", "when", "where", "who", "what", "will", "should", "may");
 
     private final ObjectMapper objectMapper = JsonMapper.builder().build();
 
@@ -119,7 +110,7 @@ class RagPipelineEvaluationTest {
         properties.setChunkOverlap(CHUNK_OVERLAP);
         properties.getChunking().setStrategy(ChunkingStrategy.RECURSIVE);
 
-        EmbeddingModel embeddingModel = new HashingEmbeddingModel(EMBEDDING_DIMENSIONS);
+        EmbeddingModel embeddingModel = TestEmbeddingModels.hashing(EMBEDDING_DIMENSIONS);
         SimpleVectorStore vectorStore = SimpleVectorStore.builder(embeddingModel).build();
         ChunkingService chunkingService = new ChunkingService(properties, embeddingModel);
         DocumentArchive archive = new DocumentArchive(objectMapper, properties);
@@ -187,66 +178,5 @@ class RagPipelineEvaluationTest {
 
     private record EvalContext(RagService service, Map<String, String> docIds,
             Map<String, String> queryToTopic) {
-    }
-
-    /**
-     * 确定性哈希向量：按 token 哈希到固定维度，带符号累加并做 L2 归一化。
-     * 仅用于离线回归，不具备真实语义泛化能力。
-     */
-    private static final class HashingEmbeddingModel implements EmbeddingModel {
-
-        private final int dimensions;
-
-        private HashingEmbeddingModel(int dimensions) {
-            this.dimensions = dimensions;
-        }
-
-        @Override
-        public EmbeddingResponse call(EmbeddingRequest request) {
-            List<String> instructions = request.getInstructions();
-            List<Embedding> embeddings = new ArrayList<>(instructions.size());
-            for (int i = 0; i < instructions.size(); i++) {
-                embeddings.add(new Embedding(embedText(instructions.get(i)), i));
-            }
-            return new EmbeddingResponse(embeddings);
-        }
-
-        @Override
-        public float[] embed(Document document) {
-            return embedText(document.getText());
-        }
-
-        @Override
-        public int dimensions() {
-            return dimensions;
-        }
-
-        private float[] embedText(String text) {
-            float[] vector = new float[dimensions];
-            if (text == null || text.isBlank()) {
-                return vector;
-            }
-            for (String token : text.toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}]+")) {
-                if (token.length() < 2 || STOPWORDS.contains(token)) {
-                    continue;
-                }
-                int hash = token.hashCode();
-                int index = Math.floorMod(hash, dimensions);
-                float sign = ((hash >>> 1) & 1) == 0 ? 1f : -1f;
-                vector[index] += sign;
-            }
-            double norm = 0d;
-            for (float value : vector) {
-                norm += value * value;
-            }
-            if (norm == 0d) {
-                return vector;
-            }
-            float scale = (float) (1d / Math.sqrt(norm));
-            for (int i = 0; i < vector.length; i++) {
-                vector[i] *= scale;
-            }
-            return vector;
-        }
     }
 }

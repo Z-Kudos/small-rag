@@ -15,9 +15,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Chunk 级 Agent 面编辑：按 point id 读取、替换或删除某个 chunk，
@@ -52,7 +55,7 @@ public class ChunkEditService {
     public String getChunk(String pointId) {
         ChunkSummary chunk = find(pointId)
                 .orElseThrow(() -> new IllegalArgumentException("chunk 不存在: " + pointId));
-        Map<String, Object> payload = new java.util.LinkedHashMap<>();
+        Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("pointId", chunk.pointId());
         payload.put("text", chunk.text());
         putIfNotNull(payload, "docId", stringField(chunk.metadata(), "doc_id"));
@@ -97,7 +100,9 @@ public class ChunkEditService {
     /**
      * 删除 chunk（从归档原文中删除该片段对应的文本段，后整篇重切）。
      *
-     * @param confirm `true` 才继续；否则返回错误说明
+     * @param pointId      目标 chunk 的 point id
+     * @param confirm      `true` 才继续；否则返回错误说明
+     * @param expectedText 防过期快照覆盖：非空时必须与当前 chunk 内容一致
      */
     public String deleteChunk(String pointId, boolean confirm, String expectedText) {
         // 廉价参数校验先于门控
@@ -236,8 +241,10 @@ public class ChunkEditService {
     }
 
     /**
-     * 精确定位 target 在重切列表中的下标：tuple(type, parent_index, chunk_index, body)
-     * 精确匹配；多于一个匹配返回 -1（视为不一致）。
+     * 定位 target 在重切列表中的下标：type 与正文必须相等，
+     * {@code parent_index} / {@code chunk_index} 按 {@link #tupleMatches} 比较
+     * （两边都有值时精确相等，只在一边缺失时该字段不参与比较，兼容旧 payload）；
+     * 多于一个匹配返回 -1（视为不一致）。
      */
     private int locate(List<TextChunk> reChunked, ChunkSummary target,
             String targetHeadingPath) {
@@ -279,7 +286,8 @@ public class ChunkEditService {
     }
 
     private static int[] findSpan(String haystack, String needle, int fromIndex) {
-        if (needle == null || needle.isEmpty()) {
+        if (needle == null || needle.isBlank()) {
+            // 纯空白 needle 会编译成可匹配空串的正则并产生零宽 span：按无法定位处理
             return null;
         }
         int exact = haystack.indexOf(needle, fromIndex);
@@ -290,14 +298,14 @@ public class ChunkEditService {
         String[] tokens = needle.strip().split("\\s+");
         StringBuilder regex = new StringBuilder();
         for (String token : tokens) {
-            String escaped = java.util.regex.Pattern.quote(token);
+            String escaped = Pattern.quote(token);
             if (regex.length() == 0) {
                 regex.append(escaped);
             } else {
                 regex.append("\\s+").append(escaped);
             }
         }
-        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile(regex.toString()).matcher(haystack);
+        Matcher matcher = Pattern.compile(regex.toString()).matcher(haystack);
         matcher.region(fromIndex, haystack.length());
         if (matcher.find()) {
             return new int[] {matcher.start(), matcher.end()};
@@ -317,7 +325,7 @@ public class ChunkEditService {
     }
 
     private Map<String, Object> receipt(EditResult result, String pointId, String action) {
-        Map<String, Object> receipt = new java.util.LinkedHashMap<>();
+        Map<String, Object> receipt = new LinkedHashMap<>();
         receipt.put("documentId", result.docId());
         receipt.put("pointId", pointId);
         if (action != null) {

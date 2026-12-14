@@ -190,6 +190,54 @@ class ArchiveSummaryIndexTest {
     }
 
     @Test
+    void flushRetriesAfterPersistFailure() throws Exception {
+        String documentId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        writeDocument(documentId, "原文", "sig-flush");
+        FailingFlushIndex index = new FailingFlushIndex(tempDir);
+        index.ensureLoaded(this::documentFiles, this::readDocument);
+
+        Path file = tempDir.resolve(documentId + ".json");
+        ArchivedDocument updated = new ArchivedDocument(
+                documentId, "原文", Map.of(), "sig-updated", "2026-12-13T00:00:00Z");
+        mapper.writeValue(file.toFile(), updated);
+        index.put(updated, file);
+
+        // 第一次落盘失败：脏标记与待写内容必须保留，下一次 flush 立即重试
+        assertThatThrownBy(index::flush).isInstanceOf(IllegalStateException.class);
+        index.flush();
+
+        assertThat(index.persistCount()).isEqualTo(3);
+        assertThat(persistedSignature(documentId)).isEqualTo("sig-updated");
+    }
+
+    @Test
+    void rebuildsIndexWhenDocumentsAndFingerprintsDisagree() throws Exception {
+        String documentId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        writeDocument(documentId, "原文", "sig-file");
+        CountingIndex first = new CountingIndex(tempDir);
+        first.ensureLoaded(this::documentFiles, this::readDocument);
+
+        // 手动损坏的索引：documents 多出一个哨兵条目、fingerprints 与文件一致
+        Path indexFile = tempDir.resolve(".archive").resolve("index.json");
+        Map<String, Object> index = readIndexMap(indexFile);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> documents = (Map<String, Object>) index.get("documents");
+        documents.put("dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+                Map.of("documentId", "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+                        "chunkSignature", "sentinel-from-index", "textLength", 1));
+        Files.writeString(indexFile, mapper.writeValueAsString(index));
+
+        CountingIndex reopened = new CountingIndex(tempDir);
+        reopened.ensureLoaded(this::documentFiles, this::readDocument);
+
+        // 条目集合不一致必须整体重建，而不是带着哨兵/半损坏状态被当作已加载
+        assertThat(reopened.summariesSorted()).singleElement()
+                .extracting(ArchivedDocumentSummary::chunkSignature)
+                .isEqualTo("sig-file");
+        assertThat(reopened.persistCount()).isEqualTo(1);
+    }
+
+    @Test
     void inconsistentIdsReportsSummariesMissingFromFilesAndViceVersa() throws Exception {
         String readableId = "77777777-7777-7777-7777-777777777777";
         String corruptId = "88888888-8888-8888-8888-888888888888";
@@ -275,6 +323,31 @@ class ArchiveSummaryIndexTest {
         @Override
         void persist() {
             persists++;
+            super.persist();
+        }
+
+        private int persistCount() {
+            return persists;
+        }
+    }
+
+    /**
+     * 第 2 次落盘失败的子类：验证失败后脏标记不被丢弃，下一次 flush 会重试。
+     */
+    private static final class FailingFlushIndex extends ArchiveSummaryIndex {
+
+        private int persists;
+
+        private FailingFlushIndex(Path directory) {
+            super(new ObjectMapper(), directory);
+        }
+
+        @Override
+        void persist() {
+            persists++;
+            if (persists == 2) {
+                throw new IllegalStateException("模拟落盘失败");
+            }
             super.persist();
         }
 

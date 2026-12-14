@@ -7,11 +7,14 @@ import com.smallrag.ragmcp.rag.vectorstore.PointIds;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -46,6 +49,13 @@ public final class ChunkGraph {
     }
 
     private static final int MAX_LABEL = 80;
+    /** 节点 / 边 / 告警文本的格式常量：只在建图时拼一次，filterWarnings 复用同一标记。 */
+    private static final String DOCUMENT_PREFIX = "document:";
+    private static final String SECTION_PREFIX = "section|";
+    private static final String HEADING_SEPARATOR = " > ";
+    private static final String WARNING_CHUNK_MARKER = "chunk=";
+    private static final String AMBIGUOUS_WARNING_FORMAT =
+            "links_ambiguous: chunk=%s target=%s candidates=%s";
 
     private ChunkGraph() {
     }
@@ -64,7 +74,7 @@ public final class ChunkGraph {
         List<ChunkSummary> ordered = orderedChunks(chunks);
 
         // 文档节点与 source_path → doc_id 映射（links_to 用）
-        Map<String, String> pathsByDocId = new LinkedHashMap<>();
+        Map<String, String> docIdByPath = new LinkedHashMap<>();
         for (ChunkSummary chunk : ordered) {
             String docId = stringField(chunk.metadata(), "doc_id");
             if (docId == null) {
@@ -72,7 +82,7 @@ public final class ChunkGraph {
             }
             String sourcePath = stringField(chunk.metadata(), "source_path");
             if (sourcePath != null && !sourcePath.isBlank()) {
-                pathsByDocId.putIfAbsent(LinkResolver.normalize(LinkResolver.toPosix(sourcePath)), docId);
+                docIdByPath.putIfAbsent(LinkResolver.normalize(LinkResolver.toPosix(sourcePath)), docId);
             }
             putNode(nodes, chunkDocumentNode(docId, chunk.metadata()));
         }
@@ -86,7 +96,7 @@ public final class ChunkGraph {
             String headingPath = stringField(chunk.metadata(), "heading_path");
 
             putNode(nodes, chunkNode(chunk, chunkType));
-            edges.add(new GraphEdge("document:" + docId, chunk.pointId(), "contains"));
+            edges.add(new GraphEdge(DOCUMENT_PREFIX + docId, chunk.pointId(), "contains"));
             if (headingPath != null && !headingPath.isBlank()) {
                 String sectionId = sectionId(docId, headingPath);
                 putNode(nodes, sectionNode(sectionId, docId, headingPath, chunk.metadata()));
@@ -118,7 +128,7 @@ public final class ChunkGraph {
             }
             String currentSource = stringField(chunk.metadata(), "source_path");
             for (ResolvedLink link : resolveLinks(chunk.pointId(), currentSource, links,
-                    pathsByDocId, warnings)) {
+                    docIdByPath, warnings)) {
                 edges.add(link.edge());
             }
         }
@@ -150,8 +160,13 @@ public final class ChunkGraph {
             if (metadata == null) {
                 continue;
             }
-            String docId = String.valueOf(metadata.getOrDefault("doc_id", ""));
-            String id = String.valueOf(hit.get("id"));
+            Object idValue = hit.get("id");
+            if (idValue == null) {
+                // 无 id 的命中无法建节点：不得落成字面量 "null"
+                continue;
+            }
+            String id = String.valueOf(idValue);
+            String docId = Objects.toString(metadata.get("doc_id"), "");
             Map<String, Object> chunkNode = new LinkedHashMap<>();
             chunkNode.put("id", id);
             chunkNode.put("type", "chunk");
@@ -166,7 +181,7 @@ public final class ChunkGraph {
             chunkNode.put("label", snippet(hitText == null ? null : hitText.toString(), 120));
             putNode(nodes, seen, chunkNode);
             if (!docId.isBlank()) {
-                String docNodeId = "document:" + docId;
+                String docNodeId = DOCUMENT_PREFIX + docId;
                 putNode(nodes, seen, Map.of("id", docNodeId, "type", "document", "doc_id", docId));
                 addEdge(edges, seenEdges, docNodeId, id, "contains");
                 String heading = stringField(metadata, "heading_path");
@@ -284,16 +299,17 @@ public final class ChunkGraph {
         List<String> warnings = new ArrayList<>();
         Map<String, ChunkSummary> summaries = new LinkedHashMap<>();
         Map<String, List<ChunkSummary>> docChunks = new LinkedHashMap<>();
+        Map<String, List<ChunkSummary>> sectionChunks = new LinkedHashMap<>();
         GraphNode start;
         if (trimmed.startsWith("chunk:")) {
             start = chunkSeed(catalog, summaries, trimmed.substring("chunk:".length()).strip());
         } else if (trimmed.startsWith("doc:")) {
             start = documentSeed(catalog, trimmed.substring("doc:".length()).strip(), docChunks);
-        } else if (trimmed.startsWith("section|")) {
+        } else if (trimmed.startsWith(SECTION_PREFIX)) {
             String[] parts = trimmed.split("\\|", 3);
             start = parts.length == 3
-                    ? sectionSeed(catalog, parts[1], parts[2]) : null;
-        } else if (trimmed.contains(" > ")) {
+                    ? sectionSeed(catalog, sectionChunks, parts[1], parts[2]) : null;
+        } else if (trimmed.contains(HEADING_SEPARATOR)) {
             start = bareHeadingSeed(catalog, trimmed, warnings);
         } else {
             start = chunkSeed(catalog, summaries, trimmed);
@@ -312,7 +328,7 @@ public final class ChunkGraph {
         Map<String, GraphNode> nodes = new LinkedHashMap<>();
         Set<GraphEdge> edges = new LinkedHashSet<>();
         Deque<Map.Entry<String, Integer>> queue = new ArrayDeque<>();
-        Supplier<Map<String, String>> pathsByDocId = new Lazy<>(() -> sourcePathsByDocId(catalog));
+        Supplier<Map<String, String>> docIdByPath = new Lazy<>(() -> sourcePathsByDocId(catalog));
         nodes.put(start.id(), start);
         queue.add(Map.entry(start.id(), 0));
         while (!queue.isEmpty() && nodes.size() < maxNodes) {
@@ -325,8 +341,8 @@ public final class ChunkGraph {
             if (current == null) {
                 continue;
             }
-            for (Neighbor neighbor : neighbors(current, catalog, summaries, docChunks,
-                    pathsByDocId, warnings)) {
+            for (Neighbor neighbor : neighbors(current, catalog, summaries, docChunks, sectionChunks,
+                    docIdByPath, warnings)) {
                 edges.add(neighbor.edge());
                 if (nodes.size() >= maxNodes || nodes.containsKey(neighbor.node().id())) {
                     continue;
@@ -336,7 +352,7 @@ public final class ChunkGraph {
             }
         }
         // 与 expand() 的诱导子图对齐：补齐已访问节点之间未在 BFS 中走过的边
-        addFrontierEdges(edges, nodes, summaries, pathsByDocId, warnings);
+        addFrontierEdges(edges, nodes, summaries, docIdByPath, warnings);
         List<GraphEdge> keptEdges = edges.stream()
                 .filter(edge -> nodes.containsKey(edge.from()) && nodes.containsKey(edge.to()))
                 .toList();
@@ -372,12 +388,20 @@ public final class ChunkGraph {
         return chunkDocumentNode(docId, chunks.get(0).metadata());
     }
 
-    private static GraphNode sectionSeed(ChunkCatalog catalog, String docId, String headingPath) {
-        List<ChunkSummary> chunks = orderedChunks(catalog.findByHeadingPath(docId, headingPath));
+    private static GraphNode sectionSeed(ChunkCatalog catalog, Map<String, List<ChunkSummary>> sectionChunks,
+            String docId, String headingPath) {
+        List<ChunkSummary> chunks = sectionChunks(catalog, sectionChunks, docId, headingPath);
         if (chunks.isEmpty()) {
             return null;
         }
         return sectionNode(sectionId(docId, headingPath), docId, headingPath, chunks.get(0).metadata());
+    }
+
+    /** 同一 (docId, headingPath) 的片段在一次 expand 内只查询一次：种子与 BFS 展开共用。 */
+    private static List<ChunkSummary> sectionChunks(ChunkCatalog catalog,
+            Map<String, List<ChunkSummary>> cache, String docId, String headingPath) {
+        return cache.computeIfAbsent(sectionId(docId, headingPath),
+                id -> orderedChunks(catalog.findByHeadingPath(docId, headingPath)));
     }
 
     /**
@@ -411,91 +435,105 @@ public final class ChunkGraph {
     /** BFS 单步邻接：返回邻居节点与其规范化边（from 固定为图语义上的起点）。 */
     private static List<Neighbor> neighbors(GraphNode node, ChunkCatalog catalog,
             Map<String, ChunkSummary> summaries, Map<String, List<ChunkSummary>> docChunks,
-            Supplier<Map<String, String>> pathsByDocId, List<String> warnings) {
+            Map<String, List<ChunkSummary>> sectionChunks,
+            Supplier<Map<String, String>> docIdByPath, List<String> warnings) {
+        return switch (node.type()) {
+            case "document" -> documentNeighbors(node, catalog, summaries, docChunks);
+            case "section" -> sectionNeighbors(node, catalog, summaries, sectionChunks);
+            case "chunk" -> chunkNeighbors(node, catalog, summaries, docIdByPath, warnings);
+            default -> List.of();
+        };
+    }
+
+    private static List<Neighbor> documentNeighbors(GraphNode node, ChunkCatalog catalog,
+            Map<String, ChunkSummary> summaries, Map<String, List<ChunkSummary>> docChunks) {
         List<Neighbor> neighbors = new ArrayList<>();
-        switch (node.type()) {
-            case "document" -> {
-                String docId = stringField(node.attrs(), "doc_id");
-                if (docId == null) {
-                    break;
-                }
-                List<ChunkSummary> chunks = docChunks.computeIfAbsent(docId,
-                        id -> orderedChunks(catalog.listChunks(id)));
-                for (ChunkSummary chunk : chunks) {
-                    GraphNode chunkNode = chunkNode(chunk, stringField(chunk.metadata(), "chunk_type"));
-                    summaries.putIfAbsent(chunk.pointId(), chunk);
-                    neighbors.add(new Neighbor(chunkNode, new GraphEdge(node.id(), chunkNode.id(), "contains")));
-                }
+        String docId = stringField(node.attrs(), "doc_id");
+        if (docId == null) {
+            return neighbors;
+        }
+        List<ChunkSummary> chunks = docChunks.computeIfAbsent(docId,
+                id -> orderedChunks(catalog.listChunks(id)));
+        for (ChunkSummary chunk : chunks) {
+            GraphNode chunkNode = chunkNode(chunk, stringField(chunk.metadata(), "chunk_type"));
+            summaries.putIfAbsent(chunk.pointId(), chunk);
+            neighbors.add(new Neighbor(chunkNode, new GraphEdge(node.id(), chunkNode.id(), "contains")));
+        }
+        return neighbors;
+    }
+
+    private static List<Neighbor> sectionNeighbors(GraphNode node, ChunkCatalog catalog,
+            Map<String, ChunkSummary> summaries, Map<String, List<ChunkSummary>> sectionChunks) {
+        List<Neighbor> neighbors = new ArrayList<>();
+        String docId = stringField(node.attrs(), "doc_id");
+        String headingPath = stringField(node.attrs(), "heading_path");
+        if (docId == null || headingPath == null) {
+            return neighbors;
+        }
+        for (ChunkSummary chunk : sectionChunks(catalog, sectionChunks, docId, headingPath)) {
+            GraphNode chunkNode = chunkNode(chunk, stringField(chunk.metadata(), "chunk_type"));
+            summaries.putIfAbsent(chunk.pointId(), chunk);
+            neighbors.add(new Neighbor(chunkNode, new GraphEdge(node.id(), chunkNode.id(), "section")));
+        }
+        return neighbors;
+    }
+
+    private static List<Neighbor> chunkNeighbors(GraphNode node, ChunkCatalog catalog,
+            Map<String, ChunkSummary> summaries, Supplier<Map<String, String>> docIdByPath,
+            List<String> warnings) {
+        List<Neighbor> neighbors = new ArrayList<>();
+        ChunkSummary chunk = summaries.get(node.id());
+        if (chunk == null) {
+            return neighbors;
+        }
+        Map<String, Object> metadata = chunk.metadata();
+        String docId = stringField(metadata, "doc_id");
+        if (docId != null) {
+            GraphNode document = chunkDocumentNode(docId, metadata);
+            neighbors.add(new Neighbor(document,
+                    new GraphEdge(document.id(), node.id(), "contains")));
+        }
+        String headingPath = stringField(metadata, "heading_path");
+        if (docId != null && headingPath != null) {
+            String sectionId = sectionId(docId, headingPath);
+            GraphNode section = sectionNode(sectionId, docId, headingPath, metadata);
+            neighbors.add(new Neighbor(section,
+                    new GraphEdge(sectionId, node.id(), "section")));
+        }
+        String chunkType = stringField(metadata, "chunk_type");
+        String parentId = stringField(metadata, "parent_id");
+        if (parentId != null && ("child".equals(chunkType) || "chunk".equals(chunkType))) {
+            String parentPointId = PointIds.parentPointUuid(parentId).toString();
+            if (!parentPointId.equals(node.id())) {
+                catalog.findByPointId(parentPointId).ifPresent(parent -> {
+                    GraphNode parentNode = chunkNode(parent,
+                            stringField(parent.metadata(), "chunk_type"));
+                    summaries.putIfAbsent(parent.pointId(), parent);
+                    neighbors.add(new Neighbor(parentNode,
+                            new GraphEdge(parentNode.id(), node.id(), "parent_of")));
+                });
             }
-            case "section" -> {
-                String docId = stringField(node.attrs(), "doc_id");
-                String headingPath = stringField(node.attrs(), "heading_path");
-                if (docId == null || headingPath == null) {
-                    break;
+        }
+        if (parentId != null && "parent".equals(chunkType)) {
+            for (ChunkSummary child : orderedChunks(catalog.findByParentId(parentId))) {
+                String childType = stringField(child.metadata(), "chunk_type");
+                if (child.pointId().equals(node.id())
+                        || (!"child".equals(childType) && !"chunk".equals(childType))) {
+                    continue;
                 }
-                for (ChunkSummary chunk : orderedChunks(catalog.findByHeadingPath(docId, headingPath))) {
-                    GraphNode chunkNode = chunkNode(chunk, stringField(chunk.metadata(), "chunk_type"));
-                    summaries.putIfAbsent(chunk.pointId(), chunk);
-                    neighbors.add(new Neighbor(chunkNode, new GraphEdge(node.id(), chunkNode.id(), "section")));
-                }
+                GraphNode childNode = chunkNode(child, childType);
+                summaries.putIfAbsent(child.pointId(), child);
+                neighbors.add(new Neighbor(childNode,
+                        new GraphEdge(node.id(), childNode.id(), "parent_of")));
             }
-            case "chunk" -> {
-                ChunkSummary chunk = summaries.get(node.id());
-                if (chunk == null) {
-                    break;
-                }
-                Map<String, Object> metadata = chunk.metadata();
-                String docId = stringField(metadata, "doc_id");
-                if (docId != null) {
-                    GraphNode document = chunkDocumentNode(docId, metadata);
-                    neighbors.add(new Neighbor(document,
-                            new GraphEdge(document.id(), node.id(), "contains")));
-                }
-                String headingPath = stringField(metadata, "heading_path");
-                if (docId != null && headingPath != null) {
-                    String sectionId = sectionId(docId, headingPath);
-                    GraphNode section = sectionNode(sectionId, docId, headingPath, metadata);
-                    neighbors.add(new Neighbor(section,
-                            new GraphEdge(sectionId, node.id(), "section")));
-                }
-                String chunkType = stringField(metadata, "chunk_type");
-                String parentId = stringField(metadata, "parent_id");
-                if (parentId != null && ("child".equals(chunkType) || "chunk".equals(chunkType))) {
-                    String parentPointId = PointIds.parentPointUuid(parentId).toString();
-                    if (!parentPointId.equals(node.id())) {
-                        catalog.findByPointId(parentPointId).ifPresent(parent -> {
-                            GraphNode parentNode = chunkNode(parent,
-                                    stringField(parent.metadata(), "chunk_type"));
-                            summaries.putIfAbsent(parent.pointId(), parent);
-                            neighbors.add(new Neighbor(parentNode,
-                                    new GraphEdge(parentNode.id(), node.id(), "parent_of")));
-                        });
-                    }
-                }
-                if (parentId != null && "parent".equals(chunkType)) {
-                    for (ChunkSummary child : orderedChunks(catalog.findByParentId(parentId))) {
-                        String childType = stringField(child.metadata(), "chunk_type");
-                        if (child.pointId().equals(node.id())
-                                || (!"child".equals(childType) && !"chunk".equals(childType))) {
-                            continue;
-                        }
-                        GraphNode childNode = chunkNode(child, childType);
-                        summaries.putIfAbsent(child.pointId(), child);
-                        neighbors.add(new Neighbor(childNode,
-                                new GraphEdge(node.id(), childNode.id(), "parent_of")));
-                    }
-                }
-                List<String> links = linksMeta(metadata);
-                if (!links.isEmpty()) {
-                    String currentSource = stringField(metadata, "source_path");
-                    for (ResolvedLink link : resolveLinks(node.id(), currentSource, links,
-                            pathsByDocId.get(), warnings)) {
-                        GraphNode document = chunkDocumentNode(link.docId(), Map.of("doc_id", link.docId()));
-                        neighbors.add(new Neighbor(document, link.edge()));
-                    }
-                }
-            }
-            default -> {
+        }
+        List<String> links = linksMeta(metadata);
+        if (!links.isEmpty()) {
+            String currentSource = stringField(metadata, "source_path");
+            for (ResolvedLink link : resolveLinks(node.id(), currentSource, links,
+                    docIdByPath.get(), warnings)) {
+                GraphNode document = chunkDocumentNode(link.docId(), Map.of("doc_id", link.docId()));
+                neighbors.add(new Neighbor(document, link.edge()));
             }
         }
         return neighbors;
@@ -506,7 +544,7 @@ public final class ChunkGraph {
      * 只从已缓存的 chunk 摘要推导 document/section/parent 边，不再发起目录查询。
      */
     private static void addFrontierEdges(Set<GraphEdge> edges, Map<String, GraphNode> nodes,
-            Map<String, ChunkSummary> summaries, java.util.function.Supplier<Map<String, String>> pathsByDocId,
+            Map<String, ChunkSummary> summaries, Supplier<Map<String, String>> docIdByPath,
             List<String> warnings) {
         for (Map.Entry<String, ChunkSummary> entry : summaries.entrySet()) {
             String pointId = entry.getKey();
@@ -516,8 +554,8 @@ public final class ChunkGraph {
             }
             Map<String, Object> metadata = entry.getValue().metadata();
             String docId = stringField(metadata, "doc_id");
-            if (docId != null && nodes.containsKey("document:" + docId)) {
-                edges.add(new GraphEdge("document:" + docId, pointId, "contains"));
+            if (docId != null && nodes.containsKey(DOCUMENT_PREFIX + docId)) {
+                edges.add(new GraphEdge(DOCUMENT_PREFIX + docId, pointId, "contains"));
             }
             String headingPath = stringField(metadata, "heading_path");
             if (docId != null && headingPath != null) {
@@ -539,7 +577,7 @@ public final class ChunkGraph {
             if (!links.isEmpty()) {
                 String currentSource = stringField(metadata, "source_path");
                 for (ResolvedLink link : resolveLinks(pointId, currentSource, links,
-                        pathsByDocId.get(), warnings)) {
+                        docIdByPath.get(), warnings)) {
                     if (nodes.containsKey(link.edge().to())) {
                         edges.add(link.edge());
                     }
@@ -554,21 +592,20 @@ public final class ChunkGraph {
      * 格式只在此处维护，{@link #filterWarnings} 依赖它）。
      */
     private static List<ResolvedLink> resolveLinks(String chunkId, String currentSource,
-            List<String> links, Map<String, String> pathsByDocId, List<String> warnings) {
+            List<String> links, Map<String, String> docIdByPath, List<String> warnings) {
         List<ResolvedLink> resolvedLinks = new ArrayList<>();
         for (String target : links) {
-            LinkResolver.Result resolved = LinkResolver.resolve(target, currentSource, pathsByDocId);
+            LinkResolver.Result resolved = LinkResolver.resolve(target, currentSource, docIdByPath);
             if (!resolved.found()) {
                 continue;
             }
             if (resolved.ambiguous()) {
-                warnings.add("links_ambiguous: chunk=" + chunkId
-                        + " target=" + target + " candidates=" + resolved.docIds());
+                warnings.add(String.format(AMBIGUOUS_WARNING_FORMAT, chunkId, target, resolved.docIds()));
                 continue;
             }
             String targetDocId = resolved.docIds().get(0);
             resolvedLinks.add(new ResolvedLink(targetDocId,
-                    new GraphEdge(chunkId, "document:" + targetDocId, "links_to")));
+                    new GraphEdge(chunkId, DOCUMENT_PREFIX + targetDocId, "links_to")));
         }
         return resolvedLinks;
     }
@@ -588,7 +625,7 @@ public final class ChunkGraph {
 
     private static List<ChunkSummary> orderedChunks(List<ChunkSummary> chunks) {
         List<ChunkSummary> ordered = new ArrayList<>(chunks);
-        ordered.sort(java.util.Comparator
+        ordered.sort(Comparator
                 .comparingInt((ChunkSummary c) -> intField(c.metadata(), "chunk_index").orElse(Integer.MAX_VALUE))
                 .thenComparingInt(c -> intField(c.metadata(), "parent_index").orElse(Integer.MAX_VALUE))
                 .thenComparing(ChunkSummary::pointId));
@@ -601,7 +638,7 @@ public final class ChunkGraph {
      */
     private static List<String> filterWarnings(List<String> warnings, Set<String> visited) {
         return warnings.stream().filter(warning -> {
-            int marker = warning.indexOf("chunk=");
+            int marker = warning.indexOf(WARNING_CHUNK_MARKER);
             if (marker < 0) {
                 return true;
             }
@@ -646,12 +683,12 @@ public final class ChunkGraph {
         String trimmed = seed.strip();
         // doc:<uuid> | chunk:<pointId> | section|<...>
         if (trimmed.startsWith("doc:")) {
-            return "document:" + trimmed.substring("doc:".length());
+            return DOCUMENT_PREFIX + trimmed.substring("doc:".length());
         }
         if (trimmed.startsWith("chunk:")) {
             return trimmed.substring("chunk:".length());
         }
-        if (trimmed.startsWith("section|")) {
+        if (trimmed.startsWith(SECTION_PREFIX)) {
             return trimmed;
         }
         // 先看是否为已知 chunk id / document id
@@ -661,8 +698,8 @@ public final class ChunkGraph {
             }
         }
         // 裸 UUID 尝试 document / chunk 两种
-        if (full.nodes().stream().anyMatch(n -> n.id().equals("document:" + trimmed))) {
-            return "document:" + trimmed;
+        if (full.nodes().stream().anyMatch(n -> n.id().equals(DOCUMENT_PREFIX + trimmed))) {
+            return DOCUMENT_PREFIX + trimmed;
         }
         // heading_path 模糊匹配 section 节点（含 " > "）；section id 以 "|" 分隔各段
         for (GraphNode node : full.nodes()) {
@@ -681,7 +718,7 @@ public final class ChunkGraph {
         if (source != null) {
             attrs.put("source", source);
         }
-        return new GraphNode("document:" + docId, "document", attrs);
+        return new GraphNode(DOCUMENT_PREFIX + docId, "document", attrs);
     }
 
     private static GraphNode sectionNode(String id, String docId, String headingPath,
@@ -715,7 +752,7 @@ public final class ChunkGraph {
     }
 
     static String sectionId(String docId, String headingPath) {
-        return "section|" + docId + "|" + headingPath;
+        return SECTION_PREFIX + docId + "|" + headingPath;
     }
 
     private static void putNode(Map<String, GraphNode> nodes, GraphNode node) {
@@ -786,7 +823,7 @@ public final class ChunkGraph {
             return result;
         }
         if (value instanceof String string && !string.isBlank()) {
-            return java.util.Arrays.stream(string.split(","))
+            return Arrays.stream(string.split(","))
                     .map(String::strip).filter(s -> !s.isBlank()).toList();
         }
         return List.of();

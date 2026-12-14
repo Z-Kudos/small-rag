@@ -10,7 +10,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -116,6 +115,8 @@ public class TagService {
     /**
      * 统计知识库中全部标签与分类的使用量（只读取归档摘要，不加载原文）。
      *
+     * <p>两个列表使用同一排序口径：使用量降序，其次名称升序。
+     *
      * @return 包含 tags / categories 列表的统计
      */
     public Map<String, Object> listTags() {
@@ -134,17 +135,21 @@ public class TagService {
             }
         }
 
-        List<Map<String, Object>> tagItems = new ArrayList<>();
-        tagCounts.entrySet().stream()
-                .sorted(Comparator.<Map.Entry<String, Integer>>comparingInt(Map.Entry::getValue).reversed()
-                        .thenComparing(Map.Entry::getKey))
-                .forEach(entry -> tagItems.add(Map.of("name", entry.getKey(), "count", entry.getValue())));
-        List<Map<String, Object>> categoryItems = new ArrayList<>();
-        categoryCounts.forEach((name, count) -> categoryItems.add(Map.of("name", name, "count", count)));
+        List<Map<String, Object>> tagItems = sortedCounts(tagCounts);
+        List<Map<String, Object>> categoryItems = sortedCounts(categoryCounts);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("tags", tagItems);
         result.put("categories", categoryItems);
         return result;
+    }
+
+    /** 计数列表：使用量降序，其次名称升序（tags 与 categories 共用同一口径）。 */
+    private static List<Map<String, Object>> sortedCounts(Map<String, Integer> counts) {
+        return counts.entrySet().stream()
+                .sorted(Comparator.<Map.Entry<String, Integer>>comparingInt(Map.Entry::getValue).reversed()
+                        .thenComparing(Map.Entry::getKey))
+                .map(entry -> Map.<String, Object>of("name", entry.getKey(), "count", entry.getValue()))
+                .toList();
     }
 }

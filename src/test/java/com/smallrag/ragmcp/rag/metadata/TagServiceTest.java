@@ -219,6 +219,30 @@ class TagServiceTest {
     }
 
     @Test
+    void listTagsOrdersTagsAndCategoriesTheSameWay() {
+        when(archive.listSummaries()).thenReturn(List.of(
+                new ArchivedDocumentSummary("a", Map.of("tags", "rare", "category", "zeta"),
+                        null, null, 1),
+                new ArchivedDocumentSummary("b", Map.of("tags", "common", "category", "zeta"),
+                        null, null, 1),
+                new ArchivedDocumentSummary("c", Map.of("tags", "common", "category", "alpha"),
+                        null, null, 1)));
+
+        Map<String, Object> result = service.listTags();
+
+        // 两个列表同一口径：使用量降序，其次名称升序
+        assertThat(names(result.get("tags"))).containsExactly("common", "rare");
+        assertThat(names(result.get("categories"))).containsExactly("zeta", "alpha");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> names(Object items) {
+        return ((List<Map<String, Object>>) items).stream()
+                .map(item -> String.valueOf(item.get("name")))
+                .toList();
+    }
+
+    @Test
     void listTagsCountsTagsAndCategoriesFromSummaries() {
         when(archive.listSummaries()).thenReturn(List.of(
                 new ArchivedDocumentSummary("a", Map.of("tags", "rag,检索", "category", "技术"), null, null, 1),

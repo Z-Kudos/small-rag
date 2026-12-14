@@ -82,6 +82,17 @@ class DocumentTagsTest {
     }
 
     @Test
+    void collectionCategoryWithNullFirstElementBecomesEmpty() {
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put(DocumentTags.FIELD_CATEGORY, java.util.Arrays.asList(null, "Ops"));
+
+        DocumentTags.normalize(metadata);
+
+        // null 元素不是分类：不得规范化为字面量 "null" 进入过滤与统计
+        assertThat(metadata).doesNotContainKey(DocumentTags.FIELD_CATEGORY);
+    }
+
+    @Test
     void copyOfTrimsDeduplicatesAndKeepsCase() {
         assertThat(DocumentTags.copyOf(List.of(" RAG ", "rag", "", " RAG ")))
                 .containsExactly("RAG", "rag");

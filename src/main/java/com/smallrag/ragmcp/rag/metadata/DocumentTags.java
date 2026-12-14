@@ -120,7 +120,12 @@ public final class DocumentTags {
             return "";
         }
         if (value instanceof Collection<?> collection) {
-            return collection.isEmpty() ? "" : canonicalCategory(String.valueOf(collection.iterator().next()));
+            if (collection.isEmpty()) {
+                return "";
+            }
+            Object first = collection.iterator().next();
+            // null 元素不是分类：String.valueOf(null) 会得到字面量 "null"
+            return first == null ? "" : canonicalCategory(String.valueOf(first));
         }
         return canonicalCategory(String.valueOf(value));
     }

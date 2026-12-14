@@ -116,6 +116,22 @@ class RetentionCleanupServiceTest {
     }
 
     @Test
+    void failingDocumentDoesNotConsumeThePerRunBudget() {
+        properties.getRetention().setMaxDocumentsPerRun(1);
+        when(archive.listSummaries()).thenReturn(List.of(
+                summary("broken", Instant.now().minus(3, ChronoUnit.HOURS)),
+                summary("second", Instant.now().minus(2, ChronoUnit.HOURS))));
+        when(archive.delete("broken")).thenReturn(false);
+
+        RetentionCleanupService.CleanupReport report = service.cleanup(false, null);
+
+        // 失败不占额度：第二篇过期文档仍必须被清理，而不是被永久失败的第一篇饿死
+        assertThat(report.failed()).isEqualTo(1);
+        assertThat(report.deleted()).isEqualTo(1);
+        verify(archive).delete("second");
+    }
+
+    @Test
     void unparseableUpdatedAtIsSkippedInsteadOfDeleted() {
         ArchivedDocumentSummary bad = new ArchivedDocumentSummary(
                 "bad-time", Map.of(), null, "not-a-time", 10);

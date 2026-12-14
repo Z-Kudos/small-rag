@@ -6,6 +6,7 @@ import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocumentSummary;
 import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import com.smallrag.ragmcp.rag.sources.SourceSyncService;
+import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.vectorstore.VectorStore;
@@ -14,8 +15,6 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Service;
-
-import jakarta.annotation.PreDestroy;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -156,9 +155,11 @@ public class RetentionCleanupService {
             int deleted = 0;
             int failed = 0;
             int limit = retention.getMaxDocumentsPerRun();
+            // 额度按“已成功删除”计（dryRun 按命中计）：一篇永久失败的文档不得独占整轮额度
+            int budget = 0;
 
             for (ArchivedDocumentSummary summary : summaries) {
-                if (expired >= limit && limit > 0) {
+                if (budget >= limit && limit > 0) {
                     break;
                 }
                 if (!isExpired(summary, cutoff, retention.isDeleteArchive())) {
@@ -166,6 +167,7 @@ public class RetentionCleanupService {
                 }
                 expired++;
                 if (dryRun) {
+                    budget++;
                     continue;
                 }
                 try {
@@ -188,6 +190,7 @@ public class RetentionCleanupService {
                         }
                     }
                     deleted++;
+                    budget++;
                 } catch (Exception e) {
                     failed++;
                     log.warn("清理过期文档失败: docId={}, 原因={}", summary.documentId(), e.toString());
@@ -261,6 +264,7 @@ public class RetentionCleanupService {
         try {
             return Instant.parse(value);
         } catch (Exception e) {
+            log.debug("归档 TTL 标记无法解析，按不存在处理: value={} ({})", value, e.toString());
             return null;
         }
     }

@@ -648,6 +648,38 @@ class SourceSyncServiceTest {
     }
 
     @Test
+    void lockContentionRetriesAtMostOnce() {
+        ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
+        SourceSyncService retrying = new SourceSyncService(ragService,
+                new DocumentArchive(objectMapper, properties), properties,
+                new SourceStateStore(objectMapper, properties), guard, scheduler);
+        IndexActivityGuard.Lease lease = guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
+        try {
+            // 重试任务执行时重排的扫描直接在当前线程跑（仍然拿不到锁）
+            org.mockito.Mockito.doAnswer(invocation -> {
+                ((Runnable) invocation.getArgument(0)).run();
+                return null;
+            }).when(scheduler).execute(any(Runnable.class));
+
+            assertThatThrownBy(() -> retrying.sync(false))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("其他索引任务正在执行");
+            ArgumentCaptor<Runnable> retry = ArgumentCaptor.forClass(Runnable.class);
+            verify(scheduler, times(1)).schedule(retry.capture(),
+                    eq(SourceSyncService.RETRY_DELAY_SECONDS), eq(TimeUnit.SECONDS));
+
+            // 执行那次重试：锁仍被占用，不得再排第二次（否则每 30 秒无限重排）
+            retry.getValue().run();
+
+            verify(scheduler, times(1)).schedule(any(Runnable.class),
+                    org.mockito.ArgumentMatchers.anyLong(), eq(TimeUnit.SECONDS));
+        } finally {
+            guard.release(lease);
+            retrying.shutdown();
+        }
+    }
+
+    @Test
     void tombstoneWrittenDuringSyncIsNotClobberedBySnapshotSave() throws Exception {
         write(notes, "a.md", "AAA");
         service.sync(false);

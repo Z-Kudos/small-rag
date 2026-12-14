@@ -86,6 +86,15 @@ class DocumentArchiveTest {
     }
 
     @Test
+    void findNonUuidDocumentIdReturnsEmpty() {
+        DocumentArchive archive = archive();
+
+        // find 的 Optional 语义也覆盖非法 id：调用方统一按“不存在”处理，写操作仍严格校验
+        assertThat(archive.find("../escape")).isEmpty();
+        assertThat(archive.find("not-a-uuid")).isEmpty();
+    }
+
+    @Test
     void listSummariesUsesIndexAndSurvivesIndexLoss() throws Exception {
         Path documents = tempDir.resolve("documents");
         DocumentArchive archive = archive();

@@ -171,10 +171,10 @@ public class DocumentArchive {
     }
 
     /**
-     * 按文档 id 读取归档记录。
+     * 按文档 id 读取归档记录；非法 id 与不存在的 id 一样返回空（Optional 语义统一）。
      */
     public synchronized Optional<ArchivedDocument> find(String documentId) {
-        if (!enabled) {
+        if (!enabled || !isValidDocumentId(documentId)) {
             return Optional.empty();
         }
         Path path = fileFor(documentId);
@@ -226,15 +226,12 @@ public class DocumentArchive {
             return;
         }
         try {
-            ArchivedDocument current = objectMapper.readValue(path, ArchivedDocument.class);
-            ArchivedDocument updated = new ArchivedDocument(
+            updateArchived(path, current -> new ArchivedDocument(
                     current.documentId(),
                     current.text(),
                     current.metadata(),
                     chunkSignature,
-                    Instant.now().toString());
-            write(updated);
-            index.put(updated, path);
+                    Instant.now().toString()));
         } catch (Exception e) {
             throw new IllegalStateException("更新归档文档切分签名失败: " + documentId, e);
         }
@@ -262,21 +259,32 @@ public class DocumentArchive {
             return false;
         }
         try {
-            ArchivedDocument current = objectMapper.readValue(path, ArchivedDocument.class);
-            Map<String, String> metadata = new LinkedHashMap<>(current.metadata());
-            metadata.put(key, value);
-            ArchivedDocument updated = new ArchivedDocument(
-                    current.documentId(),
-                    current.text(),
-                    metadata,
-                    current.chunkSignature(),
-                    current.updatedAt());
-            write(updated);
-            index.put(updated, path);
+            updateArchived(path, current -> {
+                Map<String, String> metadata = new LinkedHashMap<>(current.metadata());
+                metadata.put(key, value);
+                return new ArchivedDocument(
+                        current.documentId(),
+                        current.text(),
+                        metadata,
+                        current.chunkSignature(),
+                        current.updatedAt());
+            });
             return true;
         } catch (Exception e) {
             throw new IllegalStateException("更新归档文档元数据失败: " + documentId, e);
         }
+    }
+
+    /**
+     * 读-改-写单篇归档并同步摘要索引：两个元数据入口共用同一流程，
+     * 只在变换函数里表达“是否刷新 updatedAt”等差异。
+     */
+    private void updateArchived(Path path, java.util.function.UnaryOperator<ArchivedDocument> updater)
+            throws IOException {
+        ArchivedDocument current = objectMapper.readValue(path, ArchivedDocument.class);
+        ArchivedDocument updated = updater.apply(current);
+        write(updated);
+        index.put(updated, path);
     }
 
     /**
@@ -398,11 +406,21 @@ public class DocumentArchive {
     }
 
     private Path fileFor(String documentId) {
-        try {
-            UUID.fromString(documentId);
-        } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("非法文档 id: " + documentId, e);
+        if (!isValidDocumentId(documentId)) {
+            throw new IllegalArgumentException("非法文档 id: " + documentId);
         }
         return directory.resolve(documentId + ".json");
+    }
+
+    private static boolean isValidDocumentId(String documentId) {
+        if (documentId == null) {
+            return false;
+        }
+        try {
+            UUID.fromString(documentId);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 }

@@ -26,6 +26,9 @@ import java.util.concurrent.TimeUnit;
  * <p>从 {@link SourceSyncService} 抽出，行为不变。生命周期由服务的 {@code @PreDestroy}
  * 调用 {@link #close()} 关闭；排除规则始终相对源根目录判定。
  *
+ * <p><b>已知限制</b>：被监控目录（含源根）删除后其 watch key 失效；根目录之后重建时
+ * 父目录未被监控，收不到 {@code ENTRY_CREATE}，watcher 不会自动恢复，依赖定时 / 手动扫描兜底。
+ *
  * @author zjk
  */
 @Slf4j
@@ -134,7 +137,9 @@ final class SourceWatcher {
             Files.walkFileTree(dir, new SimpleFileVisitor<>() {
                 @Override
                 public FileVisitResult preVisitDirectory(Path visited, BasicFileAttributes attributes) {
-                    if (!visited.equals(dir)) {
+                    // 源根自身总是注册；其余目录（含运行时新建目录作为 dir 传入）都要过
+                    // 隐藏 / 排除检查，否则 node_modules/ 等被排除目录自身也会被注册
+                    if (!visited.equals(sourceRoot)) {
                         if (sources.isSkipHidden() && SourceScanner.isHidden(visited)) {
                             return FileVisitResult.SKIP_SUBTREE;
                         }
@@ -200,31 +205,39 @@ final class SourceWatcher {
     boolean processWatchKey(WatchKey key, WatchService service,
             RagProperties.Sources sources, List<SourceScanner.Root> roots) {
         boolean relevant = false;
-        for (WatchEvent<?> event : key.pollEvents()) {
-            if (event.kind() == StandardWatchEventKinds.OVERFLOW) {
-                // 溢出期间的事件已丢失：重新递归注册，补上溢出期间新建、尚未有 watch key 的目录
-                relevant = true;
-                for (SourceScanner.Root root : roots) {
-                    if (Files.isDirectory(root.path())) {
-                        registerRecursively(root.path(), service, sources, root.path());
+        try {
+            for (WatchEvent<?> event : key.pollEvents()) {
+                if (event.kind() == StandardWatchEventKinds.OVERFLOW) {
+                    // 溢出期间的事件已丢失：重新递归注册，补上溢出期间新建、尚未有 watch key 的目录
+                    relevant = true;
+                    for (SourceScanner.Root root : roots) {
+                        if (Files.isDirectory(root.path())) {
+                            registerRecursively(root.path(), service, sources, root.path());
+                        }
                     }
+                    continue;
                 }
-                continue;
+                Path directory = (Path) key.watchable();
+                Path child = directory.resolve((Path) event.context());
+                if (sources.isSkipHidden() && SourceScanner.isHidden(child)) {
+                    continue;
+                }
+                if (event.kind() == StandardWatchEventKinds.ENTRY_CREATE
+                        && Files.isDirectory(child)) {
+                    // 排除规则相对源根目录：新建目录也必须以所属源根为基准 relativize
+                    registerRecursively(child, service, sources, sourceRootFor(child, roots));
+                }
+                // 任何非隐藏文件/目录事件都可能影响索引（含目录整体移入/移出）
+                relevant = true;
             }
-            Path directory = (Path) key.watchable();
-            Path child = directory.resolve((Path) event.context());
-            if (sources.isSkipHidden() && SourceScanner.isHidden(child)) {
-                continue;
+            if (!key.reset()) {
+                // 目录已删除/不可访问：该 key 永久失效，watcher 对根目录重建不再敏感（见类注释）
+                log.debug("watch key 已失效，停止监听该目录: {}", key.watchable());
             }
-            if (event.kind() == StandardWatchEventKinds.ENTRY_CREATE
-                    && Files.isDirectory(child)) {
-                // 排除规则相对源根目录：新建目录也必须以所属源根为基准 relativize
-                registerRecursively(child, service, sources, sourceRootFor(child, roots));
-            }
-            // 任何非隐藏文件/目录事件都可能影响索引（含目录整体移入/移出）
-            relevant = true;
+        } catch (ClosedWatchServiceException e) {
+            // close() 与事件处理竞态（register / pollEvents / reset）：与 take()/poll() 一样安静退出
+            return false;
         }
-        key.reset();
         return relevant;
     }
 

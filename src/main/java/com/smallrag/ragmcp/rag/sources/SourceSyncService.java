@@ -73,6 +73,8 @@ public class SourceSyncService {
 
     static final String ACTIVITY_LABEL = IndexActivityGuard.SOURCES;
     static final long RETRY_DELAY_SECONDS = 30;
+    /** 取锁失败后的延迟补扫最多排一次：长期持锁时不得每 30 秒无限重排。 */
+    private static final int MAX_RETRIES = 1;
     static final String META_SOURCE_KEY = "source_key";
     static final String META_SOURCE_ROOT = "source_root";
     static final String META_SOURCE_ROOT_PATH = "source_root_path";
@@ -96,6 +98,8 @@ public class SourceSyncService {
     private volatile boolean retryScheduled;
     private volatile boolean pendingScan;
     private volatile boolean pendingForce;
+    /** 已排队的延迟补扫次数；runLock 保护，扫描成功取锁后清零。 */
+    private int retryAttempts;
     private volatile Summary lastRun;
     private volatile String lastError;
     private volatile String lastTrigger;
@@ -174,6 +178,10 @@ public class SourceSyncService {
         }
 
         running = true;
+        synchronized (runLock) {
+            // 真正拿到锁后重新允许下一次“延迟补扫”
+            retryAttempts = 0;
+        }
         lastError = null;
         String startedAt = Instant.now().toString();
         long startedNanos = System.nanoTime();
@@ -429,7 +437,8 @@ public class SourceSyncService {
     }
 
     /**
-     * 取锁失败后的延迟重排：没有扫描运行/排队且没有已排队的重试时，30 秒后再试一次。
+     * 取锁失败后的延迟重排：没有扫描运行/排队且没有已排队的重试时，30 秒后再试一次
+     * （最多一次，见 {@link #MAX_RETRIES}）。
      *
      * <p>这样 {@code syncAsync} 的 {@code accepted=true} 表示“已受理、最终会执行”，
      * {@code rag_sync_status} 同时能看到 {@code lastError}；调度器已关闭时保留错误可见。
@@ -438,10 +447,11 @@ public class SourceSyncService {
      */
     private void scheduleRetry(boolean force) {
         synchronized (runLock) {
-            if (running || queued || retryScheduled) {
+            if (running || queued || retryScheduled || retryAttempts >= MAX_RETRIES) {
                 return;
             }
             retryScheduled = true;
+            retryAttempts++;
         }
         try {
             scheduler.schedule(() -> {
@@ -797,7 +807,7 @@ public class SourceSyncService {
     private static String sha256(byte[] bytes) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        } catch (Exception e) {
+        } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("计算源文件 SHA-256 失败", e);
         }
     }
@@ -866,12 +876,12 @@ public class SourceSyncService {
      * @param startedAt  开始时间（ISO-8601）
      * @param finishedAt 结束时间（ISO-8601）
      * @param durationMs 耗时（毫秒）
-     * @param roots      成功扫描的根目录数
+     * @param roots      已访问的根目录数（含部分扫描）
      * @param discovered 发现的候选文件数
      * @param indexed    新增文档数
      * @param updated    更新文档数
      * @param skipped    跳过数（未变化/空白/超限/墓碑）
-     * @param deleted    删除文档数（delete-missing=true）
+     * @param deleted    删除文档数（源文件清空 / delete-missing / 移除根目录）
      * @param failed     失败数
      * @param truncated  是否因单轮上限（max-files-per-scan）或线程中断提前结束
      */

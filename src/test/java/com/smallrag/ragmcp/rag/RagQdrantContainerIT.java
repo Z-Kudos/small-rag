@@ -6,6 +6,7 @@ import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import com.smallrag.ragmcp.rag.chunking.ChunkingService;
 import com.smallrag.ragmcp.rag.vectorstore.CleanupResult;
 import com.smallrag.ragmcp.rag.vectorstore.QdrantDocumentPointsPort;
+import com.smallrag.ragmcp.rag.vectorstore.TestEmbeddingModels;
 import io.qdrant.client.PointIdFactory;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.QdrantGrpcClient;
@@ -23,17 +24,14 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.springframework.ai.document.Document;
-import org.springframework.ai.embedding.Embedding;
 import org.springframework.ai.embedding.EmbeddingModel;
-import org.springframework.ai.embedding.EmbeddingRequest;
-import org.springframework.ai.embedding.EmbeddingResponse;
 import org.springframework.ai.vectorstore.qdrant.QdrantVectorStore;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.DockerImageName;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -59,6 +57,8 @@ class RagQdrantContainerIT {
 
     private static final String COLLECTION = "small_rag_it";
     private static final int DIMENSION = 32;
+    /** 钉版镜像的唯一来源；本地可用 -Dsmallrag.qdrant.image / SMALL_RAG_QDRANT_IMAGE 覆盖。 */
+    private static final String DEFAULT_QDRANT_IMAGE = pinnedQdrantImage();
 
     private static GenericContainer<?> qdrant;
     private static QdrantClient client;
@@ -74,10 +74,8 @@ class RagQdrantContainerIT {
     static void startQdrant() throws Exception {
         // 默认按 digest 钉版保证可复现；本地镜像可用 -Dsmallrag.qdrant.image 或
         // SMALL_RAG_QDRANT_IMAGE 覆盖（如 qdrant/qdrant:latest）。
-        // 升级 Qdrant 时同步更新 Dockerfile / compose.yaml / CI 工作流中的同一 digest。
         String image = System.getProperty("smallrag.qdrant.image",
-                System.getenv().getOrDefault("SMALL_RAG_QDRANT_IMAGE",
-                        "docker.io/qdrant/qdrant@sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649"));
+                System.getenv().getOrDefault("SMALL_RAG_QDRANT_IMAGE", DEFAULT_QDRANT_IMAGE));
         qdrant = new GenericContainer<>(DockerImageName.parse(image))
                 .withExposedPorts(6333, 6334)
                 .waitingFor(Wait.forHttp("/readyz").forPort(6333)
@@ -86,7 +84,7 @@ class RagQdrantContainerIT {
 
         client = new QdrantClient(QdrantGrpcClient.newBuilder(
                 qdrant.getHost(), qdrant.getMappedPort(6334), false).build());
-        embeddingModel = new HashEmbeddingModel(DIMENSION);
+        embeddingModel = TestEmbeddingModels.hashing(DIMENSION);
         vectorStore = QdrantVectorStore.builder(client, embeddingModel)
                 .collectionName(COLLECTION)
                 .initializeSchema(true)
@@ -186,6 +184,15 @@ class RagQdrantContainerIT {
         assertThat(pointIds(Filter.getDefaultInstance())).doesNotContain(orphanParent, legacy);
     }
 
+    private static String pinnedQdrantImage() {
+        Path file = Path.of("docker", "qdrant-image.txt");
+        try {
+            return Files.readString(file).strip();
+        } catch (Exception e) {
+            throw new IllegalStateException("读取 Qdrant 钉版镜像失败: " + file.toAbsolutePath(), e);
+        }
+    }
+
     private static Set<UUID> pointIds(Filter filter) throws Exception {
         Set<UUID> ids = new HashSet<>();
         ScrollPoints request = ScrollPoints.newBuilder()
@@ -232,69 +239,11 @@ class RagQdrantContainerIT {
     }
 
     private static List<Float> vector(String text) {
-        float[] embedding = HashEmbeddingModel.embed(text, DIMENSION);
+        float[] embedding = TestEmbeddingModels.hashingEmbedding(text, DIMENSION);
         List<Float> values = new ArrayList<>(embedding.length);
         for (float value : embedding) {
             values.add(value);
         }
         return values;
-    }
-
-    /**
-     * 确定性哈希 Embedding：不依赖外部模型，只用于验证真实 Qdrant 的读写链路。
-     */
-    private static final class HashEmbeddingModel implements EmbeddingModel {
-
-        private final int dimension;
-
-        private HashEmbeddingModel(int dimension) {
-            this.dimension = dimension;
-        }
-
-        @Override
-        public EmbeddingResponse call(EmbeddingRequest request) {
-            List<Embedding> embeddings = new ArrayList<>();
-            List<String> inputs = request.getInstructions();
-            for (int i = 0; i < inputs.size(); i++) {
-                embeddings.add(new Embedding(embed(inputs.get(i), dimension), i));
-            }
-            return new EmbeddingResponse(embeddings);
-        }
-
-        @Override
-        public float[] embed(Document document) {
-            return embed(document.getText(), dimension);
-        }
-
-        @Override
-        public float[] embed(String text) {
-            return embed(text, dimension);
-        }
-
-        @Override
-        public int dimensions() {
-            return dimension;
-        }
-
-        private static float[] embed(String text, int dimension) {
-            float[] values = new float[dimension];
-            if (text == null) {
-                return values;
-            }
-            for (int i = 0; i < text.length(); i++) {
-                values[Math.floorMod(text.charAt(i) * 31 + i, dimension)] += 1f;
-            }
-            double norm = 0;
-            for (float value : values) {
-                norm += value * value;
-            }
-            if (norm > 0) {
-                float scale = (float) (1.0 / Math.sqrt(norm));
-                for (int i = 0; i < values.length; i++) {
-                    values[i] *= scale;
-                }
-            }
-            return values;
-        }
     }
 }
