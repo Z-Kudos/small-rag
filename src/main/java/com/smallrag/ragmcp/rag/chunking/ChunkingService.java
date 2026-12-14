@@ -102,6 +102,20 @@ public class ChunkingService {
     }
 
     /**
+     * 有效语义切分下限：夹在 {@code [0, max]} 之间。
+     *
+     * <p>切分器与 {@link ChunkingSignature} 共用同一函数，避免“下限大于上限”这种
+     * 实际等价配置产生不同签名而触发多余重切。
+     *
+     * @param properties 当前 RAG 配置
+     * @return 实际参与语义切分的单块目标最小长度
+     */
+    public static int effectiveSemanticMinChars(RagProperties properties) {
+        int min = properties.getChunking().getSemantic().getMinChunkChars();
+        return Math.max(0, Math.min(min, effectiveSemanticMaxChars(properties)));
+    }
+
+    /**
      * 有效标题路径分隔符：null 或空白回落到 {@link #DEFAULT_HEADING_SEPARATOR}。
      *
      * @param properties 当前 RAG 配置
@@ -215,7 +229,7 @@ public class ChunkingService {
         return withChunkType(prependHeadingPath(MarkdownChunker.chunkSemantic(
                 text,
                 effectiveSemanticMaxChars(properties),
-                config.getMinChunkChars(),
+                effectiveSemanticMinChars(properties),
                 effectiveHeadingSeparator(properties),
                 Map.of(),
                 embeddingModel,

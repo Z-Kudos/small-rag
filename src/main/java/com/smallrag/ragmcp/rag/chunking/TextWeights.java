@@ -45,6 +45,11 @@ public final class TextWeights {
                 || (codePoint >= 0xFE30 && codePoint <= 0xFE4F)  // CJK 兼容形式
                 || (codePoint >= 0xFF01 && codePoint <= 0xFF60)  // 全角 ASCII/标点
                 || (codePoint >= 0xFFE0 && codePoint <= 0xFFE6)  // 全角符号
+                || (codePoint >= 0x17000 && codePoint <= 0x18CFF) // Tangut、Tangut 部件、契丹小字
+                || (codePoint >= 0x1AFF0 && codePoint <= 0x1AFFE) // 假名扩展-B
+                || (codePoint >= 0x1B000 && codePoint <= 0x1B16F) // 假名补充/扩展-A、小假名扩展
+                || (codePoint >= 0x1B170 && codePoint <= 0x1B2FF) // 女书
+                || (codePoint >= 0x1F200 && codePoint <= 0x1F2FF) // 囲み ideographic supplement
                 || (codePoint >= 0x20000 && codePoint <= 0x2FFFD) // CJK 统一表意扩展 B–F
                 || (codePoint >= 0x30000 && codePoint <= 0x3FFFD); // CJK 统一表意扩展 G–H
     }

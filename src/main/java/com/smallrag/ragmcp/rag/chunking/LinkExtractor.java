@@ -33,10 +33,13 @@ public final class LinkExtractor {
     private static final Pattern INLINE_LINK = Pattern.compile(
             "\\[(?:[^\\[\\]]|\\[[^\\[\\]]*\\])*\\]\\(\\s*"
                     + "(?:<([^<>\\n]{1,512})>|((?:[^()\\s]|\\([^()\\n]{0,512}\\)){1,512}))"
-                    + "(?:\\s+\"[^\"]{0,512}\"\\s*)?\\)");
+                    + "(?:\\s+(?:\"[^\"]{0,512}\"|'[^']{0,512}'|\\([^()\\n]{0,512}\\))\\s*)?\\)");
 
     /** 行内代码：等长反引号串包围的内容。 */
     private static final Pattern INLINE_CODE = Pattern.compile("(`+)([^\\n]*?)\\1");
+
+    /** 任意 URI scheme（{@code http:}、{@code file:}、{@code obsidian:} 等）。 */
+    private static final Pattern SCHEME = Pattern.compile("^[a-zA-Z][a-zA-Z0-9+.-]*:");
 
     /** wikilink：`[[target]]`、`[[target#anchor]]`、`[[target|alias]]`。 */
     private static final Pattern WIKILINK = Pattern.compile(
@@ -181,8 +184,8 @@ public final class LinkExtractor {
             return Optional.empty();
         }
         String lower = trimmed.toLowerCase(Locale.ROOT);
-        if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("ftp://")
-                || lower.startsWith("mailto:") || lower.startsWith("tel:")) {
+        // 协议相对地址（//host/path）与任意 scheme（http:、file:、obsidian: 等）都不是本库目标
+        if (trimmed.startsWith("//") || SCHEME.matcher(trimmed).find()) {
             return Optional.empty();
         }
         if (requireMarkdown && !(lower.endsWith(".md") || lower.endsWith(".markdown"))) {

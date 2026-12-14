@@ -21,7 +21,8 @@ import java.util.stream.Collectors;
  * <p>目标输入是标准 Markdown 或 Obsidian 兼容 Markdown，支持中英文。实现重点：
  * <ul>
  * <li>按 ATX / Setext 标题分节，并把标题路径写入 metadata；</li>
- * <li>fenced code、缩进代码、表格、引用/标注块作为受保护块，不按字符切断；</li>
+ * <li>fenced code、缩进代码、表格、数学块作为受保护块，不按字符切断；
+ *     引用/标注块在语义切分中仍参与质心合并（只在超长时才回落拆分）；</li>
  * <li>支持 YAML frontmatter，并提取 title / tags / aliases / description 元数据；</li>
  * <li>识别 Obsidian callout、wikilink，并保留原文；</li>
  * <li>超长块才回落到递归字符切分或按行切分。</li>
@@ -68,6 +69,8 @@ public final class MarkdownChunker {
             return List.of();
         }
 
+        // 本方法是窗口归一化的唯一入口：入参可以未归一化，重复归一化是幂等的。
+        // 服务层用同样的 ChunkWindow 规则只是为了签名与切分口径一致。
         int effectiveMax = ChunkWindow.normalizeSize(maxChars);
         int effectiveOverlap = ChunkWindow.normalizeOverlap(effectiveMax, overlap, effectiveMax / 2);
         String separator = ChunkingService.effectiveHeadingSeparator(headingSeparator);
@@ -169,8 +172,10 @@ public final class MarkdownChunker {
     /**
      * 分位数断点阈值：取节内相邻文本块相似度的指定分位数。
      * 相似样本不足（无法形成相邻对）时回落到绝对阈值。
+     *
+     * <p>包级可见以便直接锁定“受保护块不参与相邻对”的行为。
      */
-    private static double breakpointThreshold(List<Section> sections,
+    static double breakpointThreshold(List<Section> sections,
             Map<String, float[]> vectorByText,
             double fallbackThreshold,
             double percentile) {
@@ -178,9 +183,13 @@ public final class MarkdownChunker {
         for (Section section : sections) {
             float[] previous = null;
             for (Block block : section.blocks()) {
+                if (!isTextLike(block)) {
+                    // 受保护/超长/标题块不参与分位样本：重置相邻基线，避免跨界对污染阈值
+                    previous = null;
+                    continue;
+                }
                 float[] vector = vectorByText.get(block.text());
                 if (vector == null) {
-                    // 受保护/超长/标题块不参与分位样本：重置相邻基线，避免跨界对污染阈值
                     previous = null;
                     continue;
                 }

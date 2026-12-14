@@ -67,7 +67,7 @@ final class MarkdownDocumentParser {
      */
     private static Parsed parseFrontMatter(String markdown) {
         String[] lines = markdown.split("\n", -1);
-        if (lines.length < 3 || !"---".equals(lines[0].strip())) {
+        if (lines.length < 3 || !"---".equals(lines[0].stripTrailing())) {
             return new Parsed(markdown, Map.of());
         }
 
@@ -98,7 +98,10 @@ final class MarkdownDocumentParser {
 
         Map<String, Object> metadata = parseFrontMatterMetadata(
                 Arrays.asList(lines).subList(1, end));
-        String body = String.join("\n", Arrays.copyOfRange(lines, end + 1, lines.length)).strip();
+        // 与无 frontmatter 时一致：只去掉前导空行与尾部空白，strip() 会吃掉正文首行缩进
+        String body = String.join("\n", Arrays.copyOfRange(lines, end + 1, lines.length))
+                .replaceFirst("^(?:[ \t]*\n)+", "")
+                .stripTrailing();
         return new Parsed(body, metadata);
     }
 
@@ -268,8 +271,8 @@ final class MarkdownDocumentParser {
                 List<String> content = new ArrayList<>();
                 content.add(line.stripTrailing());
                 i++;
-                if (!stripped.equals("$$") && stripped.endsWith("$$") && stripped.length() > 4) {
-                    // 单行 $$...$$，不继续吞后续内容；未闭合的 "$$ x" 必须按多行块收集
+                if (!stripped.equals("$$") && stripped.endsWith("$$") && stripped.length() >= 4) {
+                    // 单行 $$...$$（含空的 $$$$），不继续吞后续内容；未闭合的 "$$ x" 必须按多行块收集
                     blocks.add(new Block(BlockType.MATH, content.get(0).strip(), 0, null));
                     continue;
                 }

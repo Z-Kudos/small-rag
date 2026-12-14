@@ -167,4 +167,18 @@ class LinkExtractorTest {
     void extractsOuterLinkWhoseTextContainsNestedImage() {
         assertThat(LinkExtractor.extract("[![img](x.png)](a.md)")).containsExactly("a.md");
     }
+
+    @Test
+    void inlineLinkAcceptsSingleQuotedAndParenthesizedTitles() {
+        // CommonMark 允许三种 title 形式；旧正则只认双引号，整条链接被丢弃
+        assertThat(LinkExtractor.extract("[a](a.md 'title')")).containsExactly("a.md");
+        assertThat(LinkExtractor.extract("[b](b.md (title))")).containsExactly("b.md");
+    }
+
+    @Test
+    void schemeTargetsAndProtocolRelativeUrlsAreNotLocalLinks() {
+        assertThat(LinkExtractor.extract(
+                "[a](//example.com/x.md) [b](file:///x/y.md) [c](obsidian://open?vault=x) [d](d.md)"))
+                .containsExactly("d.md");
+    }
 }

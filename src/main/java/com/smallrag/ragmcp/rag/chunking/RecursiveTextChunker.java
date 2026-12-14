@@ -74,8 +74,8 @@ public final class RecursiveTextChunker {
             return result;
         }
 
-        // 所有分隔符都无法再拆：按字符数硬切，保证单块不超限
-        return TextChunker.chunk(text, size, 0);
+        // 所有分隔符都无法再拆：按字符数硬切并保留全部字符（含前导空白）
+        return hardSplitPreserving(text, size);
     }
 
     /**

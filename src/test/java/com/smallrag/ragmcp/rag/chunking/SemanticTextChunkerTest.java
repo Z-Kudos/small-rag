@@ -336,4 +336,72 @@ class SemanticTextChunkerTest {
         assertThat(SemanticTextChunker.percentile(values, -1d)).isEqualTo(1d);
         assertThat(SemanticTextChunker.percentile(values, 2d)).isEqualTo(4d);
     }
+
+    @Test
+    void periodFollowedByClosingQuoteIsSentenceBoundary() {
+        EmbeddingModel model = vectorByText(Map.of(
+                "He said \"Hi.\"", new float[]{1f, 0f},
+                "She left.", new float[]{0f, 1f}));
+
+        // 区分度：旧正则要求句点后直接是空白，Hi." 与下一句粘连成一个 unit
+        assertThat(SemanticTextChunker.chunk(
+                "He said \"Hi.\" She left.", model, 800, 0, 0.5d, 64))
+                .containsExactly("He said \"Hi.\"", "She left.");
+    }
+
+    @Test
+    void abbreviationIsOnlyRecognizedAtWordBoundary() {
+        EmbeddingModel model = mock(EmbeddingModel.class);
+        when(model.embed(anyList())).thenAnswer(invocation -> {
+            List<String> texts = invocation.getArgument(0);
+            return texts.stream().map(text -> switch (text) {
+                case "Dr.", "He left." -> new float[]{0f, 1f};
+                default -> new float[]{1f, 0f};
+            }).toList();
+        });
+
+        // Dr. 是缩写：回并与后句；若被切开，Dr. 会因低相似度成为独立块
+        assertThat(SemanticTextChunker.chunk(
+                "Dr. Smith arrived. He left.", model, 800, 0, 0.5d, 64))
+                .containsExactly("Dr. Smith arrived.", "He left.");
+
+        EmbeddingModel piano = vectorByText(Map.of(
+                "I play piano.", new float[]{1f, 0f},
+                "Next.", new float[]{0f, 1f}));
+        // 区分度：piano. 以 no. 结尾，但不是缩写 No.，必须切句
+        assertThat(SemanticTextChunker.chunk(
+                "I play piano. Next.", piano, 800, 0, 0.5d, 64))
+                .containsExactly("I play piano.", "Next.");
+    }
+
+    @Test
+    void possessiveApostropheDoesNotTurnNextQuoteIntoCloser() {
+        // 区分度：旧实现把 students' 计入引号配对（奇数），下一句的 ' 被当成闭引号回挂
+        assertThat(SemanticTextChunker.chunk(
+                "The students' work. 'Excellent.'", fixedVectorModel(), 800, 0, 0.0d, 64))
+                .containsExactly("The students' work. 'Excellent.'");
+    }
+
+    @Test
+    void oversizedSentenceIsHardSplitWithinMaxChars() {
+        List<String> chunks = SemanticTextChunker.chunk(
+                "a".repeat(40), fixedVectorModel(), 4, 0, 0.0d, 64);
+
+        assertThat(chunks).hasSizeGreaterThan(1);
+        assertThat(chunks).allSatisfy(chunk ->
+                assertThat(TextWeights.weight(chunk)).isLessThanOrEqualTo(4));
+    }
+
+    @Test
+    void minCharsAboveMaxIsClampedToMax() {
+        EmbeddingModel model = vectorByText(Map.of(
+                "甲甲甲甲。", new float[]{1f, 0f},
+                "乙乙乙乙。", new float[]{0f, 1f}));
+
+        // minChars 10000 被钳制到 maxChars 8：语义断开不受未钳制的下限影响
+        List<String> chunks = SemanticTextChunker.chunk(
+                "甲甲甲甲。乙乙乙乙。", model, 8, 10000, 0.5d, 64);
+
+        assertThat(chunks).containsExactly("甲甲甲甲。", "乙乙乙乙。");
+    }
 }

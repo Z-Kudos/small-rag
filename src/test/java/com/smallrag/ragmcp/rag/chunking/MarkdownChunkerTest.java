@@ -442,4 +442,20 @@ class MarkdownChunkerTest {
 
         assertThat(chunks).hasSize(2);
     }
+
+    @Test
+    void percentileBreakpointIgnoresProtectedBlocksWithMatchingText() {
+        List<MarkdownDocumentParser.Block> blocks = List.of(
+                new MarkdownDocumentParser.Block(MarkdownDocumentParser.BlockType.PARAGRAPH, "same", 0, null),
+                new MarkdownDocumentParser.Block(MarkdownDocumentParser.BlockType.CODE, "same", 0, null),
+                new MarkdownDocumentParser.Block(MarkdownDocumentParser.BlockType.PARAGRAPH, "same", 0, null));
+        MarkdownDocumentParser.Section section = new MarkdownDocumentParser.Section(Map.of(), blocks);
+
+        // 受保护块即使文本与已嵌入文本块相同也不参与相邻对：没有样本时回落到绝对阈值。
+        // 区分度：只按文本查向量时会得到一对相似度 1.0，分位数阈值为 1.0 而不是回落值。
+        double threshold = MarkdownChunker.breakpointThreshold(
+                List.of(section), Map.of("same", new float[]{1f, 0f}), 0.75d, 0.5d);
+
+        assertThat(threshold).isEqualTo(0.75d);
+    }
 }

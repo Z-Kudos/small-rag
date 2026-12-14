@@ -90,9 +90,11 @@ final class OversizedBlockSplitter {
             return splitLines(text, maxChars);
         }
         String fence = open.group(1);
-        String opening = fence + open.group(2);
-        // 片段 = opening + 换行 + 内容 + 换行 + fence：预留两处换行
-        double budget = maxChars - TextWeights.weight(opening) - TextWeights.weight(fence)
+        String indent = leadingWhitespace(lines[0]);
+        String opening = indent + fence + open.group(2);
+        String closing = indent + fence;
+        // 片段 = opening + 换行 + 内容 + 换行 + closing：预留两处换行
+        double budget = maxChars - TextWeights.weight(opening) - TextWeights.weight(closing)
                 - 2 * NEWLINE_COST;
         if (budget < 1) {
             // 预算不足 1 个当量时硬切必然超出小数预算：改用完整上限按行切分
@@ -102,13 +104,13 @@ final class OversizedBlockSplitter {
                 Arrays.asList(lines).subList(1, lines.length - 1), budget);
         List<String> pieces = new ArrayList<>(groups.size());
         for (String group : groups) {
-            pieces.add(wrapFence(opening, fence, group));
+            pieces.add(wrapFence(opening, closing, group));
         }
         return pieces;
     }
 
-    private static String wrapFence(String opening, String fence, String content) {
-        return opening + "\n" + content + "\n" + fence;
+    private static String wrapFence(String opening, String closing, String content) {
+        return opening + "\n" + content + "\n" + closing;
     }
 
     /**
@@ -121,8 +123,11 @@ final class OversizedBlockSplitter {
                 || !"$$".equals(lines[lines.length - 1].strip())) {
             return splitLines(text, maxChars);
         }
-        // 片段 = "$$\n" + 内容 + "\n$$"：按两侧围栏的真实权重预留
-        double budget = maxChars - TextWeights.weight("$$\n") - TextWeights.weight("\n$$");
+        String indent = leadingWhitespace(lines[0]);
+        String opening = indent + "$$";
+        String closing = indent + "$$";
+        // 片段 = opening + "\n" + 内容 + "\n" + closing：按两侧围栏的真实权重预留
+        double budget = maxChars - TextWeights.weight(opening + "\n") - TextWeights.weight("\n" + closing);
         if (budget < 1) {
             // 预算不足 1 个当量时硬切必然超出小数预算：改用完整上限按行切分
             return splitLines(text, maxChars);
@@ -131,9 +136,20 @@ final class OversizedBlockSplitter {
                 Arrays.asList(lines).subList(1, lines.length - 1), budget);
         List<String> pieces = new ArrayList<>(groups.size());
         for (String group : groups) {
-            pieces.add("$$\n" + group + "\n$$");
+            pieces.add(opening + "\n" + group + "\n" + closing);
         }
         return pieces;
+    }
+
+    /**
+     * 行首空白：围栏/定界符的缩进属于 Markdown 结构，重建片段时必须保留。
+     */
+    private static String leadingWhitespace(String line) {
+        int end = 0;
+        while (end < line.length() && Character.isWhitespace(line.charAt(end))) {
+            end++;
+        }
+        return line.substring(0, end);
     }
 
     /**

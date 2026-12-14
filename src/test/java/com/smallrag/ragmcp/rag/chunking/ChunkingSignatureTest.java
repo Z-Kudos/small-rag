@@ -3,7 +3,6 @@ package com.smallrag.ragmcp.rag.chunking;
 import com.smallrag.ragmcp.config.RagProperties;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Field;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -84,12 +83,9 @@ class ChunkingSignatureTest {
     }
 
     @Test
-    void versionIsR7() throws Exception {
-        // VERSION 是私有常量，签名哈希无法反推版本字面值，这里直接读取常量
-        Field version = ChunkingSignature.class.getDeclaredField("VERSION");
-        version.setAccessible(true);
-
-        assertThat(version.get(null)).isEqualTo("v0.0.6-r7");
+    void versionIsR7() {
+        // 包级可见常量：直接引用，避免反射读取私有字段
+        assertThat(ChunkingSignature.VERSION).isEqualTo("v0.0.6-r7");
     }
 
     @Test
@@ -308,5 +304,51 @@ class ChunkingSignatureTest {
         properties.getChunking().getMarkdown().setHeadingSeparator(" / ");
 
         assertThat(ChunkingSignature.of(properties)).isNotEqualTo(before);
+    }
+
+    @Test
+    void fixedWindowIsNormalizedInSignature() {
+        RagProperties raw = new RagProperties();
+        raw.getChunking().setStrategy(ChunkingStrategy.FIXED);
+        raw.setChunkSize(0);
+        raw.setChunkOverlap(-5);
+
+        RagProperties normalized = new RagProperties();
+        normalized.getChunking().setStrategy(ChunkingStrategy.FIXED);
+        normalized.setChunkSize(1);
+        normalized.setChunkOverlap(0);
+
+        // 实际切分归一化到 size>=1、overlap>=0，签名必须镜像同一有效值
+        assertThat(ChunkingSignature.of(raw)).isEqualTo(ChunkingSignature.of(normalized));
+    }
+
+    @Test
+    void recursiveOverlapFallsBackToSizeTenthInSignature() {
+        RagProperties raw = new RagProperties();
+        raw.getChunking().setStrategy(ChunkingStrategy.RECURSIVE);
+        raw.setChunkSize(10);
+        raw.setChunkOverlap(9999);
+
+        RagProperties normalized = new RagProperties();
+        normalized.getChunking().setStrategy(ChunkingStrategy.RECURSIVE);
+        normalized.setChunkSize(10);
+        normalized.setChunkOverlap(1);
+
+        assertThat(ChunkingSignature.of(raw)).isEqualTo(ChunkingSignature.of(normalized));
+    }
+
+    @Test
+    void semanticMinIsClampedToMaxInSignature() {
+        RagProperties raw = new RagProperties();
+        raw.getChunking().setStrategy(ChunkingStrategy.SEMANTIC);
+        raw.getChunking().getSemantic().setMaxChunkChars(500);
+        raw.getChunking().getSemantic().setMinChunkChars(10_000);
+
+        RagProperties clamped = new RagProperties();
+        clamped.getChunking().setStrategy(ChunkingStrategy.SEMANTIC);
+        clamped.getChunking().getSemantic().setMaxChunkChars(500);
+        clamped.getChunking().getSemantic().setMinChunkChars(500);
+
+        assertThat(ChunkingSignature.of(raw)).isEqualTo(ChunkingSignature.of(clamped));
     }
 }

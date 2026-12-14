@@ -45,8 +45,10 @@ public final class ChunkingSignature {
      * （首行缩进、缩进围栏/水平线、未闭合数学块、frontmatter flow 序列）；
      * 表格/围栏/数学拆分预算按真实围栏权重统一）。
      * 版本号变化时旧归档会自动重切。
+     *
+     * <p>包级可见以便测试直接引用版本字面值，无需反射私有字段。
      */
-    private static final String VERSION = "v0.0.6-r7";
+    static final String VERSION = "v0.0.6-r7";
 
     private ChunkingSignature() {
     }
@@ -84,18 +86,20 @@ public final class ChunkingSignature {
         appendField(value, "strategy", strategy);
         switch (strategy) {
             case FIXED -> {
-                appendField(value, "size", properties.getChunkSize());
-                appendField(value, "overlap", properties.getChunkOverlap());
+                int size = ChunkWindow.normalizeSize(properties.getChunkSize());
+                appendField(value, "size", size);
+                appendField(value, "overlap", ChunkWindow.normalizeOverlap(size, properties.getChunkOverlap()));
             }
             case RECURSIVE -> {
-                appendField(value, "size", properties.getChunkSize());
-                appendField(value, "overlap", properties.getChunkOverlap());
+                int size = ChunkWindow.normalizeSize(properties.getChunkSize());
+                appendField(value, "size", size);
+                appendField(value, "overlap", ChunkWindow.normalizeOverlap(size, properties.getChunkOverlap()));
                 appendListField(value, "separators", ChunkingService.effectiveSeparators(
                         chunking.getRecursive().getSeparators()));
             }
             case SEMANTIC -> {
                 appendField(value, "max", ChunkingService.effectiveSemanticMaxChars(properties));
-                appendField(value, "min", chunking.getSemantic().getMinChunkChars());
+                appendField(value, "min", ChunkingService.effectiveSemanticMinChars(properties));
                 appendField(value, "threshold", chunking.getSemantic().getSimilarityThreshold());
                 appendField(value, "breakpoint-percentile", chunking.getSemantic().getBreakpointPercentile());
                 appendField(value, "heading-separator", ChunkingService.effectiveHeadingSeparator(properties));

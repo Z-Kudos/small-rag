@@ -378,4 +378,36 @@ class MarkdownDocumentParserTest {
         assertThat(document.sections().getFirst().metadata())
                 .containsEntry("frontmatter_tags", "a,b, c");
     }
+
+    @Test
+    void frontMatterBodyKeepsFirstLineIndent() {
+        String markdown = "---\ntitle: 标题\n---\n    first\n      second\n\n正文。";
+
+        ParsedDocument document = MarkdownDocumentParser.parse(markdown, " > ", Map.of());
+
+        // 与无 frontmatter 时一致：只去前导空行与尾部空白，strip() 会吃掉首行缩进
+        assertThat(document.blocks().getFirst().type()).isEqualTo(BlockType.CODE);
+        assertThat(document.blocks().getFirst().text()).isEqualTo("    first\n      second");
+    }
+
+    @Test
+    void fourDollarSignsIsSingleLineMathNotMultilineStart() {
+        ParsedDocument document = MarkdownDocumentParser.parse("$$$$\n\n正文。", " > ", Map.of());
+
+        // 区分度：旧判定 length > 4，$$$$ 被当成多行数学块开头吞掉正文
+        assertThat(document.blocks()).hasSize(2);
+        assertThat(document.blocks().get(0).type()).isEqualTo(BlockType.MATH);
+        assertThat(document.blocks().get(1).type()).isEqualTo(BlockType.PARAGRAPH);
+        assertThat(document.blocks().get(1).text()).isEqualTo("正文。");
+    }
+
+    @Test
+    void indentedFrontMatterOpeningIsNotFrontMatter() {
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "  ---\ntitle: 标题\n---\n正文。", " > ", Map.of());
+
+        // 开闭分隔符口径一致：只有列 0 的 --- 才是 frontmatter
+        assertThat(document.blocks()).anyMatch(block -> block.text().contains("title: 标题"));
+        assertThat(document.blocks()).anyMatch(block -> block.text().contains("正文。"));
+    }
 }

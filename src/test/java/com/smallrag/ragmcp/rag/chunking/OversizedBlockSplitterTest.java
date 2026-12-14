@@ -128,4 +128,33 @@ class OversizedBlockSplitterTest {
                 assertThat(TextWeights.weight(piece)).isLessThanOrEqualTo(5));
         assertThat(pieces.getFirst()).startsWith("    ");
     }
+
+    @Test
+    void fencedCodeSlicesKeepDelimiterIndentation() {
+        String code = "  ```java\n" + "lineOne();\nlineTwo();\nlineThree();\nlineFour();\n" + "  ```";
+
+        List<String> pieces = OversizedBlockSplitter.split(
+                new Block(BlockType.CODE, code, 0, null), 10, 0);
+
+        assertThat(pieces.size()).isGreaterThan(1);
+        assertThat(pieces).allSatisfy(piece -> {
+            // 解析器保留围栏缩进，拆分重建的每个片段也必须保留
+            assertThat(piece).startsWith("  ```java").endsWith("  ```");
+            assertThat(TextWeights.weight(piece)).isLessThanOrEqualTo(10);
+        });
+    }
+
+    @Test
+    void mathSlicesKeepDelimiterIndentation() {
+        String math = "  $$\n" + "x = 1\n".repeat(4) + "  $$";
+
+        List<String> pieces = OversizedBlockSplitter.split(
+                new Block(BlockType.MATH, math, 0, null), 7, 0);
+
+        assertThat(pieces.size()).isGreaterThan(1);
+        assertThat(pieces).allSatisfy(piece -> {
+            assertThat(piece).startsWith("  $$\n").endsWith("\n  $$");
+            assertThat(TextWeights.weight(piece)).isLessThanOrEqualTo(7);
+        });
+    }
 }

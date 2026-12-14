@@ -34,12 +34,12 @@ public final class SemanticTextChunker {
     private static final Pattern PARAGRAPH_BOUNDARY = Pattern.compile("\\n\\s*\\n+");
 
     /**
-     * 中英文句末标点、分号、省略号。英文句点要求后面跟空白，
+     * 中英文句末标点、分号、省略号。英文句点要求后面跟（可选的）闭引号/闭括号与空白，
      * 避免把 3.14、example.com 这类内容误判为句子边界。
      * 换行不在此处理——段落切分先行，段内换行保留在句子文本中。
      */
     private static final Pattern SENTENCE_BOUNDARY = Pattern.compile(
-            "(?<=[。！？!?；;…])|(?<=\\.)(?=\\s)");
+            "(?<=[。！？!?；;…])|(?<=\\.)(?=[\"')\\]}”’」』】》〉）］｝]*\\s)");
 
     /**
      * 句末闭合引号/括号：判断是否需要补空格时先跳过。
@@ -126,10 +126,16 @@ public final class SemanticTextChunker {
 
     /**
      * 常见英文缩写：句子切分后以此结尾的片段不构成句界，回并与后句。
+     *
+     * <p>缩写必须从词首开始匹配：{@code piano.} 虽以 {@code no.} 结尾，但不是缩写。
      */
     private static boolean endsWithAbbreviation(StringBuilder unit) {
         for (String abbreviation : ABBREVIATIONS) {
-            if (endsWith(unit, abbreviation)) {
+            int offset = unit.length() - abbreviation.length();
+            if (offset < 0 || !endsWith(unit, abbreviation)) {
+                continue;
+            }
+            if (offset == 0 || !Character.isLetter(unit.charAt(offset - 1))) {
                 return true;
             }
         }
@@ -197,8 +203,8 @@ public final class SemanticTextChunker {
      * 否则合并空格会插在引号前（{@code Hi! "She} 而不是 {@code Hi!" She}）。
      *
      * <p>ASCII 单双引号既可开也可闭：只有此前还有未闭合的同种引号时才回挂，
-     * 否则视为开引号（{@code He left. "Hello."} 不回挂）。缩写撇号
-     * （{@code don't}）不参与引号配对。
+     * 否则视为开引号（{@code He left. "Hello."} 不回挂）。缩写与所有格撇号
+     * （{@code don't}、{@code students'}）不参与引号配对。
      */
     private static List<String> reattachLeadingClosers(List<String> sentences) {
         List<String> result = new ArrayList<>(sentences.size());
@@ -212,7 +218,7 @@ public final class SemanticTextChunker {
                     break;
                 }
                 if (OPENING.indexOf(value) >= 0
-                        && (value == '"' ? doubleQuotes : singleQuotes) % 2 == 0) {
+                        && (value == '"' ? doubleQuotes : singleQuotes) == 0) {
                     // 歧义引号：此前没有未闭合的同种引号，视为开引号
                     break;
                 }
@@ -221,40 +227,84 @@ public final class SemanticTextChunker {
             if (closers > 0 && !result.isEmpty()) {
                 String head = sentence.substring(0, closers);
                 result.set(result.size() - 1, result.get(result.size() - 1) + head);
-                doubleQuotes += countQuotes(head, '"');
-                singleQuotes += countQuotes(head, '\'');
+                doubleQuotes = consumeClosers(head, '"', doubleQuotes);
+                singleQuotes = consumeClosers(head, '\'', singleQuotes);
                 String rest = sentence.substring(closers).strip();
                 if (!rest.isEmpty()) {
                     result.add(rest);
-                    doubleQuotes += countQuotes(rest, '"');
-                    singleQuotes += countQuotes(rest, '\'');
+                    doubleQuotes = unmatchedQuotes(rest, '"', doubleQuotes);
+                    singleQuotes = unmatchedQuotes(rest, '\'', singleQuotes);
                 }
             } else {
                 result.add(sentence);
-                doubleQuotes += countQuotes(sentence, '"');
-                singleQuotes += countQuotes(sentence, '\'');
+                doubleQuotes = unmatchedQuotes(sentence, '"', doubleQuotes);
+                singleQuotes = unmatchedQuotes(sentence, '\'', singleQuotes);
             }
         }
         return result;
     }
 
     /**
-     * 统计引号数量供配对判断；单引号夹在字母之间时是缩写撇号，不计入。
+     * 回挂的闭引号直接消耗未闭合计数。
      */
-    private static int countQuotes(CharSequence text, char quote) {
-        int count = 0;
+    private static int consumeClosers(String head, char quote, int unmatched) {
+        int open = unmatched;
+        for (int i = 0; i < head.length(); i++) {
+            if (head.charAt(i) == quote) {
+                open = Math.max(0, open - 1);
+            }
+        }
+        return open;
+    }
+
+    /**
+     * 更新未闭合 ASCII 引号计数：开引号 +1，闭引号 -1（不小于 0）。
+     *
+     * <p>单引号跳过缩写撇号（{@code don't}）与所有格撇号（{@code students'}）：
+     * 后者在“前面是字母、后面是空白/末尾且没有未闭合开引号”时判定。
+     */
+    private static int unmatchedQuotes(CharSequence text, char quote, int unmatched) {
+        int open = unmatched;
         for (int i = 0; i < text.length(); i++) {
             if (text.charAt(i) != quote) {
                 continue;
             }
-            if (quote == '\'' && i > 0 && i + 1 < text.length()
-                    && Character.isLetter(text.charAt(i - 1))
-                    && Character.isLetter(text.charAt(i + 1))) {
+            if (quote == '\'' && isApostrophe(text, i, open)) {
                 continue;
             }
-            count++;
+            if (isOpeningQuote(text, i)) {
+                open++;
+            } else if (open > 0) {
+                open--;
+            }
         }
-        return count;
+        return open;
+    }
+
+    /**
+     * 撇号判定：词内（字母-撇号-字母）恒为撇号；所有格（字母-撇号-空白/末尾）
+     * 仅在没有未闭合开引号时视为撇号，避免把真正的闭引号排除。
+     */
+    private static boolean isApostrophe(CharSequence text, int index, int unmatched) {
+        if (index == 0 || !Character.isLetter(text.charAt(index - 1))) {
+            return false;
+        }
+        if (index + 1 < text.length() && Character.isLetter(text.charAt(index + 1))) {
+            return true;
+        }
+        return unmatched == 0
+                && (index + 1 >= text.length() || Character.isWhitespace(text.charAt(index + 1)));
+    }
+
+    /**
+     * 开引号：句首或前一个字符是空白/开括号。
+     */
+    private static boolean isOpeningQuote(CharSequence text, int index) {
+        if (index == 0) {
+            return true;
+        }
+        char previous = text.charAt(index - 1);
+        return Character.isWhitespace(previous) || OPENING.indexOf(previous) >= 0;
     }
 
     /**

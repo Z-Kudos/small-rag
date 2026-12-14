@@ -73,30 +73,32 @@ class RecursiveTextChunkerTest {
     }
 
     @Test
-    void standaloneWhitespacePieceIsAppendedInsteadOfDropped() {
+    void whitespacePiecesStayAttachedInOrderWithoutExceedingSize() {
         String text = "ab。\n\ncdef";
 
+        // 同一输入覆盖两条路径：merge 中的独立空白片段，以及递归拆分时首片段是纯空白
+        // （addPart 在 parts 为空时保留）；空白必须并入相邻块，不能单独成块也不能被丢弃
         List<String> chunks = RecursiveTextChunker.chunk(text, 1, 0, List.of("。", "\n\n"));
 
         // 区分度：旧实现 merge 直接丢弃独立空白片段，join 变成 ab。cdef
         assertThat(String.join("", chunks)).isEqualTo(text);
+        assertThat(chunks).noneMatch(String::isBlank);
+        assertThat(chunks).anyMatch(chunk -> chunk.contains("\n\n"));
         // 空白并入也必须受 size 约束：旧实现会产出 "。\n\n"（权重 1.5 > 1）
         assertThat(chunks).allSatisfy(chunk ->
                 assertThat(TextWeights.weight(chunk)).isLessThanOrEqualTo(1));
     }
 
     @Test
-    void recursiveLeadingBlankIsAttachedToNeighbouringChunk() {
-        String text = "ab。\n\ncdef";
+    void hardSplitFallbackKeepsLeadingWhitespace() {
+        String text = "a。\tbbbbbbbbbb";
 
-        // "\n\ncdef" 递归拆分时首片段是纯空白（addPart 在 parts 为空时保留），
-        // 合并后必须并入相邻块，不能单独成块也不能被丢弃
-        List<String> chunks = RecursiveTextChunker.chunk(text, 1, 0, List.of("。", "\n\n"));
+        List<String> chunks = RecursiveTextChunker.chunk(text, 2, 0, List.of("。"));
 
-        assertThat(chunks).noneMatch(String::isBlank);
-        assertThat(chunks).anyMatch(chunk -> chunk.contains("\n\n"));
+        // 区分度：旧兜底走 TextChunker.chunk，strip 掉递归片段的前导 tab
+        assertThat(String.join("", chunks)).isEqualTo(text);
         assertThat(chunks).allSatisfy(chunk ->
-                assertThat(TextWeights.weight(chunk)).isLessThanOrEqualTo(1));
+                assertThat(TextWeights.weight(chunk)).isLessThanOrEqualTo(2));
     }
 
     @Test

@@ -22,6 +22,14 @@ class TextWeightsTest {
     }
 
     @Test
+    void supplementaryPlaneWideRangesCountAsWide() {
+        // 与 BMP 对应字符一致：かな補充 U+1B000、Tangut U+17000、囲み ideographic supplement U+1F200
+        assertThat(TextWeights.weight(Character.toString(0x1B000))).isEqualTo(1.0);
+        assertThat(TextWeights.weight(Character.toString(0x17000))).isEqualTo(1.0);
+        assertThat(TextWeights.weight(Character.toString(0x1F200))).isEqualTo(1.0);
+    }
+
+    @Test
     void emojiKeepsSurrogatePairWeight() {
         // 非宽增补码点保留原代理对语义 0.5
         assertThat(TextWeights.weight("😀")).isEqualTo(0.5);

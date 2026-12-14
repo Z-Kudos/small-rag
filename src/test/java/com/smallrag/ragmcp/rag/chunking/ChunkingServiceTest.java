@@ -297,7 +297,11 @@ class ChunkingServiceTest {
         ChunkingService.ChunkingResult result = service.chunk("知识库内容。".repeat(80), "doc-1");
 
         assertThat(result.parentCount()).isGreaterThan(0);
-        assertThat(result.parents()).hasSize(result.parentCount());
+        // 期望父块数由同一窗口直接切分独立算出，而不是从结果自身反推
+        List<TextChunk> expectedParents = MarkdownChunker.chunk(
+                "知识库内容。".repeat(80), 120, 10, " > ", Map.of());
+        assertThat(result.parentCount()).isEqualTo(expectedParents.size());
+        assertThat(result.parents()).hasSize(expectedParents.size());
 
         // 子块：只带 parent_id / parent_index，不再复制 parent_text
         assertThat(result.chunks()).isNotEmpty();
