@@ -276,7 +276,50 @@ public class DocumentArchive {
     }
 
     /**
-     * 读-改-写单篇归档并同步摘要索引：两个元数据入口共用同一流程，
+     * 批量把全部归档文档的切分签名置为 {@code null}，让启动自动重切重新处理它们。
+     *
+     * <p>全量重建清空向量库后调用：任务中断、失败、被撤销或进程重启时，未重处理的文档
+     * 若保留旧签名，启动自愈会误判“已是最新”而跳过，向量就永久缺失。已处理的文档
+     * 随后由 {@link #markIndexed(String, String)} 写回当前签名。
+     *
+     * <p>逐篇读-改-写（保留原文、元数据与 {@code updatedAt}），摘要索引只在最后落盘一次；
+     * 单篇失败只告警，归档被降级禁用时停止。
+     *
+     * @return 已失效的文档数；归档禁用时为 0
+     */
+    public synchronized int invalidateAllSignatures() {
+        if (!enabled) {
+            return 0;
+        }
+        ensureIndex();
+        int invalidated = 0;
+        for (ArchivedDocumentSummary summary : index.summariesSorted()) {
+            Path path = fileFor(summary.documentId());
+            if (!Files.isRegularFile(path)) {
+                continue;
+            }
+            try {
+                updateArchived(path, current -> new ArchivedDocument(
+                        current.documentId(),
+                        current.text(),
+                        current.metadata(),
+                        null,
+                        current.updatedAt()));
+                invalidated++;
+            } catch (Exception e) {
+                log.warn("失效归档切分签名失败: docId={}, 原因={}", summary.documentId(), e.toString());
+                if (!enabled) {
+                    break;
+                }
+            }
+        }
+        index.flush();
+        log.info("已失效 {} 篇归档文档的切分签名，启动自愈将重新切分", invalidated);
+        return invalidated;
+    }
+
+    /**
+     * 读-改-写单篇归档并同步摘要索引：元数据与签名入口共用同一流程，
      * 只在变换函数里表达“是否刷新 updatedAt”等差异。
      */
     private void updateArchived(Path path, java.util.function.UnaryOperator<ArchivedDocument> updater)

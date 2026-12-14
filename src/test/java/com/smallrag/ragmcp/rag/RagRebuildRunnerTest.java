@@ -492,4 +492,60 @@ class RagRebuildRunnerTest {
         assertThat(result.succeeded()).isEqualTo(1);
         assertThat(result.failed()).isZero();
     }
+
+    @Test
+    void cancelledRebuildLeavesUnprocessedSignaturesInvalidForStartupSelfHeal(@TempDir Path tempDir) {
+        String processedId = "11111111-1111-4111-8111-111111111111";
+        String unprocessedId = "22222222-2222-4222-8222-222222222222";
+        DocumentArchive realArchive = realArchive(tempDir);
+        realArchive.save(processedId, "第一篇文章", Map.of("source", "a"), SIGNATURE);
+        realArchive.save(unprocessedId, "第二篇文章", Map.of("source", "b"), SIGNATURE);
+        AtomicBoolean cancelled = new AtomicBoolean();
+        ReindexListener listener = new ReindexListener() {
+            @Override
+            public void onProgress(ReindexProgress progress) {
+                if (progress.stage() == ReindexProgress.Stage.REINDEXING && progress.processed() >= 1) {
+                    cancelled.set(true);
+                }
+            }
+
+            @Override
+            public boolean isCancelled() {
+                return cancelled.get();
+            }
+        };
+
+        RagService.RebuildResult result = runner(vectorStore, properties, realArchive)
+                .reindexArchived(true, listener);
+
+        assertThat(result.succeeded()).isEqualTo(1);
+        // 已处理文档：签名写回当前值
+        assertThat(realArchive.find(processedId).orElseThrow().chunkSignature())
+                .isEqualTo("test-signature");
+        // 清空后未处理的文档必须保持“待重切”：旧签名会让启动自愈误判已最新而永久跳过
+        assertThat(realArchive.find(unprocessedId).orElseThrow().chunkSignature()).isNull();
+    }
+
+    @Test
+    void successfulRebuildRestoresCurrentSignaturesForAllDocuments(@TempDir Path tempDir) {
+        String firstId = "33333333-3333-4333-8333-333333333333";
+        String secondId = "44444444-4444-4444-8444-444444444444";
+        DocumentArchive realArchive = realArchive(tempDir);
+        realArchive.save(firstId, "第一篇文章", Map.of(), SIGNATURE);
+        realArchive.save(secondId, "第二篇文章", Map.of(), SIGNATURE);
+
+        RagService.RebuildResult result = runner(vectorStore, properties, realArchive)
+                .reindexArchived(true, progress -> {
+                });
+
+        assertThat(result.succeeded()).isEqualTo(2);
+        assertThat(realArchive.listAll())
+                .allSatisfy(document -> assertThat(document.chunkSignature()).isEqualTo("test-signature"));
+    }
+
+    private DocumentArchive realArchive(Path tempDir) {
+        RagProperties realProperties = new RagProperties();
+        realProperties.setArchiveDir(tempDir.resolve("documents").toString());
+        return new DocumentArchive(new ObjectMapper(), realProperties);
+    }
 }

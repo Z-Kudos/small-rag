@@ -112,6 +112,9 @@ class RagRebuildRunner {
                 progress.onProgress(cancelledProgress(0, 0, 0, 0));
                 return new RagService.RebuildResult(0, 0, 0, false);
             }
+            // 清空后先把全部签名置空：任务中断/失败/被撤销或进程重启时，未重处理的文档
+            // 仍会被启动自愈重切，而不是因旧签名被判为已最新而永久缺向量（审计 F-9-1）
+            documentArchive.invalidateAllSignatures();
         }
 
         List<ArchivedDocumentSummary> documents = documentArchive.listSummaries();

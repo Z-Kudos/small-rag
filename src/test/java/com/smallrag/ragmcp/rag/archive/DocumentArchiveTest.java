@@ -217,6 +217,31 @@ class DocumentArchiveTest {
     }
 
     @Test
+    void invalidateAllSignaturesClearsEverySignatureAndPersistsIndexOnce() {
+        CountingArchive archive = countingArchive();
+        String firstId = "12121212-1212-4212-8212-121212121212";
+        String secondId = "34343434-3434-4434-8434-343434343434";
+        archive.save(firstId, "第一段原文", Map.of("source", "handbook"), "signature-1");
+        archive.save(secondId, "第二段原文", Map.of("source", "faq"), "signature-1");
+        int writesBefore = archive.indexWriteCount();
+
+        assertThat(archive.invalidateAllSignatures()).isEqualTo(2);
+
+        // 只失效签名：原文与元数据原样保留
+        assertThat(archive.listAll()).allSatisfy(document -> {
+            assertThat(document.chunkSignature()).isNull();
+            assertThat(document.text()).isNotBlank();
+            assertThat(document.metadata()).isNotEmpty();
+        });
+        // 批量读-改-写之后显式落盘一次
+        assertThat(archive.indexWriteCount()).isEqualTo(writesBefore + 1);
+        // 索引已落盘：重新打开直接读到失效签名，启动自愈才会重切
+        assertThat(archive().listSummaries())
+                .hasSize(2)
+                .allSatisfy(summary -> assertThat(summary.chunkSignature()).isNull());
+    }
+
+    @Test
     void rejectsNonUuidDocumentId() {
         assertThatThrownBy(() -> archive().save("../escape", "text", Map.of(), "signature"))
                 .isInstanceOf(IllegalArgumentException.class)
