@@ -115,7 +115,8 @@ class MarkdownDocumentParserTest {
     }
 
     @Test
-    void extractsFrontMatterMetadataAndExcludesItFromText() {        String markdown = """
+    void extractsFrontMatterMetadataAndExcludesItFromText() {
+        String markdown = """
                 ---
                 title: 测试笔记
                 tags: [rag, markdown]

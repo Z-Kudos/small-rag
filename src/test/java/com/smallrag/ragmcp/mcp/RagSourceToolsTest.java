@@ -39,9 +39,26 @@ class RagSourceToolsTest {
     @Test
     void syncStatusDelegates() {
         SourceSyncService.Summary summary = new SourceSyncService.Summary(
-                "2026-11-07T10:00:00Z", "2026-11-07T10:00:01Z", 1000, 2, 5, 1, 2, 2, 0, 0, false);
+                /* startedAt */ "2026-11-07T10:00:00Z",
+                /* finishedAt */ "2026-11-07T10:00:01Z",
+                /* durationMs */ 1000,
+                /* roots */ 2,
+                /* discovered */ 5,
+                /* indexed */ 1,
+                /* updated */ 2,
+                /* skipped */ 2,
+                /* deleted */ 0,
+                /* failed */ 0,
+                /* truncated */ false);
         SourceSyncService.Status status = new SourceSyncService.Status(
-                true, false, false, List.of("/docs"), 300, "定时", null, summary);
+                /* enabled */ true,
+                /* running */ false,
+                /* queued */ false,
+                /* directories */ List.of("/docs"),
+                /* scanIntervalSeconds */ 300,
+                /* lastTrigger */ "定时",
+                /* lastError */ null,
+                /* lastRun */ summary);
         when(sourceSyncService.status()).thenReturn(status);
 
         assertThat(tools.ragSyncStatus())

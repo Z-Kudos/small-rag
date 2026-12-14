@@ -1055,6 +1055,7 @@ class ReindexTaskServiceTest {
                 java.util.concurrent.atomic.AtomicInteger successes = new java.util.concurrent.atomic.AtomicInteger();
                 java.util.concurrent.atomic.AtomicInteger rejected = new java.util.concurrent.atomic.AtomicInteger();
                 List<Thread> threads = new java.util.ArrayList<>();
+                AtomicReference<Throwable> threadFailure = new AtomicReference<>();
                 for (int i = 0; i < 16; i++) {
                     Thread t = new Thread(() -> {
                         try {
@@ -1063,8 +1064,8 @@ class ReindexTaskServiceTest {
                             successes.incrementAndGet();
                         } catch (IllegalStateException e) {
                             rejected.incrementAndGet();
-                        } catch (Exception e) {
-                            throw new RuntimeException(e);
+                        } catch (Throwable e) {
+                            threadFailure.compareAndSet(null, e);
                         }
                     });
                     threads.add(t);
@@ -1073,6 +1074,7 @@ class ReindexTaskServiceTest {
                 for (Thread t : threads) {
                     t.join(10_000);
                 }
+                assertThat(threadFailure.get()).as("并发线程不得静默失败").isNull();
                 assertThat(workerEntered.await(5, TimeUnit.SECONDS)).isTrue();
                 assertThat(successes.get()).isEqualTo(1);
                 assertThat(executions.get()).isEqualTo(1);
@@ -1204,50 +1206,19 @@ class ReindexTaskServiceTest {
     }
 
     @Test
-    void releaseRunningDoesNotClearNewlyClaimedTask() throws Exception {
+    void releaseRunningDoesNotClearNewlyClaimedTask() {
         ReindexTaskRegistry registry = new ReindexTaskRegistry(new ReindexStateStore(stateBackend));
-        AtomicReference<String> markerState = new AtomicReference<>("old");
-        CountDownLatch checked = new CountDownLatch(1);
-        CountDownLatch proceed = new CountDownLatch(1);
-        @SuppressWarnings("unchecked")
-        AtomicReference<String> marker = mock(AtomicReference.class);
-        when(marker.get()).thenAnswer(invocation -> {
-            // 旧实现：先读取判断，再置空；读取后暂停，模拟被抢占
-            String seen = markerState.get();
-            checked.countDown();
-            assertThat(proceed.await(5, TimeUnit.SECONDS)).isTrue();
-            return seen;
-        });
-        when(marker.compareAndSet(any(), any())).thenAnswer(invocation ->
-                markerState.compareAndSet(invocation.getArgument(0), invocation.getArgument(1)));
-        doAnswer(invocation -> {
-            markerState.set(invocation.getArgument(0));
-            return null;
-        }).when(marker).set(any());
-        Field field = ReindexTaskRegistry.class.getDeclaredField("runningTaskId");
-        field.setAccessible(true);
-        field.set(registry, marker);
-
-        CountDownLatch finished = new CountDownLatch(1);
-        Thread releaser = new Thread(() -> {
-            registry.releaseRunning("old");
-            finished.countDown();
-        });
-        releaser.start();
-        while (checked.getCount() > 0 && finished.getCount() > 0) {
-            Thread.sleep(5);
-        }
-        if (checked.getCount() == 0) {
-            // 旧实现已通过检查但尚未置空：另一线程先置空，随后新任务认领
-            markerState.set(null);
-        }
+        assertThat(registry.claimRunning("old")).isTrue();
+        assertThat(registry.clearClaimedRunning("old")).isTrue();
         assertThat(registry.claimRunning("new")).isTrue();
-        proceed.countDown();
-        releaser.join(5_000);
 
-        assertThat(markerState.get())
-                .as("旧任务的释放不得清掉新任务的运行标记")
-                .isEqualTo("new");
+        // 旧任务的迟到释放：CAS 不匹配，必须返回 false 且保留新标记
+        assertThat(registry.releaseRunning("old")).isFalse();
+        assertThat(registry.runningTaskId()).isEqualTo("new");
+
+        // 只有真正持有者的释放才成功
+        assertThat(registry.releaseRunning("new")).isTrue();
+        assertThat(registry.runningTaskId()).isNull();
     }
 
     @Test

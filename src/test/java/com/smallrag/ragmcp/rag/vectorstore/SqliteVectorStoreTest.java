@@ -84,6 +84,10 @@ class SqliteVectorStoreTest {
             assertThat(hits.get(i - 1).getScore()).isGreaterThanOrEqualTo(hits.get(i).getScore());
         }
         assertThat(hits).allSatisfy(document -> assertThat(document.getScore()).isBetween(-1.0, 1.0));
+        // 相关文档必须排在无关文档之前，而不是只验证“有序”
+        assertThat(hits.getFirst().getText()).contains("向量");
+        assertThat(store.similaritySearch(SearchRequest.builder()
+                .query("向量检索原理").topK(1).similarityThreshold(0.0).build())).hasSize(1);
     }
 
     @Test
@@ -289,7 +293,8 @@ class SqliteVectorStoreTest {
     }
 
     @Test
-    void sqliteDocumentPointsPortCleansOrphanParents() {        EmbeddingModel model = TestEmbeddingModels.hashing(32);
+    void sqliteDocumentPointsPortCleansOrphanParents() {
+        EmbeddingModel model = TestEmbeddingModels.hashing(32);
         SqliteVectorStore store = new SqliteVectorStore(properties(32), model);
         store.ensureReady();
         // liveParent 有子块；orphanParent 没有
@@ -302,6 +307,10 @@ class SqliteVectorStoreTest {
                         .build(),
                 Document.builder().id(PointIds.chunkPointUuid("d1", "sig", 0).toString()).text("子块")
                         .metadata(Map.of("doc_id", "d1", "chunk_type", "child", "parent_id", "live"))
+                        .build(),
+                // legacy 片段：没有 chunk_type，清理必须同样覆盖
+                Document.builder().id(PointIds.chunkPointUuid("d1", "sig", 1).toString()).text("旧片段")
+                        .metadata(Map.of("doc_id", "d1"))
                         .build()));
         SqliteDocumentPointsPort port = new SqliteDocumentPointsPort(dbPath);
 
@@ -309,6 +318,7 @@ class SqliteVectorStoreTest {
 
         assertThat(result.parentPoints()).isEqualTo(2);
         assertThat(result.orphanParents()).isEqualTo(1);
+        assertThat(result.legacyPoints()).isEqualTo(1);
         assertThat(store.countOrphanParents()).isZero();
     }
 

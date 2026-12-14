@@ -61,12 +61,12 @@ class ChunkGraphTest {
 
     @Test
     void buildsDocumentChunkSectionAndParentEdges() {
-        ChunkGraph.BuildResult result = ChunkGraph.build(sample());
+        ChunkGraph.BuildResult result = ChunkGraph.build(graphSample());
 
         assertThat(result.nodes()).extracting(ChunkGraph.GraphNode::type)
-                .contains("document", "chunk");
+                .contains("document", "chunk", "section");
         assertThat(result.edges()).extracting(ChunkGraph.GraphEdge::type)
-                .contains("contains", "parent_of");
+                .contains("contains", "parent_of", "section");
         assertThat(result.warnings()).isEmpty();
 
         // parent → child edges reference the deterministic parent point id
@@ -89,10 +89,12 @@ class ChunkGraphTest {
 
     @Test
     void resolveSeedFindsDocumentChunkAndSection() {
-        ChunkGraph.BuildResult result = ChunkGraph.build(sample());
+        ChunkGraph.BuildResult result = ChunkGraph.build(graphSample());
 
         assertThat(ChunkGraph.resolveSeed(result, "docA")).isEqualTo("document:docA");
         assertThat(ChunkGraph.resolveSeed(result, "doc:docA")).isEqualTo("document:docA");
+        assertThat(ChunkGraph.resolveSeed(result, "指南 > 安装"))
+                .isEqualTo("section|docA|指南 > 安装");
         Optional<ChunkGraph.BuildResult> expanded = ChunkGraph.expand(result, "docA", 1, 100);
         assertThat(expanded).isPresent();
         assertThat(expanded.get().nodes()).hasSizeGreaterThan(1);

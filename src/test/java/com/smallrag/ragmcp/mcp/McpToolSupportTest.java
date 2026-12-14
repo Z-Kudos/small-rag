@@ -71,10 +71,23 @@ class McpToolSupportTest {
     }
 
     @Test
+    void errorUsesUnknownMessageForNull() {
+        assertThat(McpToolSupport.error(objectMapper, null)).isEqualTo("{\"error\":\"未知错误\"}");
+    }
+
+    @Test
+    void requireNonBlankReturnsNullForValidValueAndErrorJsonOtherwise() {
+        assertThat(McpToolSupport.requireNonBlank(objectMapper, "documentId", "doc-1")).isNull();
+        assertThat(McpToolSupport.requireNonBlank(objectMapper, "documentId", "  "))
+                .isEqualTo("{\"error\":\"documentId 不能为空\"}");
+    }
+
+    @Test
     void snippetNormalizesBeforeTruncating() {
         // 前段大量空白：先按 maxChars*2 截断会得到空串并静默丢掉 hello
         assertThat(McpToolSupport.snippet(" ".repeat(100) + "hello", 10)).isEqualTo("hello");
-        // 截断窗口可能切断代理对：归一化后必须返回完整码点
+        // 归一化后只剩 2 个 char（一个代理对），maxChars=3 不触发截断：
+        // 此用例锁定“先归一化再去空白”不会把代理对切成孤立代理项
         assertThat(McpToolSupport.snippet("     😀", 3)).isEqualTo("😀");
     }
 }

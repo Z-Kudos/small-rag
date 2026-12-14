@@ -43,9 +43,8 @@ final class ChunkCatalogFixture {
     }
 
     static List<ChunkSummary> sampleChunks() {
-        String p = PARENT_POINT;
         return List.of(
-                new ChunkSummary(p, "父块正文内容在此", Map.of(
+                new ChunkSummary(PARENT_POINT, "父块正文内容在此", Map.of(
                         "doc_id", "doc-1",
                         "chunk_type", "parent",
                         "parent_id", PARENT_ID,

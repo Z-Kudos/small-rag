@@ -3,6 +3,7 @@ package com.smallrag.ragmcp.mcp;
 import com.smallrag.ragmcp.rag.QueryUnavailableException;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.edit.ChunkEditService;
+import org.springframework.ai.document.Document;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkSummary;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,13 +12,14 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 import static com.smallrag.ragmcp.mcp.ChunkCatalogFixture.CHILD_1_POINT;
 import static com.smallrag.ragmcp.mcp.ChunkCatalogFixture.CHILD_2_POINT;
 import static com.smallrag.ragmcp.mcp.ChunkCatalogFixture.PARENT_POINT;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -27,10 +29,6 @@ import static org.mockito.Mockito.when;
  * @author zjk
  */
 class RagRetrievalToolsTest {
-
-    private static final String PARENT_ID = "doc-1#p0";
-    private static final String PARENT_POINT =
-            com.smallrag.ragmcp.rag.vectorstore.PointIds.parentPointUuid(PARENT_ID).toString();
 
     private RagService ragService;
     private ChunkEditService chunkEditService;
@@ -57,6 +55,19 @@ class RagRetrievalToolsTest {
     }
 
     @Test
+    void ragChunksReportsTruncationAndClampsLimit() {
+        String one = tools.ragChunks("doc-1", 1);
+        assertThat(one).contains("\"count\":1").contains("\"truncated\":true");
+
+        // 非正数钳到 1，而不是返回空列表
+        String clamped = tools.ragChunks("doc-1", 0);
+        assertThat(clamped).contains("\"count\":1").contains("\"truncated\":true");
+
+        // 上限大于总数时不截断
+        assertThat(tools.ragChunks("doc-1", 99)).contains("\"truncated\":false");
+    }
+
+    @Test
     void ragGetChunkDelegatesToEditService() {
         when(chunkEditService.getChunk(PARENT_POINT)).thenReturn("{\"pointId\":\"" + PARENT_POINT + "\"}");
 
@@ -67,7 +78,7 @@ class RagRetrievalToolsTest {
 
     @Test
     void ragEditChunkSurfacesExpectedTextMismatch() {
-        org.mockito.Mockito.doThrow(new IllegalArgumentException(
+        doThrow(new IllegalArgumentException(
                         "expectedText 与当前 chunk 内容不一致，请先 rag_get_chunk 确认当前内容"))
                 .when(chunkEditService).editChunk(PARENT_POINT, "new", "old");
 
@@ -78,7 +89,7 @@ class RagRetrievalToolsTest {
 
     @Test
     void ragDeleteChunkRequiresConfirm() {
-        org.mockito.Mockito.doThrow(new IllegalArgumentException("删除 chunk 需要显式 confirm=true"))
+        doThrow(new IllegalArgumentException("删除 chunk 需要显式 confirm=true"))
                 .when(chunkEditService).deleteChunk(PARENT_POINT, false, null);
 
         String json = tools.ragDeleteChunk(PARENT_POINT, false, null);
@@ -88,7 +99,7 @@ class RagRetrievalToolsTest {
 
     @Test
     void ragSearchExpandGraphToleratesMissingHeadingMetadata() {
-        var hit = org.springframework.ai.document.Document.builder()
+        var hit = Document.builder()
                 .id("point-1").text("正文片段")
                 .metadata(Map.of("doc_id", "doc-1")).build();
         when(ragService.search("q", 4, true, null, null)).thenReturn(List.of(hit));
@@ -156,19 +167,19 @@ class RagRetrievalToolsTest {
     @Test
     void ragEditChunkPassesNullNewTextToServiceAndSurfacesItsRejection() {
         // null 拒绝发生在服务层：工具只负责委托并把 IllegalArgumentException 收敛为 error JSON
-        org.mockito.Mockito.doThrow(new IllegalArgumentException("newText 不能为空"))
+        doThrow(new IllegalArgumentException("newText 不能为空"))
                 .when(chunkEditService).editChunk(PARENT_POINT, null, null);
 
         String json = tools.ragEditChunk(PARENT_POINT, null, null);
 
         assertThat(json).contains("newText 不能为空");
-        org.mockito.Mockito.verify(chunkEditService).editChunk(PARENT_POINT, null, null);
+        verify(chunkEditService).editChunk(PARENT_POINT, null, null);
     }
 
     @Test
     void searchBreakerOpenReturnsFriendlyMessageWithoutRootCause() {
         when(ragService.search("q", 4, true, null, null)).thenThrow(
-                new com.smallrag.ragmcp.rag.QueryUnavailableException(
+                new QueryUnavailableException(
                         "知识库检索暂时不可用（熔断已打开，请稍后重试）",
                         new RuntimeException("call not permitted in breaker")));
 

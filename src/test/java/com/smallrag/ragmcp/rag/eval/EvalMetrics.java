@@ -1,12 +1,14 @@
 package com.smallrag.ragmcp.rag.eval;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
- * 检索评测指标：recall@k、MRR、nDCG@k（binary relevance）。
+ * 检索评测指标：hit@k（相关文档恰为 1 个时等价于 recall@k）、MRR、nDCG@k（binary relevance）。
  *
  * <p>只用文档 id 判断相关性；同一文档的多个片段只按首次出现计算一次。
  *
@@ -55,16 +57,9 @@ final class EvalMetrics {
      */
     static double ndcgAtK(List<String> ranked, Set<String> relevant, int k) {
         double dcg = 0d;
-        Set<String> seen = new HashSet<>();
-        int position = 0;
-        for (int i = 0; i < Math.min(k, ranked.size()); i++) {
-            String docId = ranked.get(i);
-            if (docId == null || !seen.add(docId)) {
-                continue;
-            }
-            position++;
-            if (relevant.contains(docId)) {
-                dcg += 1d / (Math.log(position + 1) / Math.log(2));
+        for (Map.Entry<Integer, String> entry : deduplicatedPositions(ranked, k)) {
+            if (relevant.contains(entry.getValue())) {
+                dcg += 1d / (Math.log(entry.getKey() + 1) / Math.log(2));
             }
         }
         double idcg = 0d;
@@ -83,6 +78,21 @@ final class EvalMetrics {
     }
 
     private static int firstRelevantRank(List<String> ranked, Set<String> relevant, int k) {
+        for (Map.Entry<Integer, String> entry : deduplicatedPositions(ranked, k)) {
+            if (relevant.contains(entry.getValue())) {
+                return entry.getKey();
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * 去重后的（1 基位置，文档 id）序列：null 与重复 id 不占位置。
+     *
+     * <p>nDCG 与 firstRelevantRank 共用同一套排名口径，避免两处去重规则漂移。
+     */
+    private static List<Map.Entry<Integer, String>> deduplicatedPositions(List<String> ranked, int k) {
+        List<Map.Entry<Integer, String>> positions = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         int position = 0;
         for (int i = 0; i < Math.min(k, ranked.size()); i++) {
@@ -91,10 +101,8 @@ final class EvalMetrics {
                 continue;
             }
             position++;
-            if (relevant.contains(docId)) {
-                return position;
-            }
+            positions.add(Map.entry(position, docId));
         }
-        return 0;
+        return positions;
     }
 }

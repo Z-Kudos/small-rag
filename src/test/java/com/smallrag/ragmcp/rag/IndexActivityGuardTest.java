@@ -18,9 +18,13 @@ class IndexActivityGuardTest {
 
     @Test
     void onlyOneActivityCanHoldTheLock() {
-        assertThat(guard.tryAcquire(IndexActivityGuard.SOURCES)).isPresent();
-        assertThat(guard.tryAcquire(IndexActivityGuard.reindex("task-1"))).isEmpty();
-        assertThat(guard.owner()).contains(IndexActivityGuard.SOURCES);
+        Lease lease = guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
+        try {
+            assertThat(guard.tryAcquire(IndexActivityGuard.reindex("task-1"))).isEmpty();
+            assertThat(guard.owner()).contains(IndexActivityGuard.SOURCES);
+        } finally {
+            guard.release(lease);
+        }
     }
 
     @Test
@@ -117,13 +121,16 @@ class IndexActivityGuardTest {
         watchdog.start();
         watchdog.join(5000);
 
-        // 原线程再次释放：锁已不在，但本线程的陈旧登记必须被清掉
+        // 原线程再次释放：锁已不在，本线程不得再被判为持有者
         assertThat(guard.release(lease)).isFalse();
+        assertThat(guard.isHeldByCurrentThread()).isFalse();
+        assertThat(guard.owner()).isEmpty();
 
-        var field = IndexActivityGuard.class.getDeclaredField("current");
-        field.setAccessible(true);
-        ThreadLocal<?> current = (ThreadLocal<?>) field.get(guard);
-        assertThat(current.get()).isNull();
+        // 行为断言：同一个 guard 仍可被本线程重新获取并释放（线程登记没有残留成“伪持有”）
+        Lease next = guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
+        assertThat(guard.isHeldByCurrentThread()).isTrue();
+        assertThat(guard.release(next)).isTrue();
+        assertThat(guard.isHeldByCurrentThread()).isFalse();
     }
 
     @Test

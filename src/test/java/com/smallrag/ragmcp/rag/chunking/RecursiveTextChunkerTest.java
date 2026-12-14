@@ -19,9 +19,12 @@ class RecursiveTextChunkerTest {
 
         List<String> chunks = RecursiveTextChunker.chunk(text, 18, 3, SEPARATORS);
 
-        assertThat(chunks).isNotEmpty();
+        // 精确分块：优先在段落边界切，其次句子边界，并保留 3 个当量的重叠
+        assertThat(chunks).containsExactly(
+                "第一段第一句。第一段第二句。\n\n",
+                "句。\n\n第二段第一句。第二段第二句。\n\n",
+                "句。\n\n第三段内容。");
         assertThat(chunks).allSatisfy(chunk -> assertThat(TextWeights.weight(chunk)).isLessThanOrEqualTo(18));
-        assertThat(String.join("", chunks)).contains("第一段第一句").contains("第三段内容");
     }
 
     @Test

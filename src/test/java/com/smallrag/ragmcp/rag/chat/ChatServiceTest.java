@@ -164,7 +164,7 @@ class ChatServiceTest {
         }
 
         List<Prompt> prompts = capturedPrompts(12);
-        // 第 11 轮（10 条历史消息）仍能看到最早一问；第 12 轮已被裁剪到最近 10 轮
+        // 第 11 轮仍能看到最早一问（前 10 轮的问答共 20 条消息）；第 12 轮已被裁剪到最近 10 轮
         assertThat(promptText(prompts.get(10))).contains("QUESTION-0");
         assertThat(promptText(prompts.get(11))).doesNotContain("QUESTION-0");
     }

@@ -23,6 +23,16 @@ class ParentPointTest {
     }
 
     @Test
+    void nullAndEmptyVectorsHaveDistinctEquality() {
+        ParentPoint noVector = new ParentPoint("p", "pt", "正文", null);
+        ParentPoint emptyVector = new ParentPoint("p", "pt", "正文", new float[0]);
+
+        assertThat(noVector).isEqualTo(new ParentPoint("p", "pt", "正文", null));
+        assertThat(emptyVector).isEqualTo(new ParentPoint("p", "pt", "正文", new float[0]));
+        assertThat(noVector).isNotEqualTo(emptyVector);
+    }
+
+    @Test
     void vectorIsCopiedOnConstructionAndAccess() {
         float[] source = {1f, 2f};
         ParentPoint point = new ParentPoint("p", "pt", "正文", source);

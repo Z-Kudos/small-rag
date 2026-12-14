@@ -6,6 +6,7 @@ import org.springframework.ai.embedding.EmbeddingModel;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -318,10 +319,15 @@ class ChunkingServiceTest {
                     .containsKey("parent_index");
             assertThat(String.valueOf(parent.metadata().get("parent_id"))).startsWith("doc-1#p");
         });
-        // 拼接全部父块正文应覆盖全部子块内容（父块是子块的完整上超集）
-        String parentText = result.parents().stream().map(TextChunk::text).collect(Collectors.joining());
+        // 父块是子块的完整上超集：按 parent_id 找到对应父块并断言包含完整子块正文
+        Map<String, String> parentTextById = result.parents().stream()
+                .collect(Collectors.toMap(
+                        parent -> String.valueOf(parent.metadata().get("parent_id")),
+                        TextChunk::text));
         for (TextChunk child : result.chunks()) {
-            assertThat(parentText).contains(child.text().substring(0, Math.min(10, child.text().length())));
+            String parentId = String.valueOf(child.metadata().get("parent_id"));
+            assertThat(parentTextById).containsKey(parentId);
+            assertThat(parentTextById.get(parentId)).contains(child.text());
         }
     }
 

@@ -1,5 +1,7 @@
 package com.smallrag.ragmcp.calibration;
 
+import com.smallrag.ragmcp.config.RagProperties;
+import com.smallrag.ragmcp.rag.chunking.ChunkingService;
 import com.smallrag.ragmcp.rag.chunking.MarkdownChunker;
 import com.smallrag.ragmcp.rag.chunking.TextChunk;
 import com.smallrag.ragmcp.rag.chunking.TextWeights;
@@ -79,16 +81,25 @@ class BreakpointPercentileCalibration {
         System.out.printf(Locale.ROOT, "%-14s %8s %10s %10s %10s %10s %12s%n",
                 "percentile", "chunks", "mean", "median", "p90", "max", "oversized");
 
+        // 直接读取生产默认值：默认配置变化时校准结论不会悄悄过期
+        RagProperties defaults = new RagProperties();
         for (double percentile : PERCENTILES) {
-            List<Integer> weights = new ArrayList<>();
+            List<Double> weights = new ArrayList<>();
             int oversized = 0;
             for (String document : documents) {
                 List<TextChunk> chunks = MarkdownChunker.chunkSemantic(
-                        document, 800, 200, " > ", Map.of(),
-                        model, 0.75d, percentile, 64);
+                        document,
+                        defaults.getChunkSize(),
+                        defaults.getChunking().getSemantic().getMinChunkChars(),
+                        ChunkingService.effectiveHeadingSeparator(defaults),
+                        Map.of(),
+                        model,
+                        defaults.getChunking().getSemantic().getSimilarityThreshold(),
+                        percentile,
+                        defaults.getChunking().getSemantic().getBatchSize());
                 for (TextChunk chunk : chunks) {
-                    double weight = TextWeights.weight(chunk.text());
-                    weights.add((int) Math.round(weight));
+                    // 保留小数权重：先 round 再统计会引入最多 0.5 的系统性误差
+                    weights.add(TextWeights.weight(chunk.text()));
                     if (chunk.metadata().containsKey("oversized_block")) {
                         oversized++;
                     }
@@ -98,14 +109,16 @@ class BreakpointPercentileCalibration {
             // 守卫断言：每档阈值都应切出非空块集（防止空语料/全跳过静默通过）
             assertThat(weights).as("percentile=%s 的块集不应为空", percentile).isNotEmpty();
             assertThat(weights).as("percentile=%s 应至少切出 10 块", percentile).hasSizeGreaterThanOrEqualTo(10);
-            double mean = weights.stream().mapToInt(Integer::intValue).average().orElseThrow();
+            double mean = weights.stream().mapToDouble(Double::doubleValue).average().orElseThrow();
             // 偶数样本取中间两数的平均，避免“上中位数”被误读
             double median = median(weights);
-            int p90 = percentile90(weights);
-            int max = weights.getLast();
-            System.out.printf(Locale.ROOT, "%-14s %8d %10.0f %10.1f %10d %10d %12d%n",
-                    percentile == 0d ? "0(绝对0.75)" : percentile,
-                    weights.size(), mean, median, p90, max, oversized);
+            double p90 = percentile90(weights);
+            double max = weights.getLast();
+            String label = percentile == 0d
+                    ? "0(绝对0.75)"
+                    : String.format(Locale.ROOT, "%.2f", percentile);
+            System.out.printf(Locale.ROOT, "%-14s %8d %10.0f %10.1f %10.1f %10.1f %12d%n",
+                    label, weights.size(), mean, median, p90, max, oversized);
         }
     }
 
@@ -115,7 +128,7 @@ class BreakpointPercentileCalibration {
      * @param sorted 升序样本，必须非空
      * @return 中位数
      */
-    private static double median(List<Integer> sorted) {
+    private static double median(List<Double> sorted) {
         return sorted.size() % 2 == 0
                 ? (sorted.get(sorted.size() / 2 - 1) + sorted.get(sorted.size() / 2)) / 2.0
                 : sorted.get(sorted.size() / 2);
@@ -130,7 +143,7 @@ class BreakpointPercentileCalibration {
      * @param sorted 升序样本，必须非空
      * @return 第 90 百分位块大小
      */
-    private static int percentile90(List<Integer> sorted) {
+    private static double percentile90(List<Double> sorted) {
         int rank = (int) Math.ceil(0.9 * sorted.size());
         return sorted.get(Math.max(0, Math.min(sorted.size() - 1, rank - 1)));
     }

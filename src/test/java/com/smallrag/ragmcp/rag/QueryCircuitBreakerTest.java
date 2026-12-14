@@ -4,6 +4,7 @@ import com.smallrag.ragmcp.config.RagProperties;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -128,13 +129,13 @@ class QueryCircuitBreakerTest {
         return properties;
     }
 
-    private static java.util.function.Supplier<String> failing() {
+    private static Supplier<String> failing() {
         return () -> {
             throw new IllegalStateException("embedding down");
         };
     }
 
-    private static java.util.function.Supplier<String> slow(String value) {
+    private static Supplier<String> slow(String value) {
         return () -> {
             try {
                 Thread.sleep(100);

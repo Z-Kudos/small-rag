@@ -3,6 +3,7 @@ package com.smallrag.ragmcp;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -15,8 +16,8 @@ import java.nio.file.Path;
  * @author zjk
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@org.springframework.test.annotation.DirtiesContext(
-        classMode = org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
+// 本类结束后关闭上下文：停止 Qdrant 集合管理器的后台重试线程
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class SmallRagApplicationTest {
 
     @TempDir

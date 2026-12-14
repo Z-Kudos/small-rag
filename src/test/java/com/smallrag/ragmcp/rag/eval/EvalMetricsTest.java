@@ -11,7 +11,7 @@ import static org.assertj.core.api.Assertions.within;
 class EvalMetricsTest {
 
     @Test
-    void computesRecallMrrAndNdcg() {
+    void computesHitMrrAndNdcg() {
         List<String> ranked = List.of("a", "b", "c");
         Set<String> relevant = Set.of("c");
 
@@ -30,6 +30,20 @@ class EvalMetricsTest {
         assertThat(EvalMetrics.reciprocalRank(ranked, relevant, 3)).isEqualTo(1d / 2);
         assertThat(EvalMetrics.ndcgAtK(ranked, relevant, 3))
                 .isCloseTo(1d / (Math.log(3) / Math.log(2)), within(1e-9));
+    }
+
+    @Test
+    void multipleRelevantDocumentsUseIdealDcgOverAllOfThem() {
+        List<String> ranked = List.of("a", "b", "c");
+        Set<String> relevant = Set.of("a", "c");
+
+        // k=2 只看到 a：DCG=1，IDCG=1+1/log2(3)
+        assertThat(EvalMetrics.ndcgAtK(ranked, relevant, 2))
+                .isCloseTo(1d / (1d + 1d / (Math.log(3) / Math.log(2))), within(1e-9));
+        // k=3：c 实际排第 3（折扣 log2(4)），而理想排名把它放在第 2（折扣 log2(3)）
+        assertThat(EvalMetrics.ndcgAtK(ranked, relevant, 3))
+                .isCloseTo((1d + 1d / 2d) / (1d + 1d / (Math.log(3) / Math.log(2))), within(1e-9));
+        assertThat(EvalMetrics.hitAtK(ranked, relevant, 2)).isEqualTo(1d);
     }
 
     @Test
@@ -62,6 +76,8 @@ class EvalMetricsTest {
         assertThat(EvalMetrics.ndcgAtK(List.of(), relevant, 3)).isZero();
 
         assertThat(EvalMetrics.hitAtK(ranked, Set.of(), 3)).isZero();
+        assertThat(EvalMetrics.reciprocalRank(ranked, Set.of(), 3)).isZero();
+        assertThat(EvalMetrics.ndcgAtK(ranked, Set.of(), 3)).isZero();
     }
 
     @Test

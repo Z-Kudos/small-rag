@@ -7,7 +7,13 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 
+/**
+ * {@link DocumentTags} 的解析、归一与去重规则。
+ *
+ * @author zjk
+ */
 class DocumentTagsTest {
 
     @Test
@@ -84,6 +90,6 @@ class DocumentTagsTest {
 
     @Test
     void normalizeNullMetadataIsNoOp() {
-        DocumentTags.normalize(null);
+        assertThatCode(() -> DocumentTags.normalize(null)).doesNotThrowAnyException();
     }
 }

@@ -618,14 +618,9 @@ class SourceSyncServiceTest {
 
         // force=true 必须透传到异步扫描：未变更文件也要重新切分（此前被丢弃为增量）
         assertThat(service.syncAsync(true).accepted()).isTrue();
-        SourceSyncService.Status status = awaitLastRun(5);
+        awaitLastRun(5);
         // awaitLastRun 可能先拿到上一轮同步结果，继续等到本轮 updated 出现
-        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
-        while (System.nanoTime() < deadline
-                && (status.lastRun() == null || status.lastRun().updated() != 1)) {
-            Thread.sleep(50);
-            status = service.status();
-        }
+        SourceSyncService.Status status = awaitUpdated(1, 15);
         assertThat(status.lastRun().updated()).isEqualTo(1);
         verify(ragService, times(2)).upsert(anyString(), anyString(), anyMap());
     }
@@ -647,13 +642,8 @@ class SourceSyncServiceTest {
         service.syncAsync(true);
         releaseUpsert.countDown();
 
-        SourceSyncService.Status status = awaitLastRun(5);
-        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
-        while (System.nanoTime() < deadline
-                && (status.lastRun() == null || status.lastRun().updated() != 1)) {
-            Thread.sleep(50);
-            status = service.status();
-        }
+        awaitLastRun(5);
+        SourceSyncService.Status status = awaitUpdated(1, 15);
         assertThat(status.lastRun().updated()).as("补扫必须以 force 执行").isEqualTo(1);
     }
 
@@ -745,6 +735,18 @@ class SourceSyncServiceTest {
         SourceSyncService.Status status = awaitLastRun(10);
         assertThat(status.lastRun().indexed()).isEqualTo(1);
         assertThat(status.lastTrigger()).isEqualTo("文件变化");
+    }
+
+    /** 等异步扫描产出指定 updated 数；慢 CI 上比固定 5 秒轮询上限更稳。 */
+    private SourceSyncService.Status awaitUpdated(int expected, int seconds) throws InterruptedException {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(seconds);
+        SourceSyncService.Status status = service.status();
+        while (System.nanoTime() < deadline
+                && (status.lastRun() == null || status.lastRun().updated() != expected)) {
+            Thread.sleep(50);
+            status = service.status();
+        }
+        return status;
     }
 
     private SourceSyncService.Status awaitLastRun(int seconds) throws InterruptedException {

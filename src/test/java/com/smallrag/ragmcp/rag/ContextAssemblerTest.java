@@ -59,7 +59,8 @@ class ContextAssemblerTest {
     @Test
     void budgetSkipsOversizedChunkButKeepsLaterShortOne() {
         RagProperties properties = new RagProperties();
-        // 预算计入 header（[n]、source/heading/score 与换行）：7 恰好容纳两段
+        // 预算计入 header（[n] 与换行）：第一段 4.25 + 第三段 2.25 = 6.5 <= 7，
+        // 但第二段还要再 +4.25，装不下；本用例没有 source/heading/score
         properties.setMaxContextChars(7);
 
         String context = new ContextAssembler(properties).buildContext(List.of(
@@ -125,14 +126,33 @@ class ContextAssemblerTest {
         RagProperties properties = new RagProperties();
         // "[1] " (1.0) + "abc" (0.75) + 换行 (0.25) = 2.0：恰好等于预算时必须装入
         properties.setMaxContextChars(2);
-        Document doc = document("abc", null);
-        assertThat(new ContextAssembler(properties).buildContext(List.of(doc)))
-                .isEqualTo("[1] abc\n");
 
+        assertThat(new ContextAssembler(properties).buildContext(List.of(document("abc", null))))
+                .isEqualTo("[1] abc\n");
+    }
+
+    @Test
+    void entryOverBudgetReturnsBudgetExceededAnswer() {
+        RagProperties properties = new RagProperties();
         // 少 1 个当量则装不下：返回预算不足提示，而不是“没有检索到内容”
         properties.setMaxContextChars(1);
-        assertThat(new ContextAssembler(properties).buildContext(List.of(doc)))
+
+        assertThat(new ContextAssembler(properties).buildContext(List.of(document("abc", null))))
                 .isEqualTo(ContextAssembler.BUDGET_EXCEEDED_ANSWER);
+    }
+
+    @Test
+    void headerRendersSourceHeadingAndScore() {
+        RagProperties properties = new RagProperties();
+        Document document = Document.builder()
+                .id(UUID.randomUUID().toString())
+                .text("正文")
+                .metadata(Map.of("source", "handbook", "heading_path", "指南 > 安装"))
+                .score(0.9)
+                .build();
+
+        assertThat(new ContextAssembler(properties).buildContext(List.of(document)))
+                .isEqualTo("[1] source=handbook heading=指南 > 安装 score=0.900 正文\n");
     }
 
     @Test

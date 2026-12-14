@@ -123,6 +123,7 @@ class DocumentArchiveTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     void listSummariesReadsPersistedIndexInsteadOfRebuilding() throws Exception {
         DocumentArchive archive = archive();
         String documentId = "88888888-8888-8888-8888-888888888888";
@@ -322,8 +323,7 @@ class DocumentArchiveTest {
         // 首次 ensureIndex 重建 1 次 + 第 20/40 次写各 1 次 + 显式 flush 1 次。
         assertThat(archive.indexWriteCount())
                 .as("批量保存必须合并索引写入，而不是每篇全量重写")
-                .isLessThanOrEqualTo(4)
-                .isLessThan(50);
+                .isLessThanOrEqualTo(4);
         assertThat(indexDocuments()).hasSize(50);
     }
 

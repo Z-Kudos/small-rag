@@ -226,14 +226,16 @@ class ChunkEditServiceTest {
     void editRejectsAmbiguousChunkLocation() {
         properties.setChunkSize(5);
         ChunkingService five = new ChunkingService(properties, mock(EmbeddingModel.class));
-        ChunkCatalog catalog = catalogOf(List.of(new ChunkSummary("p-1", "AAAAA", Map.of(
+        String twenty = "A".repeat(20);
+        ChunkCatalog catalog = catalogOf(List.of(new ChunkSummary("p-1", twenty, Map.of(
                 "doc_id", "doc-1", "chunk_type", "chunk"))));
         ChunkEditService editService = new ChunkEditService(catalog, archive, ragService, five,
                 new ObjectMapper(), sourceSyncService, activity);
+        // 40 个 A、chunkSize=5（20 个拉丁字符）→ 重切出两个完全相同的 20-A 片段
         when(archive.find("doc-1")).thenReturn(Optional.of(
-                new ArchivedDocument("doc-1", "AAAAAAAAAA", Map.of(), "v0.0.5", null)));
+                new ArchivedDocument("doc-1", twenty + twenty, Map.of(), "v0.0.5", null)));
 
-        // 重切结果里有两处相同片段：拒绝编辑而不是猜一个
+        // 真正的歧义：两处相同片段，拒绝编辑而不是猜一个
         assertThatThrownBy(() -> editService.editChunk("p-1", "X", null))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("无法定位");
@@ -265,8 +267,8 @@ class ChunkEditServiceTest {
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("索引活动进行中");
             verifyNoInteractions(archive);
-            verify(ragService, org.mockito.Mockito.never())
-                    .reindex(anyString(), anyString(), any());
+            // editChunk 从不调用 reindex：必须断言整个 RagService 无交互，否则该用例恒真
+            verifyNoInteractions(ragService);
         } finally {
             activity.release(lease);
         }

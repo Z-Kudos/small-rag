@@ -92,8 +92,7 @@ class ChatConfigTest {
                 properties("localhost:11434/v1", "test-key", "test-model")))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("CHAT_BASE_URL")
-                .hasMessageContaining("//")
-                .hasMessageNotContaining("请补上 /v1");
+                .hasMessageContaining("缺少 //");
     }
 
     @Test

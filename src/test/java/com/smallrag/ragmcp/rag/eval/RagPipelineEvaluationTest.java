@@ -43,6 +43,13 @@ import static org.assertj.core.api.Assertions.within;
  */
 class RagPipelineEvaluationTest {
 
+    // 让每篇语料都切成多块，同时给上下文留出完整展开空间；指标满分依赖这组取值。
+    private static final int CHUNK_SIZE = 80;
+    private static final int CHUNK_OVERLAP = 20;
+    private static final int MAX_CHUNK_CHARS = 2_000;
+    private static final int MAX_CONTEXT_CHARS = 20_000;
+    private static final int EMBEDDING_DIMENSIONS = 64;
+
     private static final List<String> STOPWORDS = List.of(
             "the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with", "is", "are",
             "be", "by", "as", "it", "this", "that", "these", "those", "which", "how", "does",
@@ -58,19 +65,19 @@ class RagPipelineEvaluationTest {
     void retrievesEveryTopicWithPerfectMetrics() {
         EvalContext context = context(1.0d);
 
-        List<Double> recalls = new ArrayList<>();
+        List<Double> hits = new ArrayList<>();
         List<Double> rrs = new ArrayList<>();
         List<Double> ndcgs = new ArrayList<>();
         for (Map.Entry<String, String> query : context.queryToTopic().entrySet()) {
             String expectedDocId = context.docIds().get(query.getValue());
             List<String> ranked = rank(context.service().search(query.getKey(), 3, false));
 
-            recalls.add(EvalMetrics.hitAtK(ranked, Set.of(expectedDocId), 3));
+            hits.add(EvalMetrics.hitAtK(ranked, Set.of(expectedDocId), 3));
             rrs.add(EvalMetrics.reciprocalRank(ranked, Set.of(expectedDocId), 3));
             ndcgs.add(EvalMetrics.ndcgAtK(ranked, Set.of(expectedDocId), 3));
         }
 
-        assertThat(EvalMetrics.mean(recalls)).isEqualTo(1d);
+        assertThat(EvalMetrics.mean(hits)).isEqualTo(1d);
         assertThat(EvalMetrics.mean(rrs)).isCloseTo(1d, within(1e-9));
         assertThat(EvalMetrics.mean(ndcgs)).isCloseTo(1d, within(1e-9));
     }
@@ -82,13 +89,15 @@ class RagPipelineEvaluationTest {
         String answer = context.service().query(
                 "How does IndexActivityGuard serialize indexing in a single instance?", 3);
 
-        assertThat(answer).contains("IndexActivityGuard").contains("lease");
+        // “released by the owning thread” 也含子串 lease：必须断言租约获取的原句
+        assertThat(answer).contains("IndexActivityGuard").contains("A lease is acquired");
     }
 
     @Test
-    void mmrKeepsTheRelevantDocumentFirst() {
-        // 这只能证明相关性排序；MMR 的多样性选择由 RagSearchServiceTest 覆盖
-        EvalContext context = context(0.7d);
+    void relevanceRankingKeepsTheRelevantDocumentFirst() {
+        // 只证明相关性排序（MMR 第一轮选择数学上等于最高相关项）；
+        // MMR 的多样性选择由 RagSearchServiceTest 覆盖
+        EvalContext context = context(1.0d);
         String expectedDocId = context.docIds().get("chunking");
 
         List<Document> hits = context.service().search(
@@ -103,14 +112,14 @@ class RagPipelineEvaluationTest {
         RagProperties properties = new RagProperties();
         properties.setArchiveDir(tempDir.resolve("archive").toString());
         properties.setMinScore(0d);
-        properties.setMaxContextChars(20_000);
-        properties.setMaxChunkChars(2_000);
+        properties.setMaxContextChars(MAX_CONTEXT_CHARS);
+        properties.setMaxChunkChars(MAX_CHUNK_CHARS);
         properties.setMmrLambda(mmrLambda);
-        properties.setChunkSize(80);
-        properties.setChunkOverlap(20);
+        properties.setChunkSize(CHUNK_SIZE);
+        properties.setChunkOverlap(CHUNK_OVERLAP);
         properties.getChunking().setStrategy(ChunkingStrategy.RECURSIVE);
 
-        EmbeddingModel embeddingModel = new HashingEmbeddingModel(64);
+        EmbeddingModel embeddingModel = new HashingEmbeddingModel(EMBEDDING_DIMENSIONS);
         SimpleVectorStore vectorStore = SimpleVectorStore.builder(embeddingModel).build();
         ChunkingService chunkingService = new ChunkingService(properties, embeddingModel);
         DocumentArchive archive = new DocumentArchive(objectMapper, properties);

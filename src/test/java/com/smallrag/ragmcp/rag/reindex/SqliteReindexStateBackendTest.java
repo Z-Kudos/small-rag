@@ -12,7 +12,9 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * {@link SqliteReindexStateBackend} 的持久化往返与排序测试。
+ * {@link SqliteReindexStateBackend} 的持久化往返测试。
+ *
+ * <p>排序是 {@link ReindexStateStore} 的契约（见 ReindexStateStoreTest），后端不承诺顺序。
  *
  * @author zjk
  */
@@ -48,22 +50,4 @@ class SqliteReindexStateBackendTest {
         assertThat(backend.loadAll()).isEmpty();
     }
 
-    @Test
-    void ordersByInstantNotString() {
-        SqliteReindexStateBackend backend = new SqliteReindexStateBackend(new ObjectMapper(), dbPath);
-        backend.save(persistedTask("early", "2026-01-01T00:00:00Z"));
-        backend.save(persistedTask("later", "2026-01-01T00:00:00.500Z"));
-
-        // 字典序会因 '.' < 'Z' 把 .500Z 排在 00Z 之前
-        assertThat(backend.loadAll())
-                .extracting(task -> task.view().taskId())
-                .containsExactly("early", "later");
-    }
-
-    private static ReindexStateStore.PersistedTask persistedTask(String taskId, String startedAt) {
-        ReindexTaskService.ReindexTaskView view = new ReindexTaskService.ReindexTaskView(
-                taskId, "reindex", "interrupted", 1, 0, 0, 0, 0,
-                null, startedAt, false, false, startedAt, null, false, null, false, null);
-        return new ReindexStateStore.PersistedTask(view, false, Set.of());
-    }
 }

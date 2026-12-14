@@ -5,9 +5,11 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -22,7 +24,14 @@ class RetentionMcpToolsTest {
 
     private static RetentionCleanupService.CleanupReport report(boolean dryRun) {
         return new RetentionCleanupService.CleanupReport(
-                Instant.parse("2026-12-11T00:00:00Z"), 3, 1, dryRun ? 0 : 1, 0, dryRun, false, "ok");
+                /* cutoff */ Instant.parse("2026-12-11T00:00:00Z"),
+                /* scanned */ 3,
+                /* expired */ 1,
+                /* deleted */ dryRun ? 0 : 1,
+                /* failed */ 0,
+                /* dryRun */ dryRun,
+                /* skipped */ false,
+                /* message */ "ok");
     }
 
     @Test
@@ -54,14 +63,15 @@ class RetentionMcpToolsTest {
 
         tools.ragCleanupExpired(null, 5, null);
         tools.ragCleanupExpired(null, 0, null);
+        tools.ragCleanupExpired(null, -1, null);
 
         verify(cleanupService).cleanup(true, 5L);
-        verify(cleanupService).cleanup(true, null);
+        verify(cleanupService, times(2)).cleanup(true, null);
     }
 
     @Test
     void retentionStatusDelegatesToService() {
-        when(cleanupService.status()).thenReturn(java.util.Map.of(
+        when(cleanupService.status()).thenReturn(Map.of(
                 "enabled", true, "ttlSeconds", 3600L, "maxDocumentsPerRun", 5));
 
         assertThat(tools.ragRetentionStatus())

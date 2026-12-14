@@ -101,6 +101,10 @@ class RagServiceTest {
             return this;
         }
 
+        EmbeddingModel embeddingModel() {
+            return embeddingModel;
+        }
+
         RagService build() {
             return new RagService(vectorStore, properties, breaker, new QdrantProperties(), probe,
                     chunkingService(properties), archive, pointsPort, embeddingModel, guard);
@@ -121,11 +125,13 @@ class RagServiceTest {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();
 
-        RagService service = newService(vectorStore, properties).probe(() -> true).build();
+        ServiceBuilder builder = newService(vectorStore, properties).probe(() -> true);
+        RagService service = builder.build();
 
         assertThat(service.query("项目支持哪些向量数据库？", 3))
                 .isEqualTo(properties.getEmptyContextAnswer());
-        verifyNoInteractions(vectorStore);
+        // 短路必须同时跳过向量库与 Embedding：只断言前者无法发现“探活失效后仍去嵌入”
+        verifyNoInteractions(vectorStore, builder.embeddingModel());
     }
 
     @Test
@@ -215,7 +221,7 @@ class RagServiceTest {
                 .score(0.88)
                 .build();
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(child));
-        qdrantClient.parents = Map.ofEntries(parent("doc-1#p0", "父块正文包含完整上下文", null));
+        qdrantClient.parents = Map.ofEntries(parent("doc-1#p0", "父块正文包含完整上下文"));
 
         RagService service = newService(vectorStore, properties).pointsPort(qdrantClient).build();
 
@@ -223,7 +229,10 @@ class RagServiceTest {
         String context = service.query("上下文是什么？", 2);
 
         verify(vectorStore).similaritySearch(requestCaptor.capture());
-        assertThat(requestCaptor.getValue().hasFilterExpression()).isTrue();
+        Filter.Expression filter = requestCaptor.getValue().getFilterExpression();
+        assertThat(filter).isNotNull();
+        // Parent-Child 只召回子块：断言表达式本身，而不是“有没有过滤”
+        assertLeaf(filter, Filter.ExpressionType.EQ, "chunk_type", "child");
         assertThat(context)
                 .contains("父块正文包含完整上下文")
                 .contains("source=handbook")
@@ -243,8 +252,8 @@ class RagServiceTest {
         when(vectorStore.similaritySearch(any(SearchRequest.class)))
                 .thenReturn(List.of(first, second, third));
         qdrantClient.parents = Map.ofEntries(
-                parent("doc-1#p0", "第一个父块的正文", null),
-                parent("doc-1#p1", "第二个父块的正文", null));
+                parent("doc-1#p0", "第一个父块的正文"),
+                parent("doc-1#p1", "第二个父块的正文"));
 
         RagService service = newService(vectorStore, properties).pointsPort(qdrantClient).build();
 
@@ -266,7 +275,7 @@ class RagServiceTest {
         String parentText = "前导内容。".repeat(20) + "命中的关键内容。" + "后续内容。".repeat(20);
         when(vectorStore.similaritySearch(any(SearchRequest.class)))
                 .thenReturn(List.of(childHit("doc-1#p0", "命中的关键内容。", 0.9)));
-        qdrantClient.parents = Map.ofEntries(parent("doc-1#p0", parentText, null));
+        qdrantClient.parents = Map.ofEntries(parent("doc-1#p0", parentText));
 
         RagService service = newService(vectorStore, properties).pointsPort(qdrantClient).build();
 
@@ -367,17 +376,8 @@ class RagServiceTest {
                 .build();
     }
 
-    private static Map.Entry<String, ParentPoint> parent(String parentId, String text, List<Float> vector) {
-        float[] v = vector == null ? null : toFloatArray(vector);
-        return Map.entry(parentId, new ParentPoint(parentId, parentId, text, v));
-    }
-
-    private static float[] toFloatArray(List<Float> vector) {
-        float[] result = new float[vector.size()];
-        for (int i = 0; i < vector.size(); i++) {
-            result[i] = vector.get(i);
-        }
-        return result;
+    private static Map.Entry<String, ParentPoint> parent(String parentId, String text) {
+        return Map.entry(parentId, new ParentPoint(parentId, parentId, text, null));
     }
 
     @Test
@@ -720,7 +720,7 @@ class RagServiceTest {
     }
 
     @Test
-    void queryFallsBackToEmptyAnswerWhenContextBudgetTooSmall() {
+    void queryReturnsBudgetExceededAnswerWhenContextBudgetTooSmall() {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();
         properties.setMaxContextChars(1);
@@ -1066,6 +1066,13 @@ class RagServiceTest {
                 assertThat(document.getMetadata())
                         .doesNotContainKeys("_retention_vectors_deleted_at", "_retention_other")
                         .containsEntry("source", "unit-test"));
+    }
+
+    private static void assertLeaf(Filter.Expression expression,
+            Filter.ExpressionType type, String key, Object value) {
+        assertThat(expression.type()).isEqualTo(type);
+        assertThat(expression.left()).isEqualTo(new Filter.Key(key));
+        assertThat(expression.right()).isEqualTo(new Filter.Value(value));
     }
 
     private static IndexActivityGuard.Lease acquireOnAnotherThread(

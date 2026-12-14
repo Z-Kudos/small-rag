@@ -9,6 +9,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
+ * {@link IndexNamespaces} 的命名空间拼写与路径归一。
+ *
  * @author zjk
  */
 class IndexNamespacesTest {

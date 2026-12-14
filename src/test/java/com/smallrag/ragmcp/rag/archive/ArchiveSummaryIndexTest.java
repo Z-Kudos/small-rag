@@ -232,7 +232,6 @@ class ArchiveSummaryIndexTest {
         }
     }
 
-    @SuppressWarnings("unchecked")
     private Map<String, Object> persistedIndex() throws Exception {
         Path indexFile = tempDir.resolve(".archive").resolve("index.json");
         return readIndexMap(indexFile);

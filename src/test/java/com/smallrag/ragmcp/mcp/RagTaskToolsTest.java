@@ -93,10 +93,8 @@ class RagTaskToolsTest {
 
     @Test
     void taskCancelDelegates() {
-        when(reindexTaskService.cancel("task-4")).thenReturn(new ReindexTaskService.ReindexTaskView(
-                "task-4", "reindex", "reindexing", 4, 2, 2, 0, 50,
-                "doc-1", "2026-11-06T12:00:00Z", false, true,
-                "2026-11-06T11:59:00Z", null, false, null, false, null));
+        when(reindexTaskService.cancel("task-4"))
+                .thenReturn(taskView("task-4", "reindex", "reindexing", 50, true));
 
         assertThat(tools.ragTaskCancel("task-4"))
                 .contains("\"taskId\":\"task-4\"")
@@ -133,8 +131,13 @@ class RagTaskToolsTest {
 
     private static ReindexTaskService.ReindexTaskView taskView(
             String taskId, String mode, String status, int percent) {
+        return taskView(taskId, mode, status, percent, false);
+    }
+
+    private static ReindexTaskService.ReindexTaskView taskView(
+            String taskId, String mode, String status, int percent, boolean cancelRequested) {
         return new ReindexTaskService.ReindexTaskView(taskId, mode, status, 4, 2, 2, 0,
-                percent, "doc-1", "2026-11-06T12:00:00Z", false, false,
+                percent, "doc-1", "2026-11-06T12:00:00Z", false, cancelRequested,
                 "2026-11-06T11:59:00Z", null, false, null, false, null);
     }
 }

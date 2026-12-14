@@ -68,6 +68,13 @@ class ChunkingSignatureTest {
         properties.getChunking().getParentChild().setParentSize(999);
 
         assertThat(ChunkingSignature.of(properties)).isEqualTo(before);
+
+        // SEMANTIC 分支同样刻意排除 batch-size（只影响分批，不影响切分结果）
+        RagProperties semantic = new RagProperties();
+        semantic.getChunking().setStrategy(ChunkingStrategy.SEMANTIC);
+        String semanticBefore = ChunkingSignature.of(semantic);
+        semantic.getChunking().getSemantic().setBatchSize(8);
+        assertThat(ChunkingSignature.of(semantic)).isEqualTo(semanticBefore);
     }
 
     @Test

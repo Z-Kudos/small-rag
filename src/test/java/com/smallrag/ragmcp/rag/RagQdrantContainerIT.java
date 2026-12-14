@@ -5,10 +5,17 @@ import com.smallrag.ragmcp.config.RagProperties;
 import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import com.smallrag.ragmcp.rag.chunking.ChunkingService;
 import com.smallrag.ragmcp.rag.vectorstore.CleanupResult;
+import com.smallrag.ragmcp.rag.vectorstore.QdrantDocumentPointsPort;
 import io.qdrant.client.PointIdFactory;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.QdrantGrpcClient;
+import io.qdrant.client.grpc.Common.Condition;
+import io.qdrant.client.grpc.Common.FieldCondition;
+import io.qdrant.client.grpc.Common.Filter;
+import io.qdrant.client.grpc.Common.Match;
+import io.qdrant.client.grpc.JsonWithInt.Value;
 import io.qdrant.client.grpc.Points.PointStruct;
+import io.qdrant.client.grpc.Points.ScrollPoints;
 import io.qdrant.client.grpc.Points.Vector;
 import io.qdrant.client.grpc.Points.Vectors;
 import org.junit.jupiter.api.AfterAll;
@@ -28,9 +35,12 @@ import org.testcontainers.utility.DockerImageName;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -71,7 +81,7 @@ class RagQdrantContainerIT {
         qdrant = new GenericContainer<>(DockerImageName.parse(image))
                 .withExposedPorts(6333, 6334)
                 .waitingFor(Wait.forHttp("/readyz").forPort(6333)
-                        .withStartupTimeout(java.time.Duration.ofSeconds(120)));
+                        .withStartupTimeout(Duration.ofSeconds(120)));
         qdrant.start();
 
         client = new QdrantClient(QdrantGrpcClient.newBuilder(
@@ -99,7 +109,7 @@ class RagQdrantContainerIT {
 
     @BeforeEach
     void setUp() throws Exception {
-        client.deleteAsync(COLLECTION, io.qdrant.client.grpc.Common.Filter.newBuilder().build())
+        client.deleteAsync(COLLECTION, Filter.getDefaultInstance())
                 .get(30, TimeUnit.SECONDS);
         RagProperties properties = new RagProperties();
         properties.setArchiveDir(archiveDir.toString());
@@ -109,7 +119,7 @@ class RagQdrantContainerIT {
         ragService = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
                 qdrantProperties, () -> false,
                 new ChunkingService(properties, embeddingModel), archive,
-                new com.smallrag.ragmcp.rag.vectorstore.QdrantDocumentPointsPort(client, qdrantProperties),
+                new QdrantDocumentPointsPort(client, qdrantProperties),
                 embeddingModel, new IndexActivityGuard());
     }
 
@@ -148,6 +158,7 @@ class RagQdrantContainerIT {
         ragService.ingest(text, Map.of());
         long before = countPoints();
         long parentsBefore = countParentPoints();
+        Set<UUID> liveParentsBefore = pointIds(parentFilter());
 
         UUID orphanParent = UUID.randomUUID();
         UUID legacy = UUID.randomUUID();
@@ -170,19 +181,34 @@ class RagQdrantContainerIT {
         assertThat(result.parentPoints()).isEqualTo((int) (parentsBefore + 1));
         assertThat(countPoints()).isEqualTo(before);
         assertThat(countParentPoints()).isEqualTo(parentsBefore);
+        // 按 id 断言：误删一个合法父块、放过孤儿时总数仍可能相等
+        assertThat(pointIds(parentFilter())).containsExactlyInAnyOrderElementsOf(liveParentsBefore);
+        assertThat(pointIds(Filter.getDefaultInstance())).doesNotContain(orphanParent, legacy);
+    }
+
+    private static Set<UUID> pointIds(Filter filter) throws Exception {
+        Set<UUID> ids = new HashSet<>();
+        ScrollPoints request = ScrollPoints.newBuilder()
+                .setCollectionName(COLLECTION)
+                .setFilter(filter)
+                .setLimit(10_000)
+                .build();
+        client.scrollAsync(request).get(30, TimeUnit.SECONDS).getResultList()
+                .forEach(point -> ids.add(UUID.fromString(point.getId().getUuid())));
+        return ids;
+    }
+
+    private static Filter parentFilter() {
+        return Filter.newBuilder()
+                .addMust(Condition.newBuilder()
+                        .setField(FieldCondition.newBuilder()
+                                .setKey("chunk_type")
+                                .setMatch(Match.newBuilder().setKeyword("parent"))))
+                .build();
     }
 
     private long countParentPoints() throws Exception {
-        return client.countAsync(COLLECTION,
-                io.qdrant.client.grpc.Common.Filter.newBuilder()
-                        .addMust(io.qdrant.client.grpc.Common.Condition.newBuilder()
-                                .setField(io.qdrant.client.grpc.Common.FieldCondition.newBuilder()
-                                        .setKey("chunk_type")
-                                        .setMatch(io.qdrant.client.grpc.Common.Match.newBuilder()
-                                                .setKeyword("parent"))))
-                        .build(),
-                true)
-                .get(30, TimeUnit.SECONDS);
+        return client.countAsync(COLLECTION, parentFilter(), true).get(30, TimeUnit.SECONDS);
     }
 
     private long upsertAndCount(String documentId, String text) throws Exception {
@@ -201,7 +227,7 @@ class RagQdrantContainerIT {
                         .setVector(Vector.newBuilder().addAllData(vector("orphan")))
                         .build());
         payload.forEach((key, value) -> point.putPayload(key,
-                io.qdrant.client.grpc.JsonWithInt.Value.newBuilder().setStringValue(value).build()));
+                Value.newBuilder().setStringValue(value).build()));
         return point.build();
     }
 

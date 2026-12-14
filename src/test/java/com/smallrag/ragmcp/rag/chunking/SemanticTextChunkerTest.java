@@ -37,7 +37,11 @@ class SemanticTextChunkerTest {
         EmbeddingModel model = mock(EmbeddingModel.class);
         when(model.embed(anyList())).thenAnswer(invocation -> {
             List<String> texts = invocation.getArgument(0);
-            return texts.stream().map(text -> vectors.get(text).clone()).toList();
+            return texts.stream().map(text -> {
+                float[] vector = vectors.get(text);
+                assertThat(vector).as("缺少句子向量: %s", text).isNotNull();
+                return vector.clone();
+            }).toList();
         });
         return model;
     }

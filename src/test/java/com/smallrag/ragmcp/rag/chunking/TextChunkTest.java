@@ -2,7 +2,9 @@ package com.smallrag.ragmcp.rag.chunking;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -25,6 +27,17 @@ class TextChunkTest {
         assertThat(chunk.metadata().keySet()).containsExactly("b", "a");
         assertThatThrownBy(() -> chunk.metadata().put("c", 3))
                 .isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
+    void nestedValuesAreShallowlySharedNotCopied() {
+        List<String> nested = new ArrayList<>(List.of("x"));
+        TextChunk chunk = new TextChunk("正文", Map.of("k", nested));
+
+        nested.add("y");
+
+        // “浅不可变”是有意语义：嵌套对象仍可穿透修改
+        assertThat(chunk.metadata().get("k")).isEqualTo(List.of("x", "y"));
     }
 
     @Test

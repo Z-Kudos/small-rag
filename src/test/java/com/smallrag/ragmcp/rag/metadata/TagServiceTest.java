@@ -26,6 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -202,6 +203,19 @@ class TagServiceTest {
                 .as("并发写入必须串行合并，而不是后写者覆盖先写者")
                 .containsEntry("tags", "A")
                 .containsEntry("category", "ops");
+    }
+
+    @Test
+    void chunkStatsFailureFallsBackToFullReindex() {
+        when(archive.find("doc-1")).thenReturn(Optional.of(new ArchivedDocument(
+                "doc-1", "原文", Map.of(), null, null)));
+        when(chunkCatalog.listChunks("doc-1")).thenThrow(new IllegalStateException("catalog down"));
+
+        RagService.IngestResult result = service.setTags("doc-1", "A", null);
+
+        // 统计失败不能阻止一次合法更新：退回整篇重切并返回其结果
+        verify(ragService).update(eq("doc-1"), eq("原文"), any());
+        assertThat(result.chunkCount()).isEqualTo(3);
     }
 
     @Test

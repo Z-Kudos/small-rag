@@ -34,8 +34,8 @@ class PointIdsTest {
         assertThat(PointIds.parentPointUuid("doc-1#p0"))
                 .isEqualTo(PointIds.parentPointUuid("doc-1#p0"))
                 .hasToString("b3348585-1138-3ff2-b70a-a57ac3ffccaf");
-        assertThat(PointIds.chunkPointUuid("doc-1", "v0.0.6-r4", 0))
-                .isEqualTo(PointIds.chunkPointUuid("doc-1", "v0.0.6-r4", 0));
+        assertThat(PointIds.chunkPointUuid("doc-1", "sig", 0))
+                .isEqualTo(PointIds.chunkPointUuid("doc-1", "sig", 0));
     }
 
     @Test

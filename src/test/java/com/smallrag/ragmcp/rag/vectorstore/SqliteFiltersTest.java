@@ -9,6 +9,11 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+/**
+ * {@link SqliteFilters} 对 Filter 表达式的求值语义（数组字段、标量、组合子）。
+ *
+ * @author zjk
+ */
 class SqliteFiltersTest {
 
     @Test

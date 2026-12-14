@@ -60,14 +60,13 @@ class RagGraphToolsTest {
 
     @Test
     void ragGraphExportRespectsNodeLimit() throws Exception {
-        var root = new ObjectMapper().readTree(tools.ragGraphExport(3));
+        JsonNode root = objectMapper.readTree(tools.ragGraphExport(3));
 
         assertThat(root.path("truncated").booleanValue()).isTrue();
-        var nodes = root.path("nodes");
-        // 全图 7 个节点，limit=3 必须恰好截断为 3 个
+        JsonNode nodes = root.path("nodes");
+        // 夹具的全图节点数大于 3：limit=3 必须恰好截断为 3 个
         assertThat(nodes.size()).isEqualTo(3);
-        var nodeIds = new HashSet<String>();
-        nodes.forEach(node -> nodeIds.add(node.path("id").stringValue()));
+        Set<String> nodeIds = nodeIds(root);
         // 边必须两端都在截断后的节点集合内，不能引用被截掉的节点
         assertThat(root.path("edges").size()).isPositive();
         root.path("edges").forEach(edge -> {
@@ -81,7 +80,7 @@ class RagGraphToolsTest {
         String json = tools.ragGraph("doc:不存在的文档-id", 1, null);
 
         // seed 未命中必须返回合法 JSON 且带回 seed（此前返回未拼接的字面量文本）
-        var node = new ObjectMapper().readTree(json);
+        JsonNode node = objectMapper.readTree(json);
         assertThat(node.path("error").stringValue()).contains("不存在的文档-id");
     }
 
