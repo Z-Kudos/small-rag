@@ -46,7 +46,9 @@ public class SqliteVectorStoreConfig {
      * <p>与 Qdrant 侧的 {@code VectorStore} 不同，这里不加
      * {@code @ConditionalOnMissingBean(VectorStore.class)}：{@link #knowledgeBaseProbe}
      * 与 {@link #sqliteInitializer} 按具体类型 {@link SqliteVectorStore} 注入，
-     * 条件跳过会让这两个 Bean 缺依赖。SQLite 模式下也不存在第二个 VectorStore 来源。
+     * 条件跳过会让这两个 Bean 缺依赖。SQLite 模式下不存在第二个 VectorStore 来源：
+     * {@code spring.ai.vectorstore.type} 与 {@code rag.vector-store.type} 的一致性由
+     * {@link CommonRagConfig} 在启动前校验。
      */
     @Bean
     public SqliteVectorStore sqliteVectorStore(RagProperties properties, EmbeddingModel embeddingModel,
