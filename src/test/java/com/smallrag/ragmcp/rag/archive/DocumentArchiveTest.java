@@ -289,6 +289,49 @@ class DocumentArchiveTest {
     }
 
     @Test
+    void unreadableArchiveDirectoryFailsWithoutWipingPersistedIndex() throws Exception {
+        DocumentArchive archive = archive();
+        String documentId = "a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0";
+        archive.save(documentId, "不可丢的归档原文", Map.of(), "sig-1");
+        archive.flush();
+        Path documents = tempDir.resolve("documents");
+        Path indexFile = documents.resolve(".archive").resolve("index.json");
+        String persistedBefore = Files.readString(indexFile);
+
+        // 新实例：摘要索引尚未加载
+        DocumentArchive reopened = archive();
+        Set<PosixFilePermission> original = Files.getPosixFilePermissions(documents);
+        try {
+            Files.setPosixFilePermissions(documents, PosixFilePermissions.fromString("--x------"));
+            Assumptions.assumeFalse(canList(documents), "当前用户仍可列目录（如 root），跳过");
+
+            // 目录枚举失败必须显式报错，而不是当作空目录
+            assertThatThrownBy(reopened::listSummaries)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining(documents.toString());
+            // 失败不得清空内存摘要并落盘：磁盘索引保持原样
+            assertThat(Files.readString(indexFile)).isEqualTo(persistedBefore);
+        } finally {
+            Files.setPosixFilePermissions(documents, original);
+        }
+
+        // loaded 未被置位：权限恢复后同一实例重试成功
+        assertThat(reopened.listSummaries())
+                .singleElement()
+                .extracting(ArchivedDocumentSummary::documentId)
+                .isEqualTo(documentId);
+    }
+
+    private static boolean canList(Path directory) {
+        try (var paths = Files.list(directory)) {
+            paths.count();
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @Test
     void failedDeleteKeepsDocumentReadableForSignatureRestore() throws Exception {
         DocumentArchive archive = archive();
         String documentId = "edededed-eded-eded-eded-edededededed";

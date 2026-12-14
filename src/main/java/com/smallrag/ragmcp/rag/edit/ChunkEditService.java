@@ -172,8 +172,9 @@ public class ChunkEditService {
 
         // 顺序游标扫描：chunk 出现顺序在原文中的位置单调递增。
         // chunker 会折叠空行/压缩空白，先尝试精确匹配，失败时回退到按 \s+ 折叠的正则定位。
-        // 优先从上一片段结束处继续；只有找不到时才回退到上一片段起点+1 的重叠区，
-        // 避免短尾/模板化片段被定位到前一片段内部而改错归档。
+        // 优先从上一片段结束处继续；只有找不到时才回退到上一片段起点+1 的重叠区。
+        // 回退命中必须跨越上一片段边界（结束位置在上一片段之后）：完全落在上一片段
+        // 内部的重叠文本是重复内容，改它会静默改错归档区间。
         int cursor = 0;
         int overlapCursor = 0;
         int spanStart = -1;
@@ -184,7 +185,10 @@ public class ChunkEditService {
             String current = stripHeadingPrefix(chunk.text(), headingPath);
             int[] span = findSpan(archivedText, current, cursor);
             if (span == null && cursor > overlapCursor) {
-                span = findSpan(archivedText, current, overlapCursor);
+                int[] overlapSpan = findSpan(archivedText, current, overlapCursor);
+                if (overlapSpan != null && overlapSpan[1] > cursor) {
+                    span = overlapSpan;
+                }
             }
             if (span == null) {
                 throw new IllegalStateException(

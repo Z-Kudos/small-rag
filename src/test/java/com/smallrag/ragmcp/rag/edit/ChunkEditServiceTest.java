@@ -243,6 +243,77 @@ class ChunkEditServiceTest {
     }
 
     @Test
+    void editRejectsOverlapFallbackFullyInsidePreviousChunk() {
+        ChunkingService repeated = mock(ChunkingService.class);
+        when(repeated.chunk("head dup tail", "doc-1")).thenReturn(new ChunkingService.ChunkingResult(
+                List.of(new TextChunk("head dup", Map.of("chunk_type", "chunk")),
+                        new TextChunk("dup", Map.of("chunk_type", "chunk"))),
+                List.of(), 0));
+        ChunkCatalog catalog = catalogOf(List.of(
+                new ChunkSummary("p-1", "head dup", Map.of(
+                        "doc_id", "doc-1", "chunk_type", "chunk", "chunk_index", 0)),
+                new ChunkSummary("p-2", "dup", Map.of(
+                        "doc_id", "doc-1", "chunk_type", "chunk", "chunk_index", 1))));
+        ChunkEditService editService = new ChunkEditService(catalog, archive, ragService, repeated,
+                new ObjectMapper(), sourceSyncService, activity);
+        when(archive.find("doc-1")).thenReturn(Optional.of(
+                new ArchivedDocument("doc-1", "head dup tail", Map.of(), "v0.0.5", null)));
+
+        // 第二片段正文是重复文本，且只出现在上一片段内部：
+        // 重叠回退命中上一片段内部时必须拒绝，而不是改错归档区间
+        assertThatThrownBy(() -> editService.editChunk("p-2", "X", null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("定位 chunk 失败");
+        verifyNoInteractions(ragService);
+    }
+
+    @Test
+    void editAcceptsOverlapFallbackThatExtendsPastPreviousChunk() {
+        ChunkingService overlapping = mock(ChunkingService.class);
+        when(overlapping.chunk("ab cd ef gh", "doc-1")).thenReturn(new ChunkingService.ChunkingResult(
+                List.of(new TextChunk("ab cd", Map.of("chunk_type", "chunk")),
+                        new TextChunk("cd ef", Map.of("chunk_type", "chunk"))),
+                List.of(), 0));
+        ChunkCatalog catalog = catalogOf(List.of(
+                new ChunkSummary("p-1", "ab cd", Map.of("doc_id", "doc-1", "chunk_type", "chunk")),
+                new ChunkSummary("p-2", "cd ef", Map.of("doc_id", "doc-1", "chunk_type", "chunk"))));
+        ChunkEditService editService = new ChunkEditService(catalog, archive, ragService, overlapping,
+                new ObjectMapper(), sourceSyncService, activity);
+        when(archive.find("doc-1")).thenReturn(Optional.of(
+                new ArchivedDocument("doc-1", "ab cd ef gh", Map.of(), "v0.0.5", null)));
+        when(ragService.update(anyString(), anyString(), any()))
+                .thenReturn(new RagService.IngestResult("doc-1", 1, 0));
+
+        // 重叠回退命中跨越上一片段边界的文本：是合法的重叠区定位
+        editService.editChunk("p-2", "XY", null);
+
+        verify(ragService).update("doc-1", "ab XY gh", Map.of());
+    }
+
+    @Test
+    void editPrefersLaterOccurrenceOverEarlierDuplicate() {
+        ChunkingService repeated = mock(ChunkingService.class);
+        when(repeated.chunk("head dup mid dup", "doc-1")).thenReturn(new ChunkingService.ChunkingResult(
+                List.of(new TextChunk("head dup", Map.of("chunk_type", "chunk")),
+                        new TextChunk("dup", Map.of("chunk_type", "chunk"))),
+                List.of(), 0));
+        ChunkCatalog catalog = catalogOf(List.of(
+                new ChunkSummary("p-1", "head dup", Map.of("doc_id", "doc-1", "chunk_type", "chunk")),
+                new ChunkSummary("p-2", "dup", Map.of("doc_id", "doc-1", "chunk_type", "chunk"))));
+        ChunkEditService editService = new ChunkEditService(catalog, archive, ragService, repeated,
+                new ObjectMapper(), sourceSyncService, activity);
+        when(archive.find("doc-1")).thenReturn(Optional.of(
+                new ArchivedDocument("doc-1", "head dup mid dup", Map.of(), "v0.0.5", null)));
+        when(ragService.update(anyString(), anyString(), any()))
+                .thenReturn(new RagService.IngestResult("doc-1", 1, 0));
+
+        // 重复文本：游标必须落在上一片段之后的第二处，而不是上一片段内部
+        editService.editChunk("p-2", "X", null);
+
+        verify(ragService).update("doc-1", "head dup mid X", Map.of());
+    }
+
+    @Test
     void whitespaceOnlyRechunkedChunkIsNotLocated() {
         ChunkingService whitespace = mock(ChunkingService.class);
         when(whitespace.chunk("abc", "doc-1")).thenReturn(new ChunkingService.ChunkingResult(

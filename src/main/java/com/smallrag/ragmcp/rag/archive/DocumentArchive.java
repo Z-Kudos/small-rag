@@ -331,7 +331,13 @@ public class DocumentArchive {
     /**
      * 归档目录中的文档文件（UUID 文件名 + {@code .json}）。
      *
+     * <p>目录枚举失败必须显式报错而不是返回空列表：空列表会被摘要索引当成
+     * “全部文档已删除”，从而清空并落盘空索引，而索引一旦标记已加载便不再重试。
+     * 抛出后索引保持未加载状态，下一次调用会重新枚举。
+     *
      * <p>包私有是为了让测试子类统计目录枚举次数（见 {@code DocumentArchiveTest.CountingArchive}）。
+     *
+     * @throws IllegalStateException 归档目录无法枚举（权限、IO 错误等）
      */
     List<Path> documentFiles() {
         if (!enabled || !Files.isDirectory(directory)) {
@@ -344,8 +350,7 @@ public class DocumentArchive {
                     .sorted()
                     .toList();
         } catch (IOException e) {
-            log.warn("读取原始文档归档目录失败: {} ({})", directory, e.toString());
-            return List.of();
+            throw new IllegalStateException("读取原始文档归档目录失败: " + directory, e);
         }
     }
 

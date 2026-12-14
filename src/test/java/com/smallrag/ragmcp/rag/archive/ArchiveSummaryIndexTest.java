@@ -119,6 +119,28 @@ class ArchiveSummaryIndexTest {
     }
 
     @Test
+    void enumerationFailureKeepsPersistedIndexAndRetries() throws Exception {
+        String documentId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+        writeDocument(documentId, "原文", "sig-keep");
+        CountingIndex first = new CountingIndex(tempDir);
+        first.ensureLoaded(this::documentFiles, this::readDocument);
+        Path indexFile = tempDir.resolve(".archive").resolve("index.json");
+        String persistedBefore = Files.readString(indexFile);
+
+        CountingIndex reopened = new CountingIndex(tempDir);
+        assertThatThrownBy(() -> reopened.ensureLoaded(() -> {
+            throw new IllegalStateException("枚举失败: " + tempDir);
+        }, this::readDocument)).isInstanceOf(IllegalStateException.class);
+
+        // 枚举失败不得清空摘要并落盘空索引，也不得把索引标记为已加载
+        assertThat(Files.readString(indexFile)).isEqualTo(persistedBefore);
+        reopened.ensureLoaded(this::documentFiles, this::readDocument);
+        assertThat(reopened.summariesSorted()).singleElement()
+                .extracting(ArchivedDocumentSummary::chunkSignature)
+                .isEqualTo("sig-keep");
+    }
+
+    @Test
     void readsPersistedIndexWhenFingerprintsMatch() throws Exception {
         String documentId = "55555555-5555-5555-5555-555555555555";
         writeDocument(documentId, "原文", "sig-original");
