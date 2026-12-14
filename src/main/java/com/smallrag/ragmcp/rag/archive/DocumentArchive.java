@@ -280,9 +280,12 @@ public class DocumentArchive {
     }
 
     /**
-     * 删除归档；入库失败时用于回滚。
+     * 删除归档。
      *
-     * @return true 表示文件已删除或本就不存在；归档禁用时返回 false
+     * <p>删除失败时文件仍在、摘要索引不变：调用方可读取原文并把切分签名复位为
+     * {@code null}，让启动自动重切恢复向量，而不是停留在“归档在、向量无”的半删除态。
+     *
+     * @return true 表示文件已删除或本就不存在；false 表示归档禁用或删除失败
      */
     public synchronized boolean delete(String documentId) {
         if (!enabled) {

@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -68,7 +69,8 @@ class RagSourceToolsTest {
 
         assertThat(tools.ragDelete("doc-1"))
                 .contains("\"documentId\":\"doc-1\"")
-                .contains("\"deleted\":true");
+                .contains("\"deleted\":true")
+                .contains("\"tombstoneCleaned\":true");
         verify(ragService).delete("doc-1");
         verify(sourceSyncService).removeFromState("doc-1");
     }
@@ -83,16 +85,35 @@ class RagSourceToolsTest {
 
         assertThat(tools.ragDelete("doc-1"))
                 .contains("\"archiveStatus\":\"deleted\"")
-                .contains("\"documentExisted\":true");
+                .contains("\"documentExisted\":true")
+                .contains("\"deleted\":true");
         assertThat(tools.ragDelete("doc-1"))
                 .contains("\"archiveStatus\":\"not-found\"")
-                .contains("\"documentExisted\":false");
+                .contains("\"documentExisted\":false")
+                .contains("\"deleted\":true");
         assertThat(tools.ragDelete("doc-1"))
                 .contains("\"archiveStatus\":\"disabled\"")
-                .contains("\"documentExisted\":false");
+                .contains("\"documentExisted\":false")
+                .contains("\"deleted\":true");
         assertThat(tools.ragDelete("doc-1"))
                 .contains("\"archiveStatus\":\"failed\"")
-                .contains("\"documentExisted\":true");
+                .contains("\"documentExisted\":true")
+                .contains("\"deleted\":false");
+    }
+
+    @Test
+    void deleteReportsTombstoneCleanupFailureAsWarningField() {
+        when(ragService.delete("doc-1"))
+                .thenReturn(new RagService.DeleteResult(true, RagService.ArchiveStatus.DELETED));
+        doThrow(new IllegalStateException("状态文件不可写"))
+                .when(sourceSyncService).removeFromState("doc-1");
+
+        String json = tools.ragDelete("doc-1");
+
+        assertThat(json)
+                .contains("\"deleted\":true")
+                .contains("\"tombstoneCleaned\":false")
+                .doesNotContain("\"error\"");
     }
 
     @Test

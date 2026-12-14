@@ -22,6 +22,7 @@ import org.springframework.stereotype.Service;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -335,6 +336,10 @@ public class RagService {
     /**
      * 删除文档的全部向量与原文归档。
      *
+     * <p>归档删除失败时（{@link ArchiveStatus#FAILED}）保留归档并把切分签名复位为
+     * {@code null}：下次启动自动重切会按原文重新入库，避免停留在“归档在、向量无”
+     * 的半删除态。复位本身失败只记 error，不影响返回的删除状态。
+     *
      * @param documentId 文档 id
      * @return 删除结果：归档中是否存在该文档，以及归档删除状态
      */
@@ -345,7 +350,9 @@ public class RagService {
         try {
             vectorStore.delete(new FilterExpressionBuilder().eq("doc_id", documentId).build());
             boolean archiveEnabled = documentArchive.isEnabled();
-            boolean documentExisted = archiveEnabled && documentArchive.find(documentId).isPresent();
+            Optional<ArchivedDocument> archived =
+                    archiveEnabled ? documentArchive.find(documentId) : Optional.empty();
+            boolean documentExisted = archived.isPresent();
             ArchiveStatus archiveStatus;
             if (!archiveEnabled) {
                 archiveStatus = ArchiveStatus.DISABLED;
@@ -353,7 +360,8 @@ public class RagService {
                 archiveStatus = documentExisted ? ArchiveStatus.DELETED : ArchiveStatus.NOT_FOUND;
             } else {
                 archiveStatus = ArchiveStatus.FAILED;
-                log.warn("删除文档时归档删除失败，摘要索引可能残留幽灵条目: docId={}", documentId);
+                log.error("删除文档时归档删除失败，将复位切分签名以便下次启动重新入库: docId={}", documentId);
+                archived.ifPresent(this::resetSignatureQuietly);
             }
             log.info("文档已删除: docId={}, archiveStatus={}", documentId, archiveStatus);
             return new DeleteResult(documentExisted, archiveStatus);
@@ -392,15 +400,15 @@ public class RagService {
     }
 
     /**
-     * 重切失败后把归档签名复位为 {@code null}，让启动自动重切按原文重建。
+     * 把归档签名复位为 {@code null}，让启动自动重切按原文重建。
      *
-     * <p>复位本身失败只告警：不能覆盖正在传播的原始重切异常。
+     * <p>复位本身失败只记 error：不能覆盖正在传播的原始异常，也不能改变删除/重切结果。
      */
     private void resetSignatureQuietly(ArchivedDocument document) {
         try {
             documentArchive.save(document.documentId(), document.text(), document.metadata(), null);
         } catch (RuntimeException e) {
-            log.warn("重切失败后复位归档签名失败，需手动重建: docId={}, 原因={}",
+            log.error("复位归档签名失败，需手动重建: docId={}, 原因={}",
                     document.documentId(), e.toString());
         }
     }
@@ -607,7 +615,7 @@ public class RagService {
         NOT_FOUND,
         /** 归档未启用，未执行归档删除 */
         DISABLED,
-        /** 归档删除失败，摘要索引可能残留幽灵条目 */
+        /** 归档删除失败：文档保留，切分签名已复位，下次启动自动重切会重新入库 */
         FAILED
     }
 
@@ -615,7 +623,7 @@ public class RagService {
      * 删除结果。
      *
      * @param documentExisted 归档启用时该文档是否存在于归档；归档禁用时为 false
-     * @param archiveStatus   归档删除状态
+     * @param archiveStatus   归档删除状态；FAILED 表示文档被保留，MCP 回执 deleted=false
      */
     public record DeleteResult(boolean documentExisted, ArchiveStatus archiveStatus) {
     }

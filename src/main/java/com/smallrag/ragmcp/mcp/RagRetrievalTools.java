@@ -55,6 +55,9 @@ public class RagRetrievalTools {
         log.debug("MCP rag_query 调用，query={}, topK={}, tags={}, category={}", query, topK, tags, category);
         try {
             return ragService.query(query, topK, tags, category);
+        } catch (QueryUnavailableException e) {
+            log.warn("MCP rag_query 不可用: 原因={}", e.getMessage());
+            return "查询失败: " + e.getMessage();
         } catch (Exception e) {
             log.warn("MCP rag_query 失败: 原因={}", e.toString());
             return "查询失败: " + McpToolSupport.rootMessage(e);

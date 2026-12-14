@@ -1,5 +1,6 @@
 package com.smallrag.ragmcp.mcp;
 
+import com.smallrag.ragmcp.rag.QueryUnavailableException;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.edit.ChunkEditService;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
@@ -174,5 +175,20 @@ class RagRetrievalToolsTest {
         assertThat(tools.ragSearch("q", 4, true, null, null, null))
                 .contains("熔断已打开")
                 .doesNotContain("call not permitted");
+    }
+
+    @Test
+    void queryBreakerOpenReturnsFriendlyMessageWithoutRootCause() {
+        when(ragService.query("q", null, null, null)).thenThrow(
+                new QueryUnavailableException(
+                        "知识库检索暂时不可用（熔断已打开，请稍后重试）",
+                        new RuntimeException("underlying")));
+
+        String result = tools.ragQuery("q", null, null, null);
+
+        assertThat(result)
+                .contains("查询失败")
+                .contains("熔断已打开")
+                .doesNotContain("underlying");
     }
 }

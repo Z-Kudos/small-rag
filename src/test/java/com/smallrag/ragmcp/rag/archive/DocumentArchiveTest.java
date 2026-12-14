@@ -279,6 +279,34 @@ class DocumentArchiveTest {
     }
 
     @Test
+    void failedDeleteKeepsDocumentReadableForSignatureRestore() throws Exception {
+        DocumentArchive archive = archive();
+        String documentId = "edededed-eded-eded-eded-edededededed";
+        archive.save(documentId, "待恢复的原文", Map.of("source", "handbook"), "signature-1");
+        Path documents = tempDir.resolve("documents");
+        Set<PosixFilePermission> original = Files.getPosixFilePermissions(documents);
+        try {
+            Files.setPosixFilePermissions(documents, PosixFilePermissions.fromString("r-xr-xr-x"));
+            Assumptions.assumeFalse(Files.isWritable(documents), "当前用户仍可写只读目录（如 root），跳过");
+
+            assertThat(archive.delete(documentId)).isFalse();
+
+            // 删除失败时文件仍在：调用方据此复位签名（null），而不是停留半删除态
+            ArchivedDocument kept = archive.find(documentId).orElseThrow();
+            assertThat(kept.text()).isEqualTo("待恢复的原文");
+            assertThat(kept.chunkSignature()).isEqualTo("signature-1");
+        } finally {
+            Files.setPosixFilePermissions(documents, original);
+        }
+
+        archive.save(documentId, "待恢复的原文", Map.of("source", "handbook"), null);
+        assertThat(archive.listSummaries())
+                .singleElement()
+                .extracting(ArchivedDocumentSummary::chunkSignature)
+                .isNull();
+    }
+
+    @Test
     void batchesSummaryIndexWritesForBulkSave() throws Exception {
         CountingArchive archive = countingArchive();
         for (int i = 0; i < 50; i++) {

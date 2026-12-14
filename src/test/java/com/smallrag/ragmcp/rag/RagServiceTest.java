@@ -622,15 +622,40 @@ class RagServiceTest {
     }
 
     @Test
-    void deleteReportsFailedWhenArchiveDeleteFails() {
+    void deleteReportsFailedAndResetsSignatureWhenArchiveDeleteFails() {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();
         DocumentArchive archive = mock(DocumentArchive.class);
+        String documentId = "33333333-3333-3333-3333-333333333333";
         when(archive.isEnabled()).thenReturn(true);
-        when(archive.delete("33333333-3333-3333-3333-333333333333")).thenReturn(false);
+        when(archive.find(documentId)).thenReturn(Optional.of(new ArchivedDocument(
+                documentId, "待恢复的原文", Map.of("source", "handbook"), "old-signature", "t1")));
+        when(archive.delete(documentId)).thenReturn(false);
         RagService service = newService(vectorStore, properties).archive(archive).build();
 
-        RagService.DeleteResult result = service.delete("33333333-3333-3333-3333-333333333333");
+        RagService.DeleteResult result = service.delete(documentId);
+
+        assertThat(result.documentExisted()).isTrue();
+        assertThat(result.archiveStatus()).isEqualTo(RagService.ArchiveStatus.FAILED);
+        // 签名复位为 null：下次启动自动重切会选中该文档并恢复向量
+        verify(archive).save(documentId, "待恢复的原文", Map.of("source", "handbook"), null);
+    }
+
+    @Test
+    void deleteStillReportsFailedWhenSignatureResetFails() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        String documentId = "33333333-3333-3333-3333-333333333333";
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.find(documentId)).thenReturn(Optional.of(new ArchivedDocument(
+                documentId, "待恢复的原文", Map.of(), "old-signature", "t1")));
+        when(archive.delete(documentId)).thenReturn(false);
+        doThrow(new IllegalStateException("归档不可写"))
+                .when(archive).save(documentId, "待恢复的原文", Map.of(), null);
+        RagService service = newService(vectorStore, properties).archive(archive).build();
+
+        RagService.DeleteResult result = service.delete(documentId);
 
         assertThat(result.archiveStatus()).isEqualTo(RagService.ArchiveStatus.FAILED);
     }

@@ -66,8 +66,12 @@ public class RagSourceTools {
     /**
      * 删除文档的全部向量和原文归档。
      *
+     * <p>归档删除失败时服务层会复位切分签名，文档在下次启动重新入库（恢复向量）；
+     * 回执中的 {@code deleted} 仅在归档删除成功（或无需删除）时为 true。
+     * 墓碑清理失败不影响删除结果，只以 {@code tombstoneCleaned=false} 告警。
+     *
      * @param documentId 文档 id（UUID）
-     * @return 删除结果
+     * @return 删除回执：documentId、deleted、documentExisted、archiveStatus、tombstoneCleaned
      */
     @McpTool(name = "rag_delete", description = "按 documentId 删除文档的全部向量和原文归档")
     public String ragDelete(
@@ -75,14 +79,27 @@ public class RagSourceTools {
         log.debug("MCP rag_delete 调用，documentId={}", documentId);
         return McpToolSupport.call(objectMapper, "删除", () -> {
             RagService.DeleteResult result = ragService.delete(documentId);
-            sourceSyncService.removeFromState(documentId);
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("documentId", documentId);
-            data.put("deleted", true);
+            data.put("deleted", result.archiveStatus() != RagService.ArchiveStatus.FAILED);
             data.put("documentExisted", result.documentExisted());
             data.put("archiveStatus", archiveStatus(result.archiveStatus()));
+            data.put("tombstoneCleaned", clearTombstone(documentId));
             return objectMapper.writeValueAsString(data);
         });
+    }
+
+    /**
+     * 清理目录导入墓碑；失败只记日志并返回 false，不覆盖已完成的删除回执。
+     */
+    private boolean clearTombstone(String documentId) {
+        try {
+            sourceSyncService.removeFromState(documentId);
+            return true;
+        } catch (RuntimeException e) {
+            log.warn("删除文档后清理目录导入墓碑失败: docId={}, 原因={}", documentId, e.toString());
+            return false;
+        }
     }
 
     /**
