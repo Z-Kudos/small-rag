@@ -34,6 +34,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -835,6 +836,130 @@ class ReindexTaskServiceTest {
         service = newService();
         assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("completed");
         assertThat(service.hasRecoveredTask()).isFalse();
+    }
+
+    @Test
+    void shutdownKeepsInterruptedSnapshotWhenWorkerFailsAfterInterrupt() throws Exception {
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
+
+        CountDownLatch started = new CountDownLatch(1);
+        when(ragService.reindexArchived(anyBoolean(), any(), any())).thenAnswer(invocation -> {
+            ReindexListener listener = invocation.getArgument(1);
+            listener.onProgress(new ReindexProgress(
+                    ReindexProgress.Stage.REINDEXING, 1, 0, 0, 0, "doc-1", false));
+            for (int i = 0; i < 5; i++) {
+                listener.onDocumentFinished("doc-" + i, true);
+            }
+            started.countDown();
+            try {
+                Thread.sleep(30_000);
+            } catch (InterruptedException e) {
+                // 关停中断：worker 以异常响应（真实链路为挂起后写权限校验失败的 ReindexRevokedException）
+                throw new ReindexRevokedException("写权限已撤销");
+            }
+            return new RagService.RebuildResult(5, 5, 0, false);
+        });
+
+        service = newService();
+        String taskId = service.submit("reindex", false).taskId();
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+
+        service.shutdown();
+
+        // 关停挂起后 worker 的 failed 终态不得覆盖 interrupted：检查点必须保持可续接
+        ReindexStateStore.PersistedTask persisted = persistedTask(stateBackend, taskId);
+        assertThat(persisted.view().status()).isEqualTo("interrupted");
+        assertThat(persisted.completedDocumentIds())
+                .containsExactlyInAnyOrder("doc-0", "doc-1", "doc-2", "doc-3", "doc-4");
+
+        service = newService();
+        assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("interrupted");
+        assertThat(service.hasRecoveredTask()).isTrue();
+        service.cancel(taskId);
+    }
+
+    @Test
+    void shutdownKeepsInterruptedSnapshotWhenWorkerAbortsAfterInterrupt() throws Exception {
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
+
+        CountDownLatch started = new CountDownLatch(1);
+        when(ragService.reindexArchived(anyBoolean(), any(), any())).thenAnswer(invocation -> {
+            ReindexListener listener = invocation.getArgument(1);
+            listener.onProgress(new ReindexProgress(
+                    ReindexProgress.Stage.REINDEXING, 1, 0, 0, 0, "doc-1", false));
+            for (int i = 0; i < 3; i++) {
+                listener.onDocumentFinished("doc-" + i, true);
+            }
+            started.countDown();
+            try {
+                Thread.sleep(30_000);
+            } catch (InterruptedException e) {
+                // 关停中断：worker 以 aborted 阶段响应
+                listener.onProgress(new ReindexProgress(
+                        ReindexProgress.Stage.ABORTED, 3, 3, 2, 1, null, true));
+            }
+            return new RagService.RebuildResult(3, 2, 1, true);
+        });
+
+        service = newService();
+        String taskId = service.submit("reindex", false).taskId();
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+
+        service.shutdown();
+
+        // aborted 同 failed：关停中断导致的终态不得覆盖可续接的 interrupted 快照
+        ReindexStateStore.PersistedTask persisted = persistedTask(stateBackend, taskId);
+        assertThat(persisted.view().status()).isEqualTo("interrupted");
+        assertThat(persisted.completedDocumentIds())
+                .containsExactlyInAnyOrder("doc-0", "doc-1", "doc-2");
+
+        service = newService();
+        assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("interrupted");
+        service.cancel(taskId);
+    }
+
+    @Test
+    void resumeAfterShutdownSuspendIsRejectedWithoutOrphanWorker() throws Exception {
+        String taskId = UUID.randomUUID().toString();
+        BlockingReindexStateBackend backend = new BlockingReindexStateBackend();
+        new ReindexStateStore(backend).save(new ReindexStateStore.PersistedTask(
+                view(taskId, "reindex", "reindexing", 2, 1, 1, 0, "doc-1", null),
+                false, Set.of("doc-1")));
+        when(archive.isEnabled()).thenReturn(true);
+        when(ragService.reindexArchived(anyBoolean(), any(), any()))
+                .thenReturn(new RagService.RebuildResult(2, 2, 0, false));
+
+        service = new ReindexTaskService(ragService, archive, properties, qdrantProperties,
+                new ReindexStateStore(backend), guard);
+
+        // 关停线程先挂起任务并卡在落盘上：此时任务已被标记 suspendedForRestart
+        backend.blockNextSave();
+        Thread shutdown = new Thread(service::shutdown);
+        shutdown.start();
+        assertThat(backend.saveEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+        AtomicReference<Throwable> resumeFailure = new AtomicReference<>();
+        Thread resume = new Thread(() -> {
+            try {
+                service.resume(taskId);
+            } catch (Throwable t) {
+                resumeFailure.set(t);
+            }
+        });
+        resume.start();
+
+        backend.releaseSave();
+        shutdown.join(5_000);
+        resume.join(5_000);
+
+        // 关停抢先后 resume 必须明确失败，不得在关停后启动无锁的孤儿 worker
+        assertThat(resumeFailure.get())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("关闭");
+        verify(ragService, never()).reindexArchived(anyBoolean(), any(), any());
+        assertThat(backend.find(taskId).view().status()).isEqualTo("interrupted");
     }
 
     @Test

@@ -139,8 +139,17 @@ final class ReindexTask implements ReindexListener {
             failed = progress.failed();
             currentDocumentId = progress.currentDocumentId();
             switch (progress.stage()) {
-                case CLEARING -> status = "clearing";
-                case REINDEXING -> status = "reindexing";
+                case CLEARING -> {
+                    // 关停挂起后状态保持 interrupted：worker 的进度不得把它改回运行态
+                    if (!suspendedForRestart) {
+                        status = "clearing";
+                    }
+                }
+                case REINDEXING -> {
+                    if (!suspendedForRestart) {
+                        status = "reindexing";
+                    }
+                }
                 case COMPLETED -> snapshot = markTerminal(
                         hardTimeoutTriggered ? "failed" : "completed");
                 case ABORTED -> {
@@ -328,8 +337,8 @@ final class ReindexTask implements ReindexListener {
     }
 
     /**
-     * 供 {@link #persist()} 使用：无论工作线程随后写入什么终态，
-     * 关停期间落盘的都是可续接的 {@code interrupted} 快照。
+     * 供 {@link #persist()} 使用：关停挂起期间，除真正的 {@code completed} 终态外，
+     * 落盘的都是可续接的 {@code interrupted} 快照（failed/aborted/cancelled 不覆盖）。
      */
     private synchronized ReindexTaskView interruptedSnapshot() {
         int percent = total <= 0 ? 0 : (int) Math.round(processed * 100.0 / total);
@@ -349,9 +358,13 @@ final class ReindexTask implements ReindexListener {
     private SequencedSnapshot captureLocked() {
         long sequence = ++persistSequence;
         try {
-            // 已终态的任务必须落盘真实终态：关停挂起后 worker 仍可能完成，
-            // 若继续伪装成 interrupted，重启后会错误地把它当作可续接任务
-            ReindexTaskView view = suspendedForRestart && !terminal ? interruptedSnapshot() : snapshot();
+            // 终态覆盖优先级：关停挂起后只有真正的 completed 可以覆盖 interrupted；
+            // worker 因关停中断而 failed/aborted（或 cancelled）时，落盘仍是可续接的
+            // interrupted 快照（含检查点里的已完成集合），重启后不会丢失续接能力。
+            boolean completedTerminal = terminal && "completed".equals(status);
+            ReindexTaskView view = suspendedForRestart && !completedTerminal
+                    ? interruptedSnapshot()
+                    : snapshot();
             return new SequencedSnapshot(sequence,
                     new ReindexStateStore.PersistedTask(view, cleared, completedDocumentIds()));
         } catch (Exception e) {
@@ -605,8 +618,9 @@ final class ReindexTask implements ReindexListener {
     /**
      * 关停专用：仅在任务仍未进入终态时落盘可续接快照（interrupted，保留已完成集合）。
      *
-     * <p>等待 worker 退出的窗口内任务可能已经完成：终态快照必须保留，
-     * 否则重启后会把已结束的任务误判为可续接并重复重建。
+     * <p>等待 worker 退出的窗口内任务可能已经完成：{@code completed} 终态快照必须保留，
+     * 否则重启后会把已结束的任务误判为可续接并重复重建。被关停中断导致的
+     * failed/aborted 终态不在此列：它们的落盘视图已按 interrupted 写入。
      *
      * @return true 表示写入了 interrupted 快照；false 表示任务已终态、未覆盖
      */

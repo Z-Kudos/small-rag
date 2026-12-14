@@ -93,6 +93,16 @@ public class ReindexTaskService {
      */
     private volatile boolean stateUnreadable;
 
+    /**
+     * {@link #resume(String)} 与 {@link #shutdown()} 的生命周期互斥：关停的
+     * “挂起 → 落盘 → 释放锁” 不得与续接的 “认领 → 落盘 → 启动 worker” 交错，
+     * 否则会在关停后启动无锁的孤儿 worker 并覆盖续接状态。
+     */
+    private final Object lifecycleMonitor = new Object();
+
+    /** 已进入关停流程：由 {@link #lifecycleMonitor} 保护，之后拒绝续接。 */
+    private boolean shuttingDown;
+
     public ReindexTaskService(RagService ragService, DocumentArchive documentArchive,
             RagProperties properties, QdrantProperties qdrantProperties, ReindexStateStore stateStore,
             IndexActivityGuard activity) {
@@ -298,52 +308,57 @@ public class ReindexTaskService {
      */
     public ReindexTaskView resume(String taskId) {
         ensureStateReadable();
-        ReindexTask task = registry.resolve(taskId)
-                .orElseThrow(() -> new IllegalArgumentException("没有可续接的重建任务"));
-        if (task.isTerminal()) {
-            throw new IllegalStateException("任务已结束，无法续接: " + task.taskId);
-        }
-        if (!task.isInterrupted()) {
-            throw new IllegalStateException("只有 interrupted 状态的任务可以续接，当前: "
-                    + task.snapshot().status());
-        }
-        // 并发重复 resume 以 interrupted→queued 的原子认领为准：失败者不得释放胜者锁/标记
-        ReindexTask.SequencedSnapshot resumed;
-        synchronized (task) {
-            boolean acquiredHere = ensureActivity(task);
-            boolean claimedRunningHere = false;
-            if (!registry.isRunning(task.taskId)) {
-                claimedRunningHere = registry.claimRunning(task.taskId);
-                if (!claimedRunningHere) {
-                    if (acquiredHere) {
-                        releaseLease(task);
-                    }
-                    throw new IllegalStateException(busyMessage(registry.runningTaskId()));
-                }
+        synchronized (lifecycleMonitor) {
+            if (shuttingDown) {
+                throw new IllegalStateException("服务正在关闭，无法续接重建任务: " + taskId);
             }
-            resumed = task.beginResume();
-            if (resumed == null) {
-                if (acquiredHere) {
-                    releaseLease(task);
-                }
-                if (claimedRunningHere) {
-                    registry.clearClaimedRunning(task.taskId);
-                }
+            ReindexTask task = registry.resolve(taskId)
+                    .orElseThrow(() -> new IllegalArgumentException("没有可续接的重建任务"));
+            if (task.isTerminal()) {
+                throw new IllegalStateException("任务已结束，无法续接: " + task.taskId);
+            }
+            if (!task.isInterrupted()) {
                 throw new IllegalStateException("只有 interrupted 状态的任务可以续接，当前: "
                         + task.snapshot().status());
             }
-            if (pendingRecoveredTask == task) {
-                pendingRecoveredTask = null;
+            // 并发重复 resume 以 interrupted→queued 的原子认领为准：失败者不得释放胜者锁/标记
+            ReindexTask.SequencedSnapshot resumed;
+            synchronized (task) {
+                boolean acquiredHere = ensureActivity(task);
+                boolean claimedRunningHere = false;
+                if (!registry.isRunning(task.taskId)) {
+                    claimedRunningHere = registry.claimRunning(task.taskId);
+                    if (!claimedRunningHere) {
+                        if (acquiredHere) {
+                            releaseLease(task);
+                        }
+                        throw new IllegalStateException(busyMessage(registry.runningTaskId()));
+                    }
+                }
+                resumed = task.beginResume();
+                if (resumed == null) {
+                    if (acquiredHere) {
+                        releaseLease(task);
+                    }
+                    if (claimedRunningHere) {
+                        registry.clearClaimedRunning(task.taskId);
+                    }
+                    throw new IllegalStateException("只有 interrupted 状态的任务可以续接，当前: "
+                            + task.snapshot().status());
+                }
+                if (pendingRecoveredTask == task) {
+                    pendingRecoveredTask = null;
+                }
             }
+            task.savePersisted(resumed);
+            boolean clearFirst = "rebuild".equals(task.mode) && !task.isCleared();
+            log.info("续接重建任务: taskId={}, mode={}, 跳过已完成 {} 篇, clearFirst={}",
+                    task.taskId, task.mode, task.completedCount(), clearFirst);
+            startWorker(task, clearFirst);
+            // 所有权已交给 worker：调用线程不再自认持有者（只解绑 ThreadLocal，不释放锁）
+            activity.clearCurrentThreadLease();
+            return task.snapshot();
         }
-        task.savePersisted(resumed);
-        boolean clearFirst = "rebuild".equals(task.mode) && !task.isCleared();
-        log.info("续接重建任务: taskId={}, mode={}, 跳过已完成 {} 篇, clearFirst={}",
-                task.taskId, task.mode, task.completedCount(), clearFirst);
-        startWorker(task, clearFirst);
-        // 所有权已交给 worker：调用线程不再自认持有者（只解绑 ThreadLocal，不释放锁）
-        activity.clearCurrentThreadLease();
-        return task.snapshot();
     }
 
     /**
@@ -675,46 +690,55 @@ public class ReindexTaskService {
 
     @PreDestroy
     void shutdown() {
-        watchdog.shutdownNow();
-        String taskId = registry.runningTaskId();
-        ReindexTask task = taskId == null ? null : registry.get(taskId);
-        if (task == null || task.isTerminal() || task.isRevoked()) {
-            // 提前返回也要清干净：卡死的 worker 不得让 runningTaskId 永久占用，
-            // revoked 任务要落 failed 终态而不是重启后依赖 restore 兜底
-            if (taskId != null) {
-                registry.releaseRunning(taskId);
+        synchronized (lifecycleMonitor) {
+            if (shuttingDown) {
+                return;
             }
-            if (task != null) {
-                task.markLockReleased();
-                if (task.isRevoked()) {
-                    task.abortRevoked();
+            shuttingDown = true;
+            watchdog.shutdownNow();
+            String taskId = registry.runningTaskId();
+            ReindexTask task = taskId == null ? null : registry.get(taskId);
+            if (task == null || task.isTerminal() || task.isRevoked()) {
+                // 提前返回也要清干净：卡死的 worker 不得让 runningTaskId 永久占用，
+                // revoked 任务要落 failed 终态而不是重启后依赖 restore 兜底
+                if (taskId != null) {
+                    registry.releaseRunning(taskId);
+                }
+                if (task != null) {
+                    task.markLockReleased();
+                    if (task.isRevoked()) {
+                        task.abortRevoked();
+                    }
+                }
+                releaseLease(task);
+                return;
+            }
+            task.suspendForRestart();
+            if (task.workerThread() != null) {
+                // 无 worker 的 interrupted 任务（重启恢复后尚未续接）等待终态必然超时
+                try {
+                    task.awaitTerminal(TimeUnit.SECONDS.toMillis(2));
+                } catch (Exception e) {
+                    log.debug("等待重建线程退出失败: taskId={}, 原因={}", task.taskId, e.toString());
                 }
             }
-            releaseLease(task);
-            return;
-        }
-        task.suspendForRestart();
-        if (task.workerThread() != null) {
-            // 无 worker 的 interrupted 任务（重启恢复后尚未续接）等待终态必然超时
-            try {
-                task.awaitTerminal(TimeUnit.SECONDS.toMillis(2));
-            } catch (Exception e) {
-                log.debug("等待重建线程退出失败: taskId={}, 原因={}", task.taskId, e.toString());
+            // 等待期间任务可能已转终态：completed 快照优先，不得覆盖为 interrupted（否则重启会错误续接）；
+            // 被关停中断导致的 failed/aborted 已按 interrupted 视图落盘，同样保持可续接
+            if (task.persistInterruptedIfNotTerminal()) {
+                log.warn("服务关闭：重建任务已保存为 interrupted，重启后自动续接: taskId={}",
+                        task.taskId);
+            } else if (task.isSuspendedForRestart() && !"completed".equals(task.snapshot().status())) {
+                log.warn("服务关闭：worker 因中断进入 {} 终态，已保留可续接的 interrupted 快照: taskId={}",
+                        task.snapshot().status(), task.taskId);
+            } else {
+                log.info("服务关闭：重建任务已进入终态，保留终态快照: taskId={}, status={}",
+                        task.taskId, task.snapshot().status());
             }
+            // 关停后本实例不再代表该任务持有活动锁：清掉运行标记，否则热重启/测试中永远 busy
+            registry.releaseRunning(task.taskId);
+            task.markLockReleased();
+            releaseLease(task);
         }
-        // 等待期间任务可能已转终态：终态快照优先，不得覆盖为 interrupted（否则重启会错误续接）；
-        // 仍未终态才写 interrupted，并保留检查点里的已完成集合
-        if (task.persistInterruptedIfNotTerminal()) {
-            log.warn("服务关闭：重建任务已保存为 interrupted，重启后自动续接: taskId={}",
-                    task.taskId);
-        } else {
-            log.info("服务关闭：重建任务已进入终态，保留终态快照: taskId={}, status={}",
-                    task.taskId, task.snapshot().status());
-        }
-        // 关停后本实例不再代表该任务持有活动锁：清掉运行标记，否则热重启/测试中永远 busy
-        registry.releaseRunning(task.taskId);
-        task.markLockReleased();
-        releaseLease(task);
     }
 
     private static Thread daemonThread(Runnable runnable, String name) {
