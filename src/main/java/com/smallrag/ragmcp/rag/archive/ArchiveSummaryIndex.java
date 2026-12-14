@@ -56,6 +56,7 @@ class ArchiveSummaryIndex {
     private final Map<String, ArchivedDocumentSummary> summaries = new LinkedHashMap<>();
     private final Map<String, String> fingerprints = new LinkedHashMap<>();
     private boolean loaded;
+    private boolean loading;
     private boolean dirty;
     private int writesSinceFlush;
 
@@ -93,37 +94,50 @@ class ArchiveSummaryIndex {
         if (loaded) {
             return;
         }
-        // 先置位，避免 rebuild 过程中递归调用
-        loaded = true;
-        IndexFile persisted = loadIndexFile();
-        List<Path> documentFiles = files.get();
-        // 指纹（size+mtime）不一致也必须重建：同 id 文件外部替换时 id 集合不变，
-        // 仅靠 id 集合会沿用陈旧摘要（驱动 TTL 误判/漏重切）
-        Map<String, String> actualFingerprints = fingerprintsOf(documentFiles);
-        if (persisted == null || !actualFingerprints.equals(persisted.fingerprints())) {
-            summaries.clear();
-            for (Path path : documentFiles) {
-                ArchivedDocument document = reader.apply(path);
-                if (document == null) {
-                    continue;
+        if (loading) {
+            // 加载过程中的递归调用（例如自定义 persistAction 再次触发 ensureLoaded）：
+            // 本次不重复加载；loaded 只在最外层成功后置位，失败后下一次调用仍会重试
+            return;
+        }
+        loading = true;
+        try {
+            IndexFile persisted = loadIndexFile();
+            List<Path> documentFiles = files.get();
+            // 指纹（size+mtime）不一致也必须重建：同 id 文件外部替换时 id 集合不变，
+            // 仅靠 id 集合会沿用陈旧摘要（驱动 TTL 误判/漏重切）
+            Map<String, String> actualFingerprints = fingerprintsOf(documentFiles);
+            if (persisted == null || !actualFingerprints.equals(persisted.fingerprints())) {
+                Map<String, ArchivedDocumentSummary> rebuilt = new LinkedHashMap<>();
+                for (Path path : documentFiles) {
+                    ArchivedDocument document = reader.apply(path);
+                    if (document == null) {
+                        continue;
+                    }
+                    String stem = stemOf(path);
+                    if (!stem.equals(document.documentId())) {
+                        log.warn("归档文件内容 id 与文件名不一致，跳过摘要重建: file={}, contentId={}",
+                                stem, document.documentId());
+                        continue;
+                    }
+                    rebuilt.put(document.documentId(), ArchivedDocumentSummary.of(document));
                 }
-                String stem = stemOf(path);
-                if (!stem.equals(document.documentId())) {
-                    log.warn("归档文件内容 id 与文件名不一致，跳过摘要重建: file={}, contentId={}",
-                            stem, document.documentId());
-                    continue;
-                }
-                summaries.put(document.documentId(), ArchivedDocumentSummary.of(document));
+                summaries.clear();
+                summaries.putAll(rebuilt);
+                fingerprints.clear();
+                fingerprints.putAll(actualFingerprints);
+                persistAction.run();
+                log.info("重建归档摘要索引: {} 篇", summaries.size());
+            } else {
+                summaries.clear();
+                summaries.putAll(persisted.documents());
+                fingerprints.clear();
+                fingerprints.putAll(persisted.fingerprints());
             }
-            fingerprints.clear();
-            fingerprints.putAll(actualFingerprints);
-            persistAction.run();
-            log.info("重建归档摘要索引: {} 篇", summaries.size());
-        } else {
-            summaries.clear();
-            summaries.putAll(persisted.documents());
-            fingerprints.clear();
-            fingerprints.putAll(persisted.fingerprints());
+            // 全部成功后才标记已加载：中途异常（枚举、读取或落盘）不得让半初始化的
+            // 索引在本进程内被当作有效缓存，下一次调用必须重试
+            loaded = true;
+        } finally {
+            loading = false;
         }
     }
 

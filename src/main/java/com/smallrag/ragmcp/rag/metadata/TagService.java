@@ -1,5 +1,6 @@
 package com.smallrag.ragmcp.rag.metadata;
 
+import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocument;
 import com.smallrag.ragmcp.rag.archive.DocumentArchive;
@@ -36,47 +37,57 @@ public class TagService {
     private final RagService ragService;
     private final DocumentArchive documentArchive;
     private final ChunkCatalog chunkCatalog;
+    private final IndexActivityGuard indexActivityGuard;
 
     /**
      * 设置（或清空）一篇文档的标签与分类。
      *
+     * <p>归档的读-改-写全程持有索引活动写租约：并发请求快速失败而不是各自基于
+     * 旧快照写回（后写者覆盖先写者）；{@code ragService.update} 在已持租约的线程
+     * 上按嵌套写入复用同一租约。
+     *
      * @param documentId 文档 id（UUID）
-     * @param tags       逗号分隔的标签；传空字符串表示清空标签
-     * @param category   分类；传空字符串表示清空分类
+     * @param tags       逗号分隔的标签；传空字符串表示清空标签；null 表示不修改
+     * @param category   分类；传空字符串表示清空分类；null 表示不修改
      * @return 重切后的片段统计
      */
     public RagService.IngestResult setTags(String documentId, String tags, String category) {
-        ArchivedDocument archived = documentArchive.find(documentId)
-                .orElseThrow(() -> new IllegalArgumentException("归档文档不存在: " + documentId));
+        IndexActivityGuard.Lease lease = indexActivityGuard.acquireServiceWrite("set-tags");
+        try {
+            ArchivedDocument archived = documentArchive.find(documentId)
+                    .orElseThrow(() -> new IllegalArgumentException("归档文档不存在: " + documentId));
 
-        Map<String, String> metadata = new LinkedHashMap<>(archived.metadata());
-        boolean changed = false;
-        if (tags != null) {
-            List<String> parsed = DocumentTags.parseTags(tags);
-            if (parsed.isEmpty()) {
-                // 与 category 一致：清空即删键，不在归档里留空串
-                changed |= metadata.remove(DocumentTags.FIELD_TAGS) != null;
-            } else {
-                String value = String.join(",", parsed);
-                changed |= !value.equals(metadata.put(DocumentTags.FIELD_TAGS, value));
+            Map<String, String> metadata = new LinkedHashMap<>(archived.metadata());
+            boolean changed = false;
+            if (tags != null) {
+                List<String> parsed = DocumentTags.parseTags(tags);
+                if (parsed.isEmpty()) {
+                    // 与 category 一致：清空即删键，不在归档里留空串
+                    changed |= metadata.remove(DocumentTags.FIELD_TAGS) != null;
+                } else {
+                    String value = String.join(",", parsed);
+                    changed |= !value.equals(metadata.put(DocumentTags.FIELD_TAGS, value));
+                }
             }
-        }
-        if (category != null) {
-            // 与检索 payload / 统计一致：分类统一小写，避免归档存 "Ops" 而过滤统计用 "ops"
-            String value = DocumentTags.canonicalCategory(category);
-            if (value.isEmpty()) {
-                changed |= metadata.remove(DocumentTags.FIELD_CATEGORY) != null;
-            } else {
-                changed |= !value.equals(metadata.put(DocumentTags.FIELD_CATEGORY, value));
+            if (category != null) {
+                // 与检索 payload / 统计一致：分类统一小写，避免归档存 "Ops" 而过滤统计用 "ops"
+                String value = DocumentTags.canonicalCategory(category);
+                if (value.isEmpty()) {
+                    changed |= metadata.remove(DocumentTags.FIELD_CATEGORY) != null;
+                } else {
+                    changed |= !value.equals(metadata.put(DocumentTags.FIELD_CATEGORY, value));
+                }
             }
+            log.info("更新文档标签: docId={}, tags={}, category={}, changed={}",
+                    documentId, tags, category, changed);
+            if (!changed) {
+                // 无变化不重切：避免无意义的归档重写与全量 Embedding
+                return currentCounts(documentId, archived, metadata);
+            }
+            return ragService.update(documentId, archived.text(), metadata);
+        } finally {
+            indexActivityGuard.releaseServiceWrite(lease);
         }
-        log.info("更新文档标签: docId={}, tags={}, category={}, changed={}",
-                documentId, tags, category, changed);
-        if (!changed) {
-            // 无变化不重切：避免无意义的归档重写与全量 Embedding
-            return currentCounts(documentId, archived, metadata);
-        }
-        return ragService.update(documentId, archived.text(), metadata);
     }
 
     /**

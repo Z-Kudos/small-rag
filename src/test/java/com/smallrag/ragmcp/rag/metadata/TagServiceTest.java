@@ -1,5 +1,6 @@
 package com.smallrag.ragmcp.rag.metadata;
 
+import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocument;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocumentSummary;
@@ -10,11 +11,19 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -27,6 +36,7 @@ class TagServiceTest {
     private RagService ragService;
     private DocumentArchive archive;
     private ChunkCatalog chunkCatalog;
+    private IndexActivityGuard guard;
     private TagService service;
 
     @BeforeEach
@@ -34,7 +44,8 @@ class TagServiceTest {
         ragService = mock(RagService.class);
         archive = mock(DocumentArchive.class);
         chunkCatalog = mock(ChunkCatalog.class);
-        service = new TagService(ragService, archive, chunkCatalog);
+        guard = new IndexActivityGuard();
+        service = new TagService(ragService, archive, chunkCatalog, guard);
         when(ragService.update(anyString(), anyString(), any()))
                 .thenReturn(new RagService.IngestResult("doc-1", 3, 1));
     }
@@ -110,6 +121,87 @@ class TagServiceTest {
         verify(ragService, never()).update(anyString(), anyString(), any());
         assertThat(result.chunkCount()).isEqualTo(1);
         assertThat(result.parentCount()).isEqualTo(1);
+    }
+
+    @Test
+    void setTagsHoldsWriteLeaseForTheWholeReadModifyWrite() {
+        when(archive.find("doc-1")).thenReturn(Optional.of(new ArchivedDocument(
+                "doc-1", "原文", Map.of(), null, null)));
+        when(ragService.update(anyString(), anyString(), any())).thenAnswer(invocation -> {
+            assertThat(guard.isHeldByCurrentThread()).isTrue();
+            assertThat(guard.owner()).contains("service-write:set-tags");
+            return new RagService.IngestResult("doc-1", 1, 0);
+        });
+
+        service.setTags("doc-1", "A", null);
+
+        assertThat(guard.owner()).isEmpty();
+        assertThat(guard.isHeldByCurrentThread()).isFalse();
+    }
+
+    @Test
+    void setTagsReleasesWriteLeaseWhenArchivedDocumentIsMissing() {
+        when(archive.find("missing")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.setTags("missing", "A", null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("归档文档不存在");
+
+        assertThat(guard.owner()).isEmpty();
+        assertThat(guard.isHeldByCurrentThread()).isFalse();
+    }
+
+    @Test
+    void concurrentSetTagsDoNotLoseMetadataUpdates() throws Exception {
+        AtomicReference<Map<String, String>> stored = new AtomicReference<>(Map.of());
+        when(archive.find("doc-1")).thenAnswer(invocation -> Optional.of(
+                new ArchivedDocument("doc-1", "原文", stored.get(), null, null)));
+        CountDownLatch firstUpdateEntered = new CountDownLatch(1);
+        CountDownLatch releaseFirstUpdate = new CountDownLatch(1);
+        CountDownLatch secondAttemptFinished = new CountDownLatch(1);
+        when(ragService.update(anyString(), anyString(), any())).thenAnswer(invocation -> {
+            @SuppressWarnings("unchecked")
+            Map<String, String> metadata = invocation.getArgument(2);
+            if ("A".equals(metadata.get("tags"))) {
+                firstUpdateEntered.countDown();
+                assertThat(releaseFirstUpdate.await(5, TimeUnit.SECONDS)).isTrue();
+            }
+            stored.set(new LinkedHashMap<>(metadata));
+            return new RagService.IngestResult("doc-1", 1, 0);
+        });
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> first = executor.submit(() -> service.setTags("doc-1", "A", null));
+            assertThat(firstUpdateEntered.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<?> second = executor.submit(() -> {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (System.nanoTime() < deadline) {
+                    try {
+                        service.setTags("doc-1", null, "ops");
+                        secondAttemptFinished.countDown();
+                        return;
+                    } catch (IllegalStateException busy) {
+                        // 写租约被第一个请求持有：等待后重试，不得用陈旧快照覆盖
+                        secondAttemptFinished.countDown();
+                        Thread.onSpinWait();
+                    }
+                }
+                throw new AssertionError("等待写租约超时");
+            });
+            // 第二次尝试先读完快照（旧实现）或被租约拒绝（新实现），再放行第一次写入
+            assertThat(secondAttemptFinished.await(5, TimeUnit.SECONDS)).isTrue();
+            releaseFirstUpdate.countDown();
+            first.get(5, TimeUnit.SECONDS);
+            second.get(5, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+
+        assertThat(stored.get())
+                .as("并发写入必须串行合并，而不是后写者覆盖先写者")
+                .containsEntry("tags", "A")
+                .containsEntry("category", "ops");
     }
 
     @Test

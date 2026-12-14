@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * @author zjk
@@ -78,6 +79,43 @@ class ArchiveSummaryIndexTest {
                 .extracting(ArchivedDocumentSummary::chunkSignature)
                 .isEqualTo("sig-original");
         assertThat(reopened.persistCount()).isEqualTo(1);
+    }
+
+    @Test
+    void retriesRebuildAfterPersistFailure() throws Exception {
+        String documentId = "99999999-9999-4999-8999-999999999999";
+        writeDocument(documentId, "原文", "sig-retry");
+        FlakyIndex index = new FlakyIndex(tempDir);
+
+        assertThatThrownBy(() -> index.ensureLoaded(this::documentFiles, this::readDocument))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("模拟落盘失败");
+
+        // 失败的重建不得把索引标记为已加载：下一次调用必须重试并成功
+        index.ensureLoaded(this::documentFiles, this::readDocument);
+
+        assertThat(index.summariesSorted()).singleElement()
+                .extracting(ArchivedDocumentSummary::chunkSignature)
+                .isEqualTo("sig-retry");
+        assertThat(index.persistCount()).isEqualTo(2);
+        assertThat(persistedSignature(documentId)).isEqualTo("sig-retry");
+    }
+
+    @Test
+    void retriesLoadAfterFileEnumerationFailure() throws Exception {
+        String documentId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        writeDocument(documentId, "原文", "sig-enum");
+        CountingIndex index = new CountingIndex(tempDir);
+
+        assertThatThrownBy(() -> index.ensureLoaded(() -> {
+            throw new IllegalStateException("枚举失败");
+        }, this::readDocument)).isInstanceOf(IllegalStateException.class);
+
+        index.ensureLoaded(this::documentFiles, this::readDocument);
+
+        assertThat(index.summariesSorted()).singleElement()
+                .extracting(ArchivedDocumentSummary::documentId)
+                .isEqualTo(documentId);
     }
 
     @Test
@@ -238,6 +276,31 @@ class ArchiveSummaryIndexTest {
         @Override
         void persist() {
             persists++;
+            super.persist();
+        }
+
+        private int persistCount() {
+            return persists;
+        }
+    }
+
+    /**
+     * 首次落盘失败的子类：验证失败的重建不会被误记为已加载。
+     */
+    private static final class FlakyIndex extends ArchiveSummaryIndex {
+
+        private int persists;
+
+        private FlakyIndex(Path directory) {
+            super(new ObjectMapper(), directory);
+        }
+
+        @Override
+        void persist() {
+            persists++;
+            if (persists == 1) {
+                throw new IllegalStateException("模拟落盘失败");
+            }
             super.persist();
         }
 
