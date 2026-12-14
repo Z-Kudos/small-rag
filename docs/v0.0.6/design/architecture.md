@@ -14,9 +14,9 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 
 ## 1. 背景与范围
 
-- 背景：v0.0.5 已发布并冻结；本版本补齐工程化与数据治理能力，并在设计优化中调整切分口径（overlap 统一为全宽当量、SEMANTIC 签名纳入 Embedding 模型身份与 endpoint、TextWeights 按 code point 计量、Markdown 解析与切分边界修正、canonical 转义、连续标题祖先文本进向量、空白片段与超长单行处理），签名升 `v0.0.6-r7`。
+- 背景：v0.0.5 已发布并冻结；本版本补齐工程化与数据治理能力，并在设计优化中调整切分口径（overlap 统一为全宽当量、SEMANTIC 签名纳入 Embedding 模型身份与 endpoint、TextWeights 按 code point 计量、Markdown 解析与切分边界修正、canonical 转义、连续标题祖先文本进向量、空白片段与超长单行处理、句界/缩写/撇号/增补平面宽区），签名升 `v0.0.6-r8`。
 - 范围：双平台 CI/CD、文档分类 / 标签与过滤、向量数据有效期、运行时内存治理、结构拆分与审计收口、版本切换与文档治理。
-- 不做：改切分策略与配置项、调用 Chat 模型、引入 Spring Cloud、镜像体积优化；切分算法修正与签名修订见 `design-optimization-4.md` §3.9、`design-optimization-5.md` §3.7 与 `design-optimization-6.md` §3.9。
+- 不做：改切分策略与配置项、调用 Chat 模型、引入 Spring Cloud、镜像体积优化；切分算法修正与签名修订见 `design-optimization-4.md` §3.9、`design-optimization-5.md` §3.7、`design-optimization-6.md` §3.9 与 `design-optimization-7.md` §3.8。
 
 ## 2. 约束
 
@@ -59,13 +59,13 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 - `rag/retention/`：`RetentionCleanupService`（定时 + 手动清理）。
 - `mcp/`：`RagRetrievalTools` / `RagTaskTools` / `RagSourceTools` / `RagGraphTools`（共 19）+ `TagMcpTools`（2）+ `RetentionMcpTools`（2），统一由 `McpServerConfig` 显式注册，错误收敛走 `McpToolSupport`。
 - `rag/` 核心：`RagService`（公开门面 + 单篇写）、`RagSearchService`（检索 / 父块展开 / MMR）、`ContextAssembler`（上下文预算与锚点截断）、`DocumentReindexer`（单篇切分 / 写入 / 写栅栏）、`RagRebuildRunner`（重建 / 归档重切）、`ResilientCallBreaker`（统一熔断装配）、`Exceptions`（领域异常根因消息统一）。
-- `rag/archive/`：`DocumentArchive`（原文读写 / 公开 API）+ `ArchiveSummaryIndex`（`index.json` 加载 / 重建 / 脏标记 / 批量落盘 / 指纹映射）。
+- `rag/archive/`：`DocumentArchive`（原文读写 / 公开 API / 批量签名失效）+ `ArchiveSummaryIndex`（`index.json` 加载 / 重建 / 条目语义校验 / 显式 reload / 脏标记 / 批量落盘 / 指纹映射）。
 - `rag/reindex/`：`ReindexTaskService`（调度 / 看门狗 / 续接）+ `ReindexTask`（状态机 / 业务字段）+ `TaskSnapshotWriter`（快照捕获 / 序号 / 落盘）+ `TaskWorkerHandle`（worker 线程 / 取消作用域 / 租约交接）+ `ReindexTaskRegistry`（内存表 / LRU）。
 - 已删除：`WriteGate`（纯转发层）——`IndexActivityGuard.acquireServiceWrite/releaseServiceWrite` 是唯一写门控协议。
-- `rag/sources/`：`SourceSyncService`（状态 / 墓碑 / 调度）+ `SourceScanner`（扫描）+ `SourceWatcher`（watcher 生命周期；源根重建后不自动恢复，依赖定时扫描）。
-- `rag/chunking/`：`MarkdownChunker`（编排）+ `MarkdownDocumentParser`（frontmatter / 块 / 分节）+ `OversizedBlockSplitter`（超长块拆分）+ `ChunkWindow`（窗口归一化）+ `TextTruncation`（码点边界截断统一）。
-- `rag/vectorstore/`：`QdrantScrolls`（分页防环）、`MetadataValues`（双后端数值归一为 Long/Double）、`ParentPoint`（向量防御性拷贝）。
-- `config/`：`QdrantCollectionManager`（集合 ensure、维度校验、payload 索引、失败后台重试）、`OpenAiHttpTimeouts`（OpenAI HTTP 超时构造）。
+- `rag/sources/`：`SourceSyncService`（状态 / 墓碑 / 调度）+ `SourceScanner`（扫描；符号链接根 `toRealPath` 解析）+ `SourceWatcher`（watcher 生命周期；缺失根告警，源根重建后不自动恢复，依赖定时扫描）。
+- `rag/chunking/`：`MarkdownChunker`（编排）+ `MarkdownDocumentParser`（frontmatter / 块 / 分节）+ `OversizedBlockSplitter`（超长块拆分）+ `ChunkWindow`（窗口归一化）+ `TextWeights`（全宽当量）+ `TextTruncation`（码点边界截断统一）。
+- `rag/vectorstore/`：`QdrantScrolls`（分页防环）、`MetadataValues`（双后端数值归一为 Long/Double）、`ParentPoint`（向量防御性拷贝）、`SqliteSupport`（schema 版本 / 迁移 / 表达式索引）、`PointIds`（UUID 解析与规范化）、`CleanupResult`（双后端清理回执）。
+- `config/`：`QdrantCollectionManager`（集合 ensure、维度校验、payload 索引、失败后台重试、调度器所有权）、`OpenAiEndpoint`（`/v1` 判定与端口校验）、`OpenAiHttpTimeouts`（OpenAI HTTP 超时构造）。
 - `.github/workflows/`、`.workflow/`、`scripts/gitee-webhook-labeler.py`：CI/CD 与自动打标签配置 / 脚本。
 
 ## 5. 关键数据流
@@ -80,7 +80,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 | --- | --- |
 | 接口 | MCP 工具 19 → 23；`rag_search` / `rag_query` 新增可选 `tags` / `category` 参数 |
 | 数据 | chunk payload 新增 `tags` 数组 / `category`；归档元数据新增 / 更新对应字段 |
-| 兼容性 | 新参数为可选，既有调用不受影响；TTL 默认关闭；签名升 `v0.0.6-r7`（overlap 全宽当量、SEMANTIC 模型身份与 endpoint、code point 计量、Markdown 解析与切分边界修正、canonical 转义、长度前缀编码、连续标题祖先文本、空白片段与超长单行处理）触发一次全量重切 |
+| 兼容性 | 新参数为可选，既有调用不受影响；TTL 默认关闭；签名升 `v0.0.6-r8`（overlap 全宽当量、SEMANTIC 模型身份与 endpoint、code point 计量、Markdown 解析与切分边界修正、canonical 转义、长度前缀编码、连续标题祖先文本、空白片段与超长单行处理、句界/缩写/撇号、增补平面宽区）触发一次全量重切 |
 | 运维 | 需配置 Registry / PAT / Webhook；内存参数可用同名 env 覆盖；容器限额需按宿主规格调整 |
 
 ## 7. 回滚与演进

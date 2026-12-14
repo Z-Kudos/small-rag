@@ -1,6 +1,6 @@
 ---
 title: v0.0.6 设计优化第七轮：全量精读审计的并发、数据安全与契约收口
-status: draft
+status: done
 version: 0.0.6
 updated: 2026-12-14
 owners: [zjk]
@@ -71,6 +71,32 @@ WP1 正确性与数据安全（7 Important + 高危 Minor）→ WP2 测试质量
 6. 切分修正（句子边界、缩写、增补平面宽区、frontmatter/链接）→ 签名 r8，一次全量重切。
 7. 编辑 span 定位更严格（重复文本时拒绝而非改错）（F-5-1）。
 8. 测试上下文不再连接真实 Qdrant（仅测试）（F-11-1）。
+
+### 3.8.1 Task 10 收口阶段补充
+
+以下为 §3.8 原 8 条之外、由第七轮 Task 1–10 报告与复核记录补充登记的对外可观察变化（每条注明是否 MCP 可见；已在 §3.8 的条目不再重复）。
+
+- 源目录：符号链接根按真实目录扫描并注册 watcher（状态键仍为配置路径）；watcher 对缺失/坏链接根由静默改为告警（MCP 可见：`rag_sync_sources` / `rag_sync_status` 的导入结果；告警为日志）。
+- 空白输入：`rag_chat` / `rag_search` 对空白 question/query 返回统一错误 JSON，`rag_query` 返回纯文本「查询失败: query 不能为空」（MCP 可见）。
+- 标签与分类：`category` 统一 trim + 小写写回归档；标签仅格式差异（`"A, B"` vs `"A,B"`）不再触发整篇重切；无变化且目录统计失败时返回 0 计数而不是重切（MCP 可见：`rag_set_tags` 回执）。
+- `rag_delete` 回执含 `documentExisted`（第五轮引入的既有字段，本轮冒烟复核；MCP 可见）。
+- Qdrant 数值配置（dimension > 0、port 1..65535、超时 > 0）启动校验；集合 ensure 与六字段 payload 索引幂等（既有契约，本轮复核未回归；MCP 不可见，启动/运维可见）。
+- `rag_search` / `rag_list` 等返回的 metadata 数值类型统一为 Long/Double（双后端一致，NaN 归一）（既有契约，本轮复核未回归；MCP 可见）。
+- Qdrant 分页 offset 成环改为抛错，`rag_chunks` / 图 / 标签统计不再拿到静默截断的结果（MCP 可见）。
+- SQLite 启动：`backend_meta` 缺失时按已存向量校验维度，唯一但不同或混合维度直接 fail-fast（此前静默通过后得到空结果）（MCP 不可见，启动可见）。
+- SQLite 文件格式：首次打开写 `PRAGMA user_version=1` 并新增 `heading_path` 部分表达式索引（原地一次性迁移，旧库数据保留）（MCP 不可见，部署可见）。
+- SQLite legacy 清理对齐 Qdrant `IsEmpty`：`chunk_type=''` 保留、`doc_id=''` 删除（数据清理语义，MCP 不可见）。
+- 旧 point id 为 numeric/非 UUID 时，Qdrant `findPointIds` 回退为按 `doc_id` 过滤删除再写，避免旧点残留（数据正确性，MCP 不可见）。
+- 重建任务：关停期间 `submit` / `cancel` 被拒绝；硬超时撤销后的终态由 `aborted` 改为 `failed`；终态被撤销的 owner 占用时 busy 文案为「已结束（status=…）」（MCP 可见：`rag_task_*`）。
+- `rag_edit_chunk` 在归档签名缺失或与当前签名不一致时直接拒绝，要求先 `rag_update` / `rag_reindex`（MCP 可见）。
+- 文档级入口拒绝大写/非规范 UUID（此前 `equalsIgnoreCase` 放行）（MCP 可见）。
+- `rag_graph`：裸标题 seed 在多文档同名时返回空图（不再取第一个 section）；同一规范化 `source_path` 出现多个 doc_id 时输出告警（MCP 可见）。
+- 链接解析：反斜杠 `source_path` 先按 POSIX 规范化；相对路径越界 `..` 不再被钳制（部分链接由错误命中变为零命中/歧义）（MCP 可见：图 links）。
+- `rag_retention_status.lastRun` 不再被 dryRun 覆盖（MCP 可见）。
+- 源根为空（疑似挂载失败）时保留墓碑，手动删除的文档在挂载恢复后不再复活（MCP 可见：`rag_list`）。
+- 归档写入口收紧：空原文 / 非法 id / null 元数据键抛 `IllegalArgumentException`；归档禁用时 `verifyAllReadable` 抛 `IllegalStateException`（MCP 可见：错误文案）。
+- 启动期拒绝非法 / 空 / 越界端口（`OpenAiEndpoint`）；Qdrant 探活被中断时抛错而不是降级为「继续检索」（MCP 不可见，启动可见）。
+- `rag_ingest` 回滚清理失败时保留归档（签名为 null，交启动自愈）；单篇 `rag_reindex` 重切前先刷新归档签名（失败不留下旧签名）（MCP 可见：`rag_list` / 回执）。
 
 ## 4. 影响面
 

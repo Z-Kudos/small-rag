@@ -40,7 +40,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 | T1 | ~~Qdrant `tags` / `category` 无 payload 索引~~ **已解决**（六字段 keyword 索引） | — | 标签 / 分类过滤走索引，扫描成本不再随数据量线性上升 | SQLite 后端仍按 SQL 过滤，规模大时受页缓存限制 |
 | T2 | `tags` 过滤是“命中任一”，无 AND 语义 | 需同时命中多标签 | 结果偏宽 | 用 `category` 做单值精确约束 |
 | T3 | `rag_set_tags` 会整篇重切 | 修改标签 | 大文档有 EMBEDDING 耗时 | 低峰期操作；该路径为同步重切，不受重建任务看门狗保护 |
-| T4 | 旧归档元数据未含 `tags` 数组 | 从 v0.0.5 升级 | 需重切后才可过滤 | 签名升 v0.0.6-r7 触发一次全量重切 |
+| T4 | 旧归档元数据未含 `tags` 数组 | 从 v0.0.5 升级 | 需重切后才可过滤 | 签名升 v0.0.6-r8 触发一次全量重切 |
 
 ### 向量数据有效期
 
@@ -86,5 +86,5 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 
 ## 5. 演进
 
-- Qdrant 六字段（`doc_id` / `parent_id` / `heading_path` / `chunk_type` / `tags` / `category`）payload 索引已完成；SQLite 后端的过滤索引仍待规模增大后评估，以降低扫描成本。
+- Qdrant 六字段（`doc_id` / `parent_id` / `heading_path` / `chunk_type` / `tags` / `category`）payload 索引已完成；SQLite 后端 `heading_path` 已建部分表达式索引（`PRAGMA user_version=1` 迁移），其余过滤列仍待规模增大后评估，以降低扫描成本。
 - TTL 改用后端条件删除 + 分页枚举，降低逐文档调用开销。

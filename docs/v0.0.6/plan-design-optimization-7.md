@@ -1,6 +1,6 @@
 ---
 title: v0.0.6 设计优化第七轮执行计划（并发、数据安全与契约收口）
-status: draft
+status: done
 version: 0.0.6
 updated: 2026-12-14
 owners: [zjk]
@@ -46,77 +46,77 @@ related: [docs/v0.0.6/design/design-optimization-7.md, DEV-MEMORY.md]
 **Files:** Modify `config/CommonRagConfig.java`（或合适配置类）、`SqliteVectorStoreConfig`；Test `VectorStoreTypeValidationTest`、`SmallRagApplicationTest`
 **Interfaces:** 启动校验 `spring.ai.vectorstore.type` 与 `rag.vector-store.type` 一致（空白视为 `qdrant`），错误点名两个键与 env 名。
 
-- [ ] **Step 1: 写失败测试**：两开关分叉 → 启动失败；一致 → 成功（sqlite/qdrant 各一）。`SmallRagApplicationTest` 显式设置两者并断言上下文后端（不访问真实 Qdrant）。
-- [ ] **Step 2: 运行确认失败**。
-- [ ] **Step 3: 最小实现**（配置类 fail-fast 校验；`SmallRagApplicationTest` 属性）。
-- [ ] **Step 4: 全量通过**。
-- [ ] **Step 5: 提交**：`fix(config): reject divergent vector store switches`。
+- [x] **Step 1: 写失败测试**：两开关分叉 → 启动失败；一致 → 成功（sqlite/qdrant 各一）。`SmallRagApplicationTest` 显式设置两者并断言上下文后端（不访问真实 Qdrant）。
+- [x] **Step 2: 运行确认失败**。
+- [x] **Step 3: 最小实现**（配置类 fail-fast 校验；`SmallRagApplicationTest` 属性）。
+- [x] **Step 4: 全量通过**。
+- [x] **Step 5: 提交**：`fix(config): reject divergent vector store switches`。
 
 ### Task 2: MCP 提示与回执
 
 **Files:** Modify `mcp/RagChatMcpTools.java`、`mcp/McpToolSupport.java`（按需）；Test `RagChatMcpToolsTest`、`McpToolSupportTest`
-- [ ] **Step 1: 写失败测试**：Chat 熔断（`ChatUnavailableException`）→ 返回中文友好提示且不含底层英文根因；snippet Javadoc 长度契约与实现一致（修正文档或实现）。
-- [ ] **Step 2–4**: RED → 实现 → 全量通过。
-- [ ] **Step 5: 提交**：`fix(mcp): preserve chat breaker message`。
+- [x] **Step 1: 写失败测试**：Chat 熔断（`ChatUnavailableException`）→ 返回中文友好提示且不含底层英文根因；snippet Javadoc 长度契约与实现一致（修正文档或实现）。
+- [x] **Step 2–4**: RED → 实现 → 全量通过。
+- [x] **Step 5: 提交**：`fix(mcp): preserve chat breaker message`。
 
 ### Task 3: 归档与编辑安全
 
 **Files:** Modify `rag/edit/ChunkEditService.java`、`rag/archive/DocumentArchive.java`、`rag/archive/ArchiveSummaryIndex.java`；Test `ChunkEditServiceTest`、`DocumentArchiveTest`、`ArchiveSummaryIndexTest`
-- [ ] **Step 1: 写失败测试**：重复文本场景（上一片段内部含同文）→ 拒绝而不是改错区间；归档目录不可读（权限）→ 抛错且不把空索引落盘、下次可重试。
-- [ ] **Step 2–4**: RED → 实现 → 全量通过。
-- [ ] **Step 5: 提交**：`fix(archive): fail safely on unreadable archive and ambiguous edit spans`。
+- [x] **Step 1: 写失败测试**：重复文本场景（上一片段内部含同文）→ 拒绝而不是改错区间；归档目录不可读（权限）→ 抛错且不把空索引落盘、下次可重试。
+- [x] **Step 2–4**: RED → 实现 → 全量通过。
+- [x] **Step 5: 提交**：`fix(archive): fail safely on unreadable archive and ambiguous edit spans`。
 
 ### Task 4: rebuild 清空后恢复
 
 **Files:** Modify `rag/RagRebuildRunner.java`、`rag/archive/DocumentArchive.java`（批量签名失效助手）；Test `RagRebuildRunnerTest`
-- [ ] **Step 1: 写失败测试**：清空成功后中途失败 → 所有归档签名为 null（下次启动重切）；成功路径签名恢复为当前值。
-- [ ] **Step 2–4**: RED → 实现 → 全量通过。
-- [ ] **Step 5: 提交**：`fix(rebuild): invalidate signatures after clearing so recovery re-indexes`。
+- [x] **Step 1: 写失败测试**：清空成功后中途失败 → 所有归档签名为 null（下次启动重切）；成功路径签名恢复为当前值。
+- [x] **Step 2–4**: RED → 实现 → 全量通过。
+- [x] **Step 5: 提交**：`fix(rebuild): invalidate signatures after clearing so recovery re-indexes`。
 
 ### Task 5: 源目录符号链接根
 
 **Files:** Modify `rag/sources/SourceScanner.java`、`rag/sources/SourceSyncService.java`、`rag/sources/SourceWatcher.java`；Test `SourceScannerTest`、`SourceSyncServiceTest`
-- [ ] **Step 1: 写失败测试**：源根是符号链接 → 文件被导入；`delete-missing=true` 时不删除该根文档；坏链接 → 跳过并告警、不删除。
-- [ ] **Step 2–4**: RED → 实现（根 `toRealPath()`，watcher 同源）→ 全量通过。
-- [ ] **Step 5: 提交**：`fix(sources): resolve symlinked roots instead of silently scanning nothing`。
+- [x] **Step 1: 写失败测试**：源根是符号链接 → 文件被导入；`delete-missing=true` 时不删除该根文档；坏链接 → 跳过并告警、不删除。
+- [x] **Step 2–4**: RED → 实现（根 `toRealPath()`，watcher 同源）→ 全量通过。
+- [x] **Step 5: 提交**：`fix(sources): resolve symlinked roots instead of silently scanning nothing`。
 
 ### Task 6: 切分 Minor 批量（G6/G7）
 
 **Files:** `rag/chunking/*`；Test 对应测试类
-- [ ] **Step 1**: 逐项处置表（先核对已被此前任务覆盖项）。
-- [ ] **Step 2–3**: TDD 修可测项；文档项直接改。
-- [ ] **Step 4**: 全量通过。
-- [ ] **Step 5: 提交**：`fix(chunking): close seventh-round chunking minors`。
+- [x] **Step 1**: 逐项处置表（先核对已被此前任务覆盖项）。
+- [x] **Step 2–3**: TDD 修可测项；文档项直接改。
+- [x] **Step 4**: 全量通过。
+- [x] **Step 5: 提交**：`fix(chunking): close seventh-round chunking minors`。
 
 ### Task 7: 向量库后端 Minor 批量（G8）
 
 **Files:** `rag/vectorstore/*`；Test 对应测试类
-- [ ] **Step 1**: 逐项处置表（含 numeric point id、分页截断可见性、SQLite heading_path 索引、schema 版本、verifyDimension 等）。
-- [ ] **Step 2–3**: TDD 修可测项。
-- [ ] **Step 4**: 全量通过。
-- [ ] **Step 5: 提交**：`fix(vectorstore): close seventh-round backend minors`。
+- [x] **Step 1**: 逐项处置表（含 numeric point id、分页截断可见性、SQLite heading_path 索引、schema 版本、verifyDimension 等）。
+- [x] **Step 2–3**: TDD 修可测项。
+- [x] **Step 4**: 全量通过。
+- [x] **Step 5: 提交**：`fix(vectorstore): close seventh-round backend minors`。
 
 ### Task 8: 测试质量批量
 
 **Files:** 审计报告标注的测试类（G2/G3/G4/G5/G6/G7/G8/G9/G10/G11）
-- [ ] **Step 1**: 逐项处置表；每个修正用例写明“哪一行生产改动会让它失败”。
-- [ ] **Step 2**: 全量通过。
-- [ ] **Step 3: 提交**：`test: make seventh-round audit tests discriminating`。
+- [x] **Step 1**: 逐项处置表；每个修正用例写明“哪一行生产改动会让它失败”。
+- [x] **Step 2**: 全量通过。
+- [x] **Step 3: 提交**：`test: make seventh-round audit tests discriminating`。
 
 ### Task 9: 其余 Minor 批量（G1/G2/G3/G5/G9/G10/G11）
 
 **Files:** 对应类；Test 对应测试类
-- [ ] **Step 1**: 逐项处置表。
-- [ ] **Step 2–3**: TDD 修可测项。
-- [ ] **Step 4**: 全量通过。
-- [ ] **Step 5: 提交**：`fix: close remaining seventh-round audit minors`。
+- [x] **Step 1**: 逐项处置表。
+- [x] **Step 2–3**: TDD 修可测项。
+- [x] **Step 4**: 全量通过。
+- [x] **Step 5: 提交**：`fix: close remaining seventh-round audit minors`。
 
 ### Task 10: 签名 r8、全量验证与文档回写
 
 **Files:** `rag/chunking/ChunkingSignature.java`、`AGENTS.md`、`README.md`、`README.en.md`、`DEV-MEMORY.md`、`ROADMAP.md`、`docs/v0.0.6/design/limitations.md`、`architecture.md`、`plan.md`、本设计与计划
-- [ ] **Step 1**: `versionIsR8` 失败测试 → 升 `v0.0.6-r8` + 演进注释 + AGENTS 同步 → 全量通过。
-- [ ] **Step 2**: `mvn -B test`、`mvn -B clean package`。
-- [ ] **Step 3**: container-it（Podman socket 确认）。
-- [ ] **Step 4**: JVM 双轮冒烟（脚本重建于 workspace；扩展：rag_chat 熔断文案、符号链接根、归档不可读、delete 回执字段）。
-- [ ] **Step 5**: 文档回写，提交 `docs: record seventh design optimization results`。
-- [ ] **Step 6**: 最终整支复核（独立子代理）+ 必要修复波。
+- [x] **Step 1**: `versionIsR8` 失败测试 → 升 `v0.0.6-r8` + 演进注释 + AGENTS 同步 → 全量通过。
+- [x] **Step 2**: `mvn -B test`、`mvn -B clean package`。
+- [x] **Step 3**: container-it（Podman socket 确认）。
+- [x] **Step 4**: JVM 双轮冒烟（脚本重建于 workspace；扩展：rag_chat 熔断文案、符号链接根、归档不可读、delete 回执字段）。
+- [x] **Step 5**: 文档回写，提交 `docs: record seventh design optimization results`。
+- [x] **Step 6**: 最终整支复核（独立子代理）+ 必要修复波。
