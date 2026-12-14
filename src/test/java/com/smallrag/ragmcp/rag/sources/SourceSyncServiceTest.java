@@ -168,6 +168,56 @@ class SourceSyncServiceTest {
     }
 
     @Test
+    void symlinkedRootImportsFilesAndDeleteMissingKeepsThem() throws Exception {
+        Path real = Files.createDirectories(tempDir.resolve("real-notes"));
+        write(real, "a.md", "AAA");
+        Path link = tempDir.resolve("notes-link");
+        try {
+            Files.createSymbolicLink(link, real);
+        } catch (UnsupportedOperationException | IOException e) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "平台不支持符号链接: " + e);
+        }
+        properties.getSources().setDirectories(link.toString());
+
+        SourceSyncService.Summary first = service.sync(false);
+
+        assertThat(first.indexed()).isEqualTo(1);
+        verify(ragService).upsert(eq(SourceSyncService.documentIdFor("notes-link", "a.md")),
+                eq("AAA"), anyMap());
+        // 状态键保持配置的根路径：换成真实路径会让既有状态在下一轮全部变成“已消失”
+        assertThat(new SourceStateStore(objectMapper, properties).load().state().files()
+                .get("notes-link::a.md").rootPath()).isEqualTo(link.toString());
+
+        properties.getSources().setDeleteMissing(true);
+        SourceSyncService.Summary second = service.sync(false);
+
+        assertThat(second.deleted()).isZero();
+        verify(ragService, never()).delete(anyString());
+    }
+
+    @Test
+    void brokenSymlinkRootDoesNotDeleteMissingDocuments() throws Exception {
+        write(notes, "a.md", "AAA");
+        assertThat(service.sync(false).indexed()).isEqualTo(1);
+
+        Path link = tempDir.resolve("broken-link");
+        try {
+            Files.createSymbolicLink(link, tempDir.resolve("missing"));
+        } catch (UnsupportedOperationException | IOException e) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "平台不支持符号链接: " + e);
+        }
+        properties.getSources().setDirectories(link.toString());
+        properties.getSources().setDeleteMissing(true);
+
+        SourceSyncService.Summary summary = service.sync(false);
+
+        // 坏链接根未成功扫描：不得按 delete-missing 清掉上一轮索引的文档
+        assertThat(summary.discovered()).isZero();
+        assertThat(summary.deleted()).isZero();
+        verify(ragService, never()).delete(anyString());
+    }
+
+    @Test
     void emptyRootWithNoEntriesSkipsDeleteMissing() throws Exception {
         write(notes, "a.md", "AAA");
         assertThat(service.sync(false).indexed()).isEqualTo(1);

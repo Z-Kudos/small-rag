@@ -16,6 +16,7 @@ import java.nio.file.WatchEvent;
 import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -74,12 +75,17 @@ final class SourceWatcher {
     void start(RagProperties.Sources sources, WatchService service) {
         try {
             List<SourceScanner.Root> roots = SourceScanner.resolveRoots(sources);
+            List<SourceScanner.Root> watchRoots = new ArrayList<>();
             for (SourceScanner.Root root : roots) {
-                if (Files.isDirectory(root.path())) {
-                    registerRecursively(root.path(), service, sources, root.path());
+                Path realRoot = SourceScanner.resolveRealRoot(root);
+                if (realRoot == null) {
+                    continue;
                 }
+                // 与扫描同源：链接根按真实目录注册，排除规则相对真实根判定
+                watchRoots.add(new SourceScanner.Root(realRoot, root.key()));
+                registerRecursively(realRoot, service, sources, realRoot);
             }
-            Thread thread = new Thread(() -> watchLoop(service, sources, roots),
+            Thread thread = new Thread(() -> watchLoop(service, sources, watchRoots),
                     "rag-source-watch");
             thread.setDaemon(true);
             // 先发布字段再启动线程：否则并发 close() 可能读到 null，
@@ -94,7 +100,7 @@ final class SourceWatcher {
                 this.watchThread = thread;
                 thread.start();
             }
-            log.info("目录导入文件 watcher 已启动: {} 个目录", roots.size());
+            log.info("目录导入文件 watcher 已启动: {} 个目录", watchRoots.size());
         } catch (Exception e) {
             closeWatcherService(service);
             log.warn("文件 watcher 启动失败，将依赖定时/手动扫描: {}", e.toString());

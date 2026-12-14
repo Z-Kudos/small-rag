@@ -4,6 +4,7 @@ import com.smallrag.ragmcp.config.RagProperties;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
@@ -111,6 +112,32 @@ class SourceWatcherTest {
             Files.writeString(newDir.resolve("x.md"), "X", StandardCharsets.UTF_8);
             assertThat(service.poll(5, TimeUnit.SECONDS))
                     .as("OVERFLOW 后应重新注册已配置根，补上新建目录").isNotNull();
+        }
+    }
+
+    @Test
+    void symlinkedRootWatchesTargetDirectory() throws Exception {
+        Path real = Files.createDirectories(tempDir.resolve("real-notes"));
+        Path link = tempDir.resolve("notes-link");
+        try {
+            Files.createSymbolicLink(link, real);
+        } catch (UnsupportedOperationException | IOException e) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "平台不支持符号链接: " + e);
+        }
+        RagProperties.Sources sources = new RagProperties.Sources();
+        sources.setDirectories(link.toString());
+        sources.setWatchDebounceSeconds(0);
+        CountDownLatch triggered = new CountDownLatch(1);
+        SourceWatcher watcher = new SourceWatcher(triggered::countDown);
+        try {
+            watcher.start(sources);
+
+            Files.writeString(real.resolve("a.md"), "A", StandardCharsets.UTF_8);
+
+            assertThat(triggered.await(5, TimeUnit.SECONDS))
+                    .as("链接根必须按真实目录注册 watch key").isTrue();
+        } finally {
+            watcher.close();
         }
     }
 

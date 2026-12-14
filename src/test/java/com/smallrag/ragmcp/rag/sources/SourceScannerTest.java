@@ -112,6 +112,54 @@ class SourceScannerTest {
     }
 
     @Test
+    void symlinkedRootIsScannedThroughToItsTarget() throws Exception {
+        Path real = Files.createDirectories(tempDir.resolve("real-notes"));
+        write(real, "a.md", "A");
+        write(real, "sub/b.md", "B");
+        Path link = tempDir.resolve("notes-link");
+        try {
+            Files.createSymbolicLink(link, real);
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.assumeTrue(false, "平台不支持符号链接: " + e);
+        }
+
+        RagProperties.Sources sources = new RagProperties.Sources();
+        sources.setDirectories(link.toString());
+
+        SourceScanner.ScanResult result = SourceScanner.scan(
+                SourceScanner.resolveRoots(sources), sources);
+
+        // follow-symlinks=false 只约束根内条目：根链接本身按其目标目录扫描
+        assertThat(result.candidates()).extracting(SourceScanner.Candidate::file)
+                .containsExactly("a.md", "sub/b.md");
+        // 状态键保持配置的根路径：换成真实路径会让既有状态全部看起来“已消失”
+        assertThat(result.candidates()).extracting(SourceScanner.Candidate::rootPath)
+                .containsOnly(link.toString());
+        assertThat(result.scannedRoots()).containsExactly(link.toString());
+        assertThat(result.partialRoots()).isEmpty();
+    }
+
+    @Test
+    void brokenSymlinkRootIsSkipped() throws Exception {
+        Path link = tempDir.resolve("broken-link");
+        try {
+            Files.createSymbolicLink(link, tempDir.resolve("missing"));
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.assumeTrue(false, "平台不支持符号链接: " + e);
+        }
+        RagProperties.Sources sources = new RagProperties.Sources();
+        sources.setDirectories(link.toString());
+
+        SourceScanner.ScanResult result = SourceScanner.scan(
+                SourceScanner.resolveRoots(sources), sources);
+
+        assertThat(result.candidates()).isEmpty();
+        // 未成功访问的根不得进入 delete-missing 的删除判定
+        assertThat(result.scannedRoots()).isEmpty();
+        assertThat(result.partialRoots()).isEmpty();
+    }
+
+    @Test
     void followSymlinksDoesNotImportSamePhysicalFileTwice() throws Exception {
         Path root = Files.createDirectories(tempDir.resolve("notes"));
         write(root, "a.md", "A");

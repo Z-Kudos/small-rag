@@ -109,6 +109,27 @@ final class SourceScanner {
     }
 
     /**
+     * 解析用于遍历 / watcher 注册的根目录真实路径：链接根按目标目录处理，
+     * {@code follow-symlinks} 只约束根内条目。
+     *
+     * @param root 源根目录
+     * @return 真实路径；根不存在、不是目录或无法解析（坏链接）时为 {@code null}
+     */
+    static Path resolveRealRoot(Root root) {
+        if (!Files.isDirectory(root.path())) {
+            log.warn("源目录不存在或不是目录，跳过: {} (label={})", root.path(), root.key());
+            return null;
+        }
+        try {
+            return root.path().toRealPath();
+        } catch (IOException e) {
+            log.warn("源目录无法解析真实路径，跳过: {} (label={}) ({})",
+                    root.path(), root.key(), e.toString());
+            return null;
+        }
+    }
+
+    /**
      * 扫描全部源根目录，收集候选文件与删除检测所需的根目录信息。
      *
      * @param roots   源根目录
@@ -123,23 +144,24 @@ final class SourceScanner {
         Set<String> partialRoots = new HashSet<>();
         Map<String, Integer> rootEntries = new LinkedHashMap<>();
         for (Root root : roots) {
-            if (!Files.isDirectory(root.path())) {
-                log.warn("源目录不存在或不是目录，跳过: {} (label={})",
-                        root.path(), root.key());
+            Path scanRoot = resolveRealRoot(root);
+            if (scanRoot == null) {
                 continue;
             }
+            // 状态键仍是配置的根路径：换成真实路径会让既有状态全部看起来“已消失”
             String rootPath = root.path().toString();
             scannedRoots.add(rootPath);
-            walk(root, sources, candidates, seenPaths, seenKeys, partialRoots, rootEntries);
+            walk(root, scanRoot, sources, candidates, seenPaths, seenKeys, partialRoots,
+                    rootEntries);
         }
         candidates.sort(Comparator.comparing(Candidate::key));
         return new ScanResult(List.copyOf(candidates), Set.copyOf(partialRoots),
                 Set.copyOf(scannedRoots), Set.copyOf(seenKeys), Map.copyOf(rootEntries));
     }
 
-    private static void walk(Root root, RagProperties.Sources sources, List<Candidate> candidates,
-            Set<Path> seenPaths, Set<String> seenKeys, Set<String> partialRoots,
-            Map<String, Integer> rootEntries) {
+    private static void walk(Root root, Path scanRoot, RagProperties.Sources sources,
+            List<Candidate> candidates, Set<Path> seenPaths, Set<String> seenKeys,
+            Set<String> partialRoots, Map<String, Integer> rootEntries) {
         Set<FileVisitOption> options = sources.isFollowSymlinks()
                 ? EnumSet.of(FileVisitOption.FOLLOW_LINKS)
                 : EnumSet.noneOf(FileVisitOption.class);
@@ -148,16 +170,17 @@ final class SourceScanner {
         String rootPath = root.path().toString();
 
         try {
-            Files.walkFileTree(root.path(), options, Integer.MAX_VALUE, new SimpleFileVisitor<>() {
+            // 从解析后的真实根遍历：链接根按目标目录处理，follow-symlinks 只约束根内条目
+            Files.walkFileTree(scanRoot, options, Integer.MAX_VALUE, new SimpleFileVisitor<>() {
                 @Override
                 public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) {
-                    if (!dir.equals(root.path())) {
+                    if (!dir.equals(scanRoot)) {
                         // 目录项计数先于隐藏/排除过滤：只要根里有东西就不算“空根”
                         rootEntries.merge(rootPath, 1, Integer::sum);
                         if (sources.isSkipHidden() && isHidden(dir)) {
                             return FileVisitResult.SKIP_SUBTREE;
                         }
-                        if (isExcluded(root.path().relativize(dir), true, excludes)) {
+                        if (isExcluded(scanRoot.relativize(dir), true, excludes)) {
                             return FileVisitResult.SKIP_SUBTREE;
                         }
                     }
@@ -173,7 +196,7 @@ final class SourceScanner {
                     if (sources.isSkipHidden() && isHidden(path)) {
                         return FileVisitResult.CONTINUE;
                     }
-                    Path relative = root.path().relativize(path);
+                    Path relative = scanRoot.relativize(path);
                     if (!matchesExtension(relative, extensions)
                             || isExcluded(relative, false, excludes)) {
                         return FileVisitResult.CONTINUE;
