@@ -349,6 +349,28 @@ class MarkdownChunkerTest {
     }
 
     @Test
+    void consecutiveHeadingsKeepAncestorHeadingText() {
+        List<TextChunk> chunks = MarkdownChunker.chunk("# 项目 A\n## 子项\n正文。", 500, 0, " > ", Map.of());
+
+        assertThat(chunks).hasSize(1);
+        assertThat(chunks.get(0).text())
+                .contains("项目 A")
+                .contains("子项")
+                .contains("正文。");
+        assertThat(chunks.get(0).metadata()).containsEntry("heading_path", "项目 A > 子项");
+    }
+
+    @Test
+    void headingOnlyRunDropsPreviousSiblingHeadingText() {
+        // # 甲 与 # 乙 同级：甲不是乙的祖先，不应并入乙的片段正文
+        List<TextChunk> chunks = MarkdownChunker.chunk("# 甲\n# 乙\n正文。", 500, 0, " > ", Map.of());
+
+        assertThat(chunks).hasSize(1);
+        assertThat(chunks.get(0).text()).isEqualTo("# 乙\n正文。");
+        assertThat(chunks.get(0).metadata()).containsEntry("heading_path", "乙");
+    }
+
+    @Test
     void headingOnlyDocumentStillProducesAChunk() {
         List<TextChunk> chunks = MarkdownChunker.chunk("# 标题\n\n## 子标题", 500, 0, " > ", Map.of());
 

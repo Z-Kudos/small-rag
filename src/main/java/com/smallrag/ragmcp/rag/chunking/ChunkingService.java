@@ -45,6 +45,11 @@ public class ChunkingService {
             List.of("\n\n", "\n", "。", "！", "？", "；", "，", " ");
 
     /**
+     * 默认标题路径分隔符：未配置或空白时使用。
+     */
+    public static final String DEFAULT_HEADING_SEPARATOR = " > ";
+
+    /**
      * 有效分隔符：null 或空列表回落到内置默认值。
      *
      * <p>切分器与 {@link ChunkingSignature} 共用同一函数，保证“显式配置默认列表”
@@ -55,6 +60,96 @@ public class ChunkingService {
      */
     public static List<String> effectiveSeparators(List<String> configured) {
         return (configured == null || configured.isEmpty()) ? DEFAULT_SEPARATORS : configured;
+    }
+
+    /**
+     * 有效切分策略：null 回落到 {@link ChunkingStrategy#PARENT_CHILD}。
+     *
+     * <p>切分器与 {@link ChunkingSignature} 的唯一来源，避免两处默认值漂移。
+     *
+     * @param properties 当前 RAG 配置
+     * @return 实际参与切分的策略
+     */
+    public static ChunkingStrategy effectiveStrategy(RagProperties properties) {
+        ChunkingStrategy strategy = properties.getChunking().getStrategy();
+        return strategy == null ? ChunkingStrategy.PARENT_CHILD : strategy;
+    }
+
+    /**
+     * 有效语义切分上限：{@code semantic.max-chunk-chars <= 0} 时回落到
+     * {@code rag.chunk-size}，并按实际切分的口径归一化到至少 1。
+     *
+     * @param properties 当前 RAG 配置
+     * @return 实际参与语义切分的单块上限
+     */
+    public static int effectiveSemanticMaxChars(RagProperties properties) {
+        int configured = properties.getChunking().getSemantic().getMaxChunkChars();
+        return ChunkWindow.normalizeSize(configured > 0 ? configured : properties.getChunkSize());
+    }
+
+    /**
+     * 有效标题路径分隔符：null 或空白回落到 {@link #DEFAULT_HEADING_SEPARATOR}。
+     *
+     * @param properties 当前 RAG 配置
+     * @return 实际参与 heading_path 拼接的分隔符
+     */
+    public static String effectiveHeadingSeparator(RagProperties properties) {
+        return effectiveHeadingSeparator(properties.getChunking().getMarkdown().getHeadingSeparator());
+    }
+
+    /**
+     * 有效标题路径分隔符：null 或空白回落到 {@link #DEFAULT_HEADING_SEPARATOR}。
+     *
+     * @param configured 配置的分隔符，可为 null
+     * @return 实际参与 heading_path 拼接的分隔符
+     */
+    public static String effectiveHeadingSeparator(String configured) {
+        return (configured == null || configured.isBlank()) ? DEFAULT_HEADING_SEPARATOR : configured;
+    }
+
+    /**
+     * 有效切分窗口（大小与重叠）：按 {@link ChunkWindow} 规则归一化，
+     * Markdown 切分的重叠上限为窗口大小的一半。
+     *
+     * @param size    配置的窗口大小
+     * @param overlap 配置的重叠
+     * @return 实际参与切分的窗口
+     */
+    static Window effectiveWindow(int size, int overlap) {
+        int effectiveSize = ChunkWindow.normalizeSize(size);
+        return new Window(effectiveSize,
+                ChunkWindow.normalizeOverlap(effectiveSize, overlap, effectiveSize / 2));
+    }
+
+    /**
+     * 有效父块窗口。
+     *
+     * @param properties 当前 RAG 配置
+     * @return 实际参与父块切分的窗口
+     */
+    public static Window effectiveParentWindow(RagProperties properties) {
+        RagProperties.ParentChild config = properties.getChunking().getParentChild();
+        return effectiveWindow(config.getParentSize(), config.getParentOverlap());
+    }
+
+    /**
+     * 有效子块窗口。
+     *
+     * @param properties 当前 RAG 配置
+     * @return 实际参与子块切分的窗口
+     */
+    public static Window effectiveChildWindow(RagProperties properties) {
+        RagProperties.ParentChild config = properties.getChunking().getParentChild();
+        return effectiveWindow(config.getChildSize(), config.getChildOverlap());
+    }
+
+    /**
+     * 归一化后的切分窗口。
+     *
+     * @param size    有效窗口大小（至少 1）
+     * @param overlap 有效重叠（0 ≤ overlap ≤ size/2）
+     */
+    public record Window(int size, int overlap) {
     }
 
     /**
@@ -77,10 +172,11 @@ public class ChunkingService {
 
     /**
      * 当前配置的切分策略，空值回落到 PARENT_CHILD。
+     *
+     * @return 实际参与切分的策略
      */
     public ChunkingStrategy strategy() {
-        ChunkingStrategy strategy = properties.getChunking().getStrategy();
-        return strategy == null ? ChunkingStrategy.PARENT_CHILD : strategy;
+        return effectiveStrategy(properties);
     }
 
     private List<TextChunk> fixed(String text) {
@@ -102,14 +198,11 @@ public class ChunkingService {
      */
     private List<TextChunk> semantic(String text) {
         RagProperties.Semantic config = properties.getChunking().getSemantic();
-        int maxChars = config.getMaxChunkChars() > 0
-                ? config.getMaxChunkChars()
-                : properties.getChunkSize();
         return withChunkType(prependHeadingPath(MarkdownChunker.chunkSemantic(
                 text,
-                maxChars,
+                effectiveSemanticMaxChars(properties),
                 config.getMinChunkChars(),
-                headingSeparator(),
+                effectiveHeadingSeparator(properties),
                 Map.of(),
                 embeddingModel,
                 config.getSimilarityThreshold(),
@@ -118,12 +211,13 @@ public class ChunkingService {
     }
 
     private ChunkingResult parentChild(String text, String documentId) {
-        RagProperties.ParentChild config = properties.getChunking().getParentChild();
-        String separator = headingSeparator();
+        String separator = effectiveHeadingSeparator(properties);
+        Window parentWindow = effectiveParentWindow(properties);
+        Window childWindow = effectiveChildWindow(properties);
         List<TextChunk> parents = MarkdownChunker.chunk(
                 text,
-                config.getParentSize(),
-                config.getParentOverlap(),
+                parentWindow.size(),
+                parentWindow.overlap(),
                 separator,
                 Map.of());
 
@@ -151,8 +245,8 @@ public class ChunkingService {
             childBase.remove("oversized_block");
             List<TextChunk> children = MarkdownChunker.chunk(
                     parentText,
-                    config.getChildSize(),
-                    config.getChildOverlap(),
+                    childWindow.size(),
+                    childWindow.overlap(),
                     separator,
                     childBase);
 
@@ -244,11 +338,6 @@ public class ChunkingService {
             result.add(new TextChunk(chunk.text(), metadata));
         }
         return result;
-    }
-
-    private String headingSeparator() {
-        String separator = properties.getChunking().getMarkdown().getHeadingSeparator();
-        return (separator == null || separator.isBlank()) ? " > " : separator;
     }
 
     private List<String> separators() {

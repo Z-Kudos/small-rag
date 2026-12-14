@@ -72,9 +72,7 @@ public final class ChunkingSignature {
 
     private static String canonical(RagProperties properties, String collectionName) {
         RagProperties.Chunking chunking = properties.getChunking();
-        ChunkingStrategy strategy = chunking.getStrategy() == null
-                ? ChunkingStrategy.PARENT_CHILD
-                : chunking.getStrategy();
+        ChunkingStrategy strategy = ChunkingService.effectiveStrategy(properties);
 
         StringBuilder value = new StringBuilder();
         appendField(value, "version", VERSION);
@@ -92,20 +90,22 @@ public final class ChunkingSignature {
                         chunking.getRecursive().getSeparators()));
             }
             case SEMANTIC -> {
-                appendField(value, "max", semanticMaxChars(properties));
+                appendField(value, "max", ChunkingService.effectiveSemanticMaxChars(properties));
                 appendField(value, "min", chunking.getSemantic().getMinChunkChars());
                 appendField(value, "threshold", chunking.getSemantic().getSimilarityThreshold());
                 appendField(value, "breakpoint-percentile", chunking.getSemantic().getBreakpointPercentile());
-                appendField(value, "heading-separator", safeHeadingSeparator(chunking));
+                appendField(value, "heading-separator", ChunkingService.effectiveHeadingSeparator(properties));
                 appendField(value, "model", safeModel(properties));
                 appendField(value, "endpoint", safeEndpoint(properties));
             }
             case PARENT_CHILD -> {
-                appendField(value, "parent-size", chunking.getParentChild().getParentSize());
-                appendField(value, "parent-overlap", chunking.getParentChild().getParentOverlap());
-                appendField(value, "child-size", chunking.getParentChild().getChildSize());
-                appendField(value, "child-overlap", chunking.getParentChild().getChildOverlap());
-                appendField(value, "heading-separator", safeHeadingSeparator(chunking));
+                ChunkingService.Window parentWindow = ChunkingService.effectiveParentWindow(properties);
+                ChunkingService.Window childWindow = ChunkingService.effectiveChildWindow(properties);
+                appendField(value, "parent-size", parentWindow.size());
+                appendField(value, "parent-overlap", parentWindow.overlap());
+                appendField(value, "child-size", childWindow.size());
+                appendField(value, "child-overlap", childWindow.overlap());
+                appendField(value, "heading-separator", ChunkingService.effectiveHeadingSeparator(properties));
             }
         }
         return value.toString();
@@ -129,16 +129,6 @@ public final class ChunkingSignature {
             String text = value == null ? "" : value;
             target.append(text.length()).append(':').append(text);
         }
-    }
-
-    private static int semanticMaxChars(RagProperties properties) {
-        int configured = properties.getChunking().getSemantic().getMaxChunkChars();
-        return configured > 0 ? configured : properties.getChunkSize();
-    }
-
-    private static String safeHeadingSeparator(RagProperties.Chunking chunking) {
-        String separator = chunking.getMarkdown().getHeadingSeparator();
-        return (separator == null || separator.isBlank()) ? " > " : separator;
     }
 
     private static String safeModel(RagProperties properties) {

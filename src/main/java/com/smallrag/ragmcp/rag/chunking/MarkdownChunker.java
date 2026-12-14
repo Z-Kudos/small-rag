@@ -61,9 +61,7 @@ public final class MarkdownChunker {
 
         int effectiveMax = ChunkWindow.normalizeSize(maxChars);
         int effectiveOverlap = ChunkWindow.normalizeOverlap(effectiveMax, overlap, effectiveMax / 2);
-        String separator = (headingSeparator == null || headingSeparator.isBlank())
-                ? " > "
-                : headingSeparator;
+        String separator = ChunkingService.effectiveHeadingSeparator(headingSeparator);
         Map<String, Object> inherited = inheritedMetadata == null ? Map.of() : inheritedMetadata;
 
         MarkdownDocumentParser.ParsedDocument document =
@@ -113,9 +111,7 @@ public final class MarkdownChunker {
 
         int effectiveMax = ChunkWindow.normalizeSize(maxChars);
         int effectiveMin = Math.max(0, Math.min(minChars, effectiveMax));
-        String separator = (headingSeparator == null || headingSeparator.isBlank())
-                ? " > "
-                : headingSeparator;
+        String separator = ChunkingService.effectiveHeadingSeparator(headingSeparator);
         Map<String, Object> inherited = inheritedMetadata == null ? Map.of() : inheritedMetadata;
 
         MarkdownDocumentParser.ParsedDocument document =

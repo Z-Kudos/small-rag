@@ -216,6 +216,82 @@ class ChunkingSignatureTest {
     }
 
     @Test
+    void explicitDefaultsProduceSameSignatureAsNullDefaults() {
+        RagProperties implicit = new RagProperties();
+        implicit.getChunking().setStrategy(null);
+        implicit.getChunking().getMarkdown().setHeadingSeparator(null);
+
+        RagProperties explicit = new RagProperties();
+        explicit.getChunking().setStrategy(ChunkingStrategy.PARENT_CHILD);
+        explicit.getChunking().getMarkdown().setHeadingSeparator(" > ");
+
+        assertThat(ChunkingSignature.of(explicit)).isEqualTo(ChunkingSignature.of(implicit));
+    }
+
+    @Test
+    void semanticExplicitDefaultsProduceSameSignatureAsNullDefaults() {
+        RagProperties implicit = new RagProperties();
+        implicit.getChunking().setStrategy(ChunkingStrategy.SEMANTIC);
+        implicit.getChunking().getSemantic().setMaxChunkChars(0);
+        implicit.getChunking().getMarkdown().setHeadingSeparator(null);
+
+        RagProperties explicit = new RagProperties();
+        explicit.getChunking().setStrategy(ChunkingStrategy.SEMANTIC);
+        explicit.getChunking().getSemantic().setMaxChunkChars(implicit.getChunkSize());
+        explicit.getChunking().getMarkdown().setHeadingSeparator(" > ");
+
+        assertThat(ChunkingSignature.of(explicit)).isEqualTo(ChunkingSignature.of(implicit));
+    }
+
+    @Test
+    void blankHeadingSeparatorMatchesNullAndExplicitDefault() {
+        RagProperties nullSeparator = new RagProperties();
+        nullSeparator.getChunking().getMarkdown().setHeadingSeparator(null);
+
+        RagProperties blankSeparator = new RagProperties();
+        blankSeparator.getChunking().getMarkdown().setHeadingSeparator("   ");
+
+        RagProperties explicitDefault = new RagProperties();
+        explicitDefault.getChunking().getMarkdown().setHeadingSeparator(" > ");
+
+        assertThat(ChunkingSignature.of(blankSeparator))
+                .isEqualTo(ChunkingSignature.of(nullSeparator))
+                .isEqualTo(ChunkingSignature.of(explicitDefault));
+    }
+
+    @Test
+    void semanticMaxChunkCharsUsesNormalizedChunkSizeWhenUnset() {
+        // 实际切分把 max 归一化到至少 1（ChunkWindow.normalizeSize），签名必须镜像同一有效值
+        RagProperties implicit = new RagProperties();
+        implicit.getChunking().setStrategy(ChunkingStrategy.SEMANTIC);
+        implicit.setChunkSize(0);
+
+        RagProperties explicit = new RagProperties();
+        explicit.getChunking().setStrategy(ChunkingStrategy.SEMANTIC);
+        explicit.setChunkSize(0);
+        explicit.getChunking().getSemantic().setMaxChunkChars(1);
+
+        assertThat(ChunkingSignature.of(explicit)).isEqualTo(ChunkingSignature.of(implicit));
+    }
+
+    @Test
+    void parentChildWindowIsNormalizedInSignature() {
+        RagProperties raw = new RagProperties();
+        raw.getChunking().getParentChild().setParentSize(0);
+        raw.getChunking().getParentChild().setParentOverlap(-5);
+        raw.getChunking().getParentChild().setChildSize(0);
+        raw.getChunking().getParentChild().setChildOverlap(9999);
+
+        RagProperties normalized = new RagProperties();
+        normalized.getChunking().getParentChild().setParentSize(1);
+        normalized.getChunking().getParentChild().setParentOverlap(0);
+        normalized.getChunking().getParentChild().setChildSize(1);
+        normalized.getChunking().getParentChild().setChildOverlap(0);
+
+        assertThat(ChunkingSignature.of(normalized)).isEqualTo(ChunkingSignature.of(raw));
+    }
+
+    @Test
     void changingMarkdownHeadingSeparatorChangesSignature() {
         RagProperties properties = new RagProperties();
         // semantic 混合化后同样受标题分隔符影响

@@ -353,9 +353,27 @@ class ChunkingServiceTest {
         // 不以标题行开头的子块正文前置 heading_path，让向量模型感知章节层级
         assertThat(result.chunks()).anySatisfy(chunk ->
                 assertThat(chunk.text()).isEqualTo("指南 > 安装\n安装说明。"));
-        // 以标题行开头的子块不重复前置
-        assertThat(result.chunks()).anySatisfy(chunk ->
-                assertThat(chunk.text()).startsWith("## 安装"));
+        // 以标题行开头的子块不重复前置 heading_path；祖先标题文字保留在正文中
+        assertThat(result.chunks()).anySatisfy(chunk -> {
+            assertThat(chunk.text()).startsWith("# 指南").contains("## 安装");
+            assertThat(chunk.text()).doesNotStartWith("指南 > 安装\n");
+        });
+    }
+
+    @Test
+    void parentChildKeepsAncestorHeadingTextInChunkBody() {
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.PARENT_CHILD);
+        properties.getChunking().getParentChild().setParentSize(2000);
+        properties.getChunking().getParentChild().setChildSize(2000);
+        properties.getChunking().getParentChild().setChildOverlap(0);
+
+        ChunkingService service = new ChunkingService(properties, mock(EmbeddingModel.class));
+        ChunkingService.ChunkingResult result = service.chunk("# 项目 A\n## 子项\n正文。", "doc-1");
+
+        // 连续标题：父级标题文字必须进入可向量化的正文，而不只是 metadata heading_path
+        assertThat(result.parents()).anySatisfy(parent -> assertThat(parent.text()).contains("项目 A"));
+        assertThat(result.chunks()).anySatisfy(chunk -> assertThat(chunk.text()).contains("项目 A"));
     }
 
     @Test

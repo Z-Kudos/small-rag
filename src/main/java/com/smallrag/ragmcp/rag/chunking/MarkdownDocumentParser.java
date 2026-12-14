@@ -498,6 +498,13 @@ final class MarkdownDocumentParser {
             if (block.type() == BlockType.HEADING) {
                 if (hasContent(currentBlocks)) {
                     sections.add(new Section(new LinkedHashMap<>(currentMetadata), currentBlocks));
+                    currentBlocks = new ArrayList<>();
+                } else {
+                    // 仅标题的 section 不单独产出片段，但祖先标题文字不能丢：
+                    // 保留层级更浅的标题块，让它们进入后续 section 的正文；
+                    // 同级/更深的标题属于被替代的兄弟分支，直接丢弃。
+                    currentBlocks.removeIf(existing -> existing.type() == BlockType.HEADING
+                            && existing.headingLevel() >= block.headingLevel());
                 }
                 headingPath.removeIf(heading -> heading.level() >= block.headingLevel());
                 headingPath.add(new Heading(block.headingLevel(), block.headingText()));
@@ -508,7 +515,6 @@ final class MarkdownDocumentParser {
                 currentMetadata.put(FIELD_HEADING_PATH, headingPath.stream()
                         .map(Heading::text)
                         .collect(Collectors.joining(headingSeparator)));
-                currentBlocks = new ArrayList<>();
                 currentBlocks.add(block);
             } else {
                 currentBlocks.add(block);
