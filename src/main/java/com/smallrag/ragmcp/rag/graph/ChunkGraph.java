@@ -748,14 +748,7 @@ public final class ChunkGraph {
     }
 
     private static String snippet(String text, int maxChars) {
-        if (text == null) {
-            return "";
-        }
-        // 图构建会遍历全库 chunk：先截取前缀再归一化，避免为每个 chunk 复制整段正文
-        String head = TextTruncation.atCodePoint(text, maxChars * 2);
-        String cleaned = head.replaceAll("\\s+", " ").strip();
-        return cleaned.length() <= maxChars
-                ? cleaned : TextTruncation.atCodePoint(cleaned, maxChars) + "…";
+        return TextTruncation.snippet(text, maxChars);
     }
 
     static String stringField(Map<String, Object> metadata, String key) {

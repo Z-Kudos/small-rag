@@ -388,6 +388,20 @@ class ChunkGraphTest {
     }
 
     @Test
+    void fromSearchHitsNormalizesBeforeTruncating() {
+        // 前 240 个字符全是空白：先按 2×120 截断再归一化会得到空 label 并丢掉后续正文
+        String text = " ".repeat(300) + "正文";
+        Map<String, Object> hit = Map.of("id", "p1", "text", text,
+                "metadata", Map.of("doc_id", "docA"));
+
+        Map<String, Object> graph = ChunkGraph.fromSearchHits(List.of(hit));
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> nodes = (List<Map<String, Object>>) graph.get("nodes");
+        assertThat(nodes.get(0)).containsEntry("label", "正文");
+    }
+
+    @Test
     void fromSearchHitsSnippetDoesNotSplitSurrogatePair() {
         // 第 120 个 UTF-16 单元正好落在 emoji 的低代理上
         String text = "a".repeat(119) + "😀" + "tail";

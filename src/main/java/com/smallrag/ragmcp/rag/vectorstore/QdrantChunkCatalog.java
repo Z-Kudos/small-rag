@@ -14,12 +14,12 @@ import io.qdrant.client.grpc.JsonWithInt.Struct;
 import io.qdrant.client.grpc.JsonWithInt.Value;
 import io.qdrant.client.grpc.Points.RetrievedPoint;
 import io.qdrant.client.grpc.Points.ScrollPoints;
-import io.qdrant.client.grpc.Points.ScrollResponse;
 import io.qdrant.client.grpc.Points.WithPayloadSelector;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -114,39 +114,30 @@ public class QdrantChunkCatalog implements ChunkCatalog {
     private List<ChunkSummary> scroll(Filter filter) throws IllegalStateException {
         long timeout = Math.max(1L, properties.getRequestTimeoutMs());
         // 按 pointId 去重：重复 offset 时 Qdrant 可能再次返回同一页，
-        // 不能把同一 chunk 消费两次（后续 trim 只保证终止，不保证不重复）
-        Map<String, ChunkSummary> result = new java.util.LinkedHashMap<>();
-        java.util.Set<PointId> seenOffsets = new java.util.HashSet<>();
-        PointId offset = null;
+        // 不能把同一 chunk 消费两次（分页 helper 只保证终止，不保证不重复）
+        Map<String, ChunkSummary> result = new LinkedHashMap<>();
+        ScrollPoints.Builder base = ScrollPoints.newBuilder()
+                .setCollectionName(properties.getCollectionName())
+                .setLimit(PAGE_SIZE)
+                .setWithPayload(WithPayloadSelector.newBuilder().setEnable(true).build());
+        if (filter != null) {
+            base.setFilter(filter);
+        }
         try {
-            do {
-                ScrollPoints.Builder request = ScrollPoints.newBuilder()
-                        .setCollectionName(properties.getCollectionName())
-                        .setLimit(PAGE_SIZE)
-                        .setWithPayload(WithPayloadSelector.newBuilder().setEnable(true).build());
-                if (filter != null) {
-                    request.setFilter(filter);
-                }
-                if (offset != null) {
-                    request.setOffset(offset);
-                }
-                ScrollResponse response = client.scrollAsync(request.build())
-                        .get(timeout, TimeUnit.MILLISECONDS);
-                for (RetrievedPoint point : response.getResultList()) {
-                    ChunkSummary summary = toSummary(point);
-                    if (summary != null) {
-                        result.putIfAbsent(summary.pointId(), summary);
-                    }
-                }
-                PointId next = response.hasNextPageOffset() ? response.getNextPageOffset() : null;
-                if (next != null && !seenOffsets.add(next)) {
-                    // 记录已见 offset：不只防 A→A，也防 A→B→A 的循环永不终止
-                    log.warn("scroll offset 重复（循环），停止枚举避免死循环: 集合={}",
-                            properties.getCollectionName());
-                    break;
-                }
-                offset = next;
-            } while (offset != null);
+            boolean completed = QdrantScrolls.paginate(base.build(),
+                    request -> client.scrollAsync(request).get(timeout, TimeUnit.MILLISECONDS),
+                    response -> {
+                        for (RetrievedPoint point : response.getResultList()) {
+                            ChunkSummary summary = toSummary(point);
+                            if (summary != null) {
+                                result.putIfAbsent(summary.pointId(), summary);
+                            }
+                        }
+                    });
+            if (!completed) {
+                log.warn("scroll offset 重复（循环），停止枚举避免死循环: 集合={}",
+                        properties.getCollectionName());
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Qdrant 枚举 chunk 被中断: 集合="

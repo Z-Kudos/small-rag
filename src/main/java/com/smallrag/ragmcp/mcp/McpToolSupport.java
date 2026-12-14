@@ -1,6 +1,7 @@
 package com.smallrag.ragmcp.mcp;
 
 import com.smallrag.ragmcp.rag.RagService;
+import com.smallrag.ragmcp.rag.chunking.TextTruncation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.ObjectMapper;
@@ -119,27 +120,13 @@ final class McpToolSupport {
     /**
      * 截取文本摘要：先归一化空白再截断，超长时追加省略号。
      *
-     * <p>不能先截断再归一化：前段大量空白会在归一化后变得很短，导致后文被静默丢弃
-     * 且没有省略号；先截断还可能切断代理对。截断点回退到 code point 边界；
-     * {@code maxChars <= 0} 返回空串。
+     * <p>语义与边界统一由 {@link TextTruncation#snippet} 维护，此处只保留 MCP 的调用入口。
      *
      * @param text     原文，可为 null
      * @param maxChars 摘要最大长度
      * @return 摘要
      */
     static String snippet(String text, int maxChars) {
-        if (text == null || maxChars <= 0) {
-            return "";
-        }
-        // 修正 \s 被 Java 当作空格转义的问题；chunk 正文通常只有几 KB，整段归一化可接受
-        String cleaned = text.replaceAll("\\s+", " ").strip();
-        if (cleaned.length() <= maxChars) {
-            return cleaned;
-        }
-        int cut = maxChars;
-        if (Character.isHighSurrogate(cleaned.charAt(cut - 1))) {
-            cut--;
-        }
-        return cleaned.substring(0, cut) + "…";
+        return TextTruncation.snippet(text, maxChars);
     }
 }

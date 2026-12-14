@@ -15,8 +15,6 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-import java.time.Duration;
-
 /**
  * 可选 Chat 模型的显式装配（{@code rag.chat.enabled=true} 时生效）。
  *
@@ -64,21 +62,13 @@ public class ChatConfig {
     }
 
     /**
-     * Chat 专属 HTTP 超时：与 Embedding 相同的下限（1s），但取值独立。
+     * Chat 专属 HTTP 超时：与 Embedding 相同的形状与下限（1s），但取值独立。
      *
      * @param chat Chat 配置
      * @return connect/read/write/request 超时
      */
     static Timeout chatTimeout(RagProperties.Chat chat) {
-        // 0 / 负数只会让请求立刻超时，不是有意义的配置
-        Duration connect = Duration.ofMillis(Math.max(1_000, chat.getConnectTimeoutMs()));
-        Duration read = Duration.ofMillis(Math.max(1_000, chat.getReadTimeoutMs()));
-        return Timeout.builder()
-                .connect(connect)
-                .read(read)
-                .write(read)
-                .request(read.plus(connect))
-                .build();
+        return OpenAiHttpTimeouts.of(chat.getConnectTimeoutMs(), chat.getReadTimeoutMs());
     }
 
     /**

@@ -17,19 +17,10 @@ final class OpenAiEndpoint {
     }
 
     /**
-     * 判断 base-url 是否是合法的 http(s) URL 且路径以 {@code /v1} 段结尾。
-     *
-     * @param baseUrl 配置值，可为 null/空白
-     * @return true 表示 {@link #problem} 返回 null
-     */
-    static boolean hasV1Path(String baseUrl) {
-        return problem(baseUrl) == null;
-    }
-
-    /**
      * 描述 base-url 不合法的具体原因；合法时返回 null。
      *
-     * <p>与 {@link #hasV1Path} 分离，避免“缺少协议”也被提示为“请补 /v1 后缀”。
+     * <p>返回具体原因而不是布尔值：调用方可原样提示用户，避免“缺少协议”
+     * 也被笼统提示为“请补 /v1 后缀”。
      *
      * @param baseUrl 配置值，可为 null/空白
      * @return 面向人的原因说明，或 null

@@ -32,4 +32,27 @@ public final class TextTruncation {
         }
         return text.substring(0, end);
     }
+
+    /**
+     * 归一化空白后截取摘要：先把连续空白折叠为单个空格并去首尾，再在码点边界截断，
+     * 超长时追加省略号。
+     *
+     * <p>不能先截断再归一化：前段大量空白归一化后会变得很短，导致后文被静默丢弃
+     * 且没有省略号；先截断还可能切断代理对。截断点落在代理对中间时回退一位，
+     * 因此极端情况（{@code maxChars} 很小且首个码点是增补字符）结果可能只有省略号。
+     *
+     * @param text     原文，可为 null
+     * @param maxChars 摘要最大长度（UTF-16 单元）；{@code <= 0} 返回空串
+     * @return 摘要；发生截断时长度为 {@code maxChars + 1}（含省略号）
+     */
+    public static String snippet(String text, int maxChars) {
+        if (text == null || maxChars <= 0) {
+            return "";
+        }
+        String cleaned = text.replaceAll("\\s+", " ").strip();
+        if (cleaned.length() <= maxChars) {
+            return cleaned;
+        }
+        return atCodePoint(cleaned, maxChars) + "…";
+    }
 }

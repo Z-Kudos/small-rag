@@ -237,7 +237,12 @@ final class SqliteFilters {
 
     private static BigDecimal toNumber(Object value) {
         if (value instanceof Number number) {
-            return new BigDecimal(number.toString());
+            // NaN/Infinity 也是 Number，但不是合法的 BigDecimal 文本：退化为字符串比较
+            try {
+                return new BigDecimal(number.toString());
+            } catch (NumberFormatException e) {
+                return null;
+            }
         }
         try {
             return new BigDecimal(String.valueOf(value).trim());

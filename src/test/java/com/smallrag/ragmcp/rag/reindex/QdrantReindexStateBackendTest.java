@@ -125,6 +125,32 @@ class QdrantReindexStateBackendTest {
     }
 
     @Test
+    void loadAllStopsOnCyclicScrollOffsets() {
+        PointId offsetA = PointId.newBuilder().setUuid(java.util.UUID.randomUUID().toString()).build();
+        PointId offsetB = PointId.newBuilder().setUuid(java.util.UUID.randomUUID().toString()).build();
+        when(client.scrollAsync(any(ScrollPoints.class))).thenAnswer(invocation -> {
+            ScrollPoints request = invocation.getArgument(0);
+            PointId offset = request.hasOffset() ? request.getOffset() : null;
+            if (offset == null) {
+                return Futures.immediateFuture(
+                        ScrollResponse.newBuilder().setNextPageOffset(offsetA).build());
+            }
+            if (offset.equals(offsetA)) {
+                return Futures.immediateFuture(
+                        ScrollResponse.newBuilder().setNextPageOffset(offsetB).build());
+            }
+            // A → B → A：分页 helper 按已见 offset 中止，loadAll 不得永久循环
+            return Futures.immediateFuture(
+                    ScrollResponse.newBuilder().setNextPageOffset(offsetA).build());
+        });
+
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(2),
+                () -> assertThatThrownBy(backend::loadAll)
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessageContaining("读取重建任务状态失败"));
+    }
+
+    @Test
     void reEnsuresCollectionAfterUpsertFailure() throws Exception {
         ReindexStateStore.PersistedTask task = new ReindexStateStore.PersistedTask(
                 view("task-retry"), false, Set.of());

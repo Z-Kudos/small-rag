@@ -91,6 +91,25 @@ class SqliteVectorStoreTest {
     }
 
     @Test
+    void searchMetadataNumbersMatchQdrantTypes() {
+        EmbeddingModel model = TestEmbeddingModels.hashing(32);
+        SqliteVectorStore store = new SqliteVectorStore(properties(32), model);
+        store.ensureReady();
+        store.add(List.of(Document.builder()
+                .id(UUID.randomUUID().toString())
+                .text("向量检索")
+                .metadata(Map.of("doc_id", "d1", "chunk_index", 3))
+                .build()));
+
+        List<Document> hits = store.similaritySearch(SearchRequest.builder()
+                .query("向量检索").topK(10).similarityThreshold(0.0).build());
+
+        // Qdrant 的 INTEGER payload 读回是 Long：SQLite（Jackson）给 Integer 时必须归一
+        assertThat(hits).singleElement().satisfies(hit ->
+                assertThat(hit.getMetadata().get("chunk_index")).isEqualTo(3L));
+    }
+
+    @Test
     void searchAppliesSimilarityThreshold() {
         EmbeddingModel model = TestEmbeddingModels.hashing(32);
         SqliteVectorStore store = new SqliteVectorStore(properties(32), model);

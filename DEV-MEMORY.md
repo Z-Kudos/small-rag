@@ -132,7 +132,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - **MCP**：`McpSyncServerCustomizer` 已被 WebMVC 自动配置占用，不要自定义；instructions 走 `spring.ai.mcp.server.*`。
 - **Dockerfile** 无 `# syntax=`；`docker/*.sh` 必须 LF；`.env` 只放模板值。
 - **切分签名**：`ChunkingSignature` 版本 = 项目版本 + 同版本算法修订后缀（当前 `v0.0.6-r6`）；overlap 统一为全宽当量，SEMANTIC 分支含 Embedding 模型名与 endpoint（经 `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` 单一来源），`TextWeights` 按 code point 计量（非宽增补码点保留 0.5；`fitChars` 契约为 substring 等价，不要求 `from` 对齐，孤立代理按窄字符计权）；canonical 字段长度前缀编码（分隔符不碰撞），Qdrant 命名空间含 `host:port/collection`；只改算法不升版本，旧索引不会自动重切。
-- **`/v1` 判定**：Embedding 与 Chat 共用 `OpenAiEndpoint.hasV1Path`，按 URI 路径段匹配且必须以 `/v1` 结尾（`/v1beta`、`/v10` 不通过；忽略查询/片段，规范化尾部斜杠）；主机名含下划线（如 `embedding_service`）时 `URI.getHost()` 为 null，只要求 scheme + authority，不因此误判。
+- **`/v1` 判定**：Embedding 与 Chat 共用 `OpenAiEndpoint.problem`（返回具体原因，合法时为 null），按 URI 路径段匹配且必须以 `/v1` 结尾（`/v1beta`、`/v10` 不通过；忽略查询/片段，规范化尾部斜杠）；主机名含下划线（如 `embedding_service`）时 `URI.getHost()` 为 null，只要求 scheme + authority，不因此误判。
 - **Embedding 批量维度**：`embedAll` 校验同批向量维度一致，不一致抛 `IllegalStateException`（带期望/实际），不再静默逐句退化；端点/模型与签名来源不一致时启动告警。
 - **Embedding 超时**：`EMBEDDING_CONNECT_TIMEOUT_MS=10000`、`EMBEDDING_READ_TIMEOUT_MS=120000`；`spring.http.client.*` 不生效。
 - **归档摘要索引**：启动时按文件指纹（size+mtime）比对重建，同 id 外部替换可检出；运行期外部改文件在重启前不可见；索引是缓存，批量落盘（dirty + 延迟 flush，关停/批量边界 flush），崩溃后从原文重建。索引重建会静默跳过损坏文件，因此 `rag_rebuild` 清空前用 `DocumentArchive.verifyAllReadable()` 直接扫描文件并核对摘要集合，不可读即拒绝清空。

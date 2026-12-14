@@ -8,8 +8,6 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 
-import java.time.Duration;
-
 /**
  * Embedding（OpenAI 兼容）HTTP 调用：超时 + 任务级主动取消。
  *
@@ -31,14 +29,9 @@ public class EmbeddingConfig {
         checkBaseUrl(springBaseUrl);
         warnOnDivergentSignatureSource(properties, springBaseUrl,
                 environment.getProperty("spring.ai.openai.embedding.model"));
-        Duration connect = Duration.ofMillis(Math.max(1_000, properties.getEmbedding().getConnectTimeoutMs()));
-        Duration read = Duration.ofMillis(Math.max(1_000, properties.getEmbedding().getReadTimeoutMs()));
-        Timeout timeout = Timeout.builder()
-                .connect(connect)
-                .read(read)
-                .write(read)
-                .request(read.plus(connect))
-                .build();
+        Timeout timeout = OpenAiHttpTimeouts.of(
+                properties.getEmbedding().getConnectTimeoutMs(),
+                properties.getEmbedding().getReadTimeoutMs());
         return builder -> builder.timeout(timeout).interceptor(CancellationScope.interceptor());
     }
 

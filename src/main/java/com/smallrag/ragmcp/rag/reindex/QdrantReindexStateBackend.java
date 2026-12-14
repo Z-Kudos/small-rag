@@ -1,6 +1,7 @@
 package com.smallrag.ragmcp.rag.reindex;
 
 import com.smallrag.ragmcp.config.QdrantProperties;
+import com.smallrag.ragmcp.rag.vectorstore.QdrantScrolls;
 import io.qdrant.client.PointIdFactory;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.grpc.Collections.CollectionInfo;
@@ -12,12 +13,10 @@ import io.qdrant.client.grpc.Common.Condition;
 import io.qdrant.client.grpc.Common.FieldCondition;
 import io.qdrant.client.grpc.Common.Filter;
 import io.qdrant.client.grpc.Common.Match;
-import io.qdrant.client.grpc.Common.PointId;
 import io.qdrant.client.grpc.JsonWithInt.Value;
 import io.qdrant.client.grpc.Points.PointStruct;
 import io.qdrant.client.grpc.Points.RetrievedPoint;
 import io.qdrant.client.grpc.Points.ScrollPoints;
-import io.qdrant.client.grpc.Points.ScrollResponse;
 import io.qdrant.client.grpc.Points.Vector;
 import io.qdrant.client.grpc.Points.Vectors;
 import io.qdrant.client.grpc.Points.WithPayloadSelector;
@@ -90,27 +89,27 @@ public final class QdrantReindexStateBackend implements ReindexStateBackend {
     public List<ReindexStateStore.PersistedTask> loadAll() {
         ensureCollection();
         List<ReindexStateStore.PersistedTask> tasks = new ArrayList<>();
-        PointId offset = null;
         try {
-            do {
-                ScrollPoints.Builder request = ScrollPoints.newBuilder()
-                        .setCollectionName(collection)
-                        .setFilter(taskFilter())
-                        .setLimit(PAGE_SIZE)
-                        .setWithPayload(WithPayloadSelector.newBuilder().setEnable(true).build());
-                if (offset != null) {
-                    request.setOffset(offset);
-                }
-                ScrollResponse response = await(client.scrollAsync(request.build()),
-                        requestTimeoutMs, "读取重建任务状态失败");
-                for (RetrievedPoint point : response.getResultList()) {
-                    ReindexStateStore.PersistedTask task = readTask(point);
-                    if (task != null) {
-                        tasks.add(task);
-                    }
-                }
-                offset = response.hasNextPageOffset() ? response.getNextPageOffset() : null;
-            } while (offset != null);
+            boolean completed = QdrantScrolls.paginate(
+                    ScrollPoints.newBuilder()
+                            .setCollectionName(collection)
+                            .setFilter(taskFilter())
+                            .setLimit(PAGE_SIZE)
+                            .setWithPayload(WithPayloadSelector.newBuilder().setEnable(true).build())
+                            .build(),
+                    request -> await(client.scrollAsync(request), requestTimeoutMs,
+                            "读取重建任务状态失败"),
+                    response -> {
+                        for (RetrievedPoint point : response.getResultList()) {
+                            ReindexStateStore.PersistedTask task = readTask(point);
+                            if (task != null) {
+                                tasks.add(task);
+                            }
+                        }
+                    });
+            if (!completed) {
+                throw new IllegalStateException("scroll offset 重复（循环），中止读取: 集合=" + collection);
+            }
         } catch (Exception e) {
             invalidate();
             throw new IllegalStateException("读取重建任务状态失败: " + collection, e);

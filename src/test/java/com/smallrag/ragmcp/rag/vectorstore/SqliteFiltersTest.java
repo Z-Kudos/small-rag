@@ -163,6 +163,19 @@ class SqliteFiltersTest {
     }
 
     @Test
+    void nonFiniteNumbersFallBackToStringComparisonInsteadOfThrowing() {
+        Filter.Expression eqNan = new Filter.Expression(Filter.ExpressionType.EQ,
+                new Filter.Key("score"), new Filter.Value(Double.NaN));
+        // NaN/Infinity 是 Number 但不是 BigDecimal 可解析的数字：必须退化为字符串比较
+        assertThat(SqliteFilters.matches(eqNan, Map.of("score", Double.NaN))).isTrue();
+        assertThat(SqliteFilters.matches(eqNan, Map.of("score", 1.0))).isFalse();
+
+        Filter.Expression gtInfinity = new Filter.Expression(Filter.ExpressionType.GT,
+                new Filter.Key("score"), new Filter.Value(Double.POSITIVE_INFINITY));
+        assertThat(SqliteFilters.matches(gtInfinity, Map.of("score", 1.0))).isFalse();
+    }
+
+    @Test
     void gteMatchesScalarAndAnyArrayElement() {
         Filter.Expression expression = new Filter.Expression(Filter.ExpressionType.GTE,
                 new Filter.Key("score"), new Filter.Value(5));

@@ -340,11 +340,6 @@ public class ChunkEditService {
     }
 
     private static String snippet(String text) {
-        if (text == null) {
-            return "";
-        }
-        String head = TextTruncation.atCodePoint(text, 240);
-        String cleaned = head.replaceAll("\\s+", " ").strip();
-        return cleaned.length() <= 120 ? cleaned : TextTruncation.atCodePoint(cleaned, 120) + "…";
+        return TextTruncation.snippet(text, 120);
     }
 }

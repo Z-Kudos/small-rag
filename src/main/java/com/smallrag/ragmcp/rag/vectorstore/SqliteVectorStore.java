@@ -273,7 +273,8 @@ public class SqliteVectorStore implements VectorStore {
                         ScoredDocument candidate = new ScoredDocument(Document.builder()
                                 .id(rows.getString("id"))
                                 .text(rows.getString("content"))
-                                .metadata(metadata)
+                                // 与 Qdrant 读路径一致：整数 Long、浮点 Double（Jackson 给小整数 Integer）
+                                .metadata(MetadataValues.normalizedCopy(metadata))
                                 .score(cosine)
                                 .build(), cosine, sequence++);
                         if (top.size() < topK) {
