@@ -114,7 +114,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - 文档 id = `UUID.nameUUIDFromBytes("small-rag-source:" + label + "::" + 相对路径)`；label 重复拒绝扫描。
 - 变更检测：mtime + size → SHA-256；状态文件 `<archive-dir>/.sources/state.json` 以“临时文件 fsync + 原子替换 + 父目录 fsync”写入。
 - 单实例直接扫描，无 leader 选举；与重建任务通过 `IndexActivityGuard` 互斥。
-- 状态文件缺失时按已配置源目录反查文档 id 并写墓碑（重算文件指纹），避免删除后再次同步复活。
+- 状态文件缺失时按已配置源目录反查文档 id 并写墓碑（重算文件指纹），避免删除后再次同步复活；目录导入未启用（无源目录）时 `removeFromState` 直接返回（debug 日志），不读写状态文件，普通 `rag_delete` 不再产生误导性墓碑告警。
 - 拆分：`SourceScanner`（walk/排除/扩展名/候选收集）与 `SourceWatcher`（watch service 生命周期与注册），状态合并/墓碑/调度留在 `SourceSyncService`；扫描按 `toRealPath` 去重（失败回退 normalize）。
 - 安全边界：空根“无任何目录项”才跳过 delete-missing（有目录项但 0 候选是合法清空）；已索引文件变空时删除旧向量与归档；watcher 注册以源根 relativize，OVERFLOW 后重新递归注册，start/close 共用生命周期锁，失败路径关闭 WatchService；`removeFromState` 的扫描/哈希在锁外、load/merge/save 在 `stateStore` 监视器内。取锁失败时 `doSync` 写 `lastError` 并在无扫描运行/排队时延迟 30s 重排一次（`accepted=true` 表示“已受理、最终会执行”），`rag_sync_status` 同时展示 `lastError`。
 - watcher 限制（已文档化）：`key.reset()` 失败或关闭竞态时安静退出；源根重建后 watcher 不自动恢复，依赖定时扫描兜底。
