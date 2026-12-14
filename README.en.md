@@ -6,7 +6,7 @@ A **pure-text RAG retrieval** MCP service built on Spring AI: by default it only
 
 **v0.0.6 is the single-node lightweight, agent-editable, tag-aware edition**: on top of v0.0.5 (agents can browse, edit, and delete chunks), it adds dual-platform CI/CD, document tags with filtered retrieval, vector-data retention (TTL), and memory optimization.
 
-> **Upgrading from v0.0.5**: the chunking signature bumps to `v0.0.6-r6` (on top of r5's length-prefixed canonical string and host:port-qualified Qdrant namespace, it tightens Markdown parsing edges (indented `---`, ATX leading spaces, table blocks, indented code first line / leading-trailing blank lines, links inside code), disambiguates semantic merging, advances the overlap progress guard and next-block start by code point, and counts halfwidth symbols `0xFFE8–0xFFEE` as halfwidth); on first start archives under the current signature trigger a one-time full reindex (originals archived safely; longer for bigger corpora). Change embedding models / endpoints via the single `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` sources (both are part of the signature).
+> **Upgrading from v0.0.5**: the chunking signature bumps to `v0.0.6-r7` (on top of r6's tightened Markdown parsing edges, disambiguated semantic merging, code-point overlap progress and halfwidth symbol widths: ancestor heading text of consecutive headings enters the vector text, the needsSpace left boundary steps back by code point, blank fragments participate in the size check, hard-splitting an overlong single line preserves leading indentation, Markdown parsing edges tighten further (first-line indentation, indented fences/horizontal rules, unclosed math blocks, frontmatter flow sequences), and table/fence/math split budgets use the real fence weight); on first start archives under the current signature trigger a one-time full reindex (originals archived safely; longer for bigger corpora). Change embedding models / endpoints via the single `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` sources (both are part of the signature).
 
 
 ![Java](https://img.shields.io/badge/Java-25-orange)
@@ -354,7 +354,7 @@ Changing strategy or sizes changes `ChunkingSignature`, so archived documents ar
 mvn test
 ```
 
-Unit tests do not require Qdrant or model credentials; there are currently 709 tests.
+Unit tests do not require Qdrant or model credentials; there are currently 798 tests.
 
 - Container E2E (requires Docker / Podman): `mvn verify -Pcontainer-it`. Testcontainers starts a real Qdrant and covers ingestion, retrieval, idempotent upserts, and orphan cleanup.
 - The E2E image is digest-pinned by default (see `RagQdrantContainerIT`); override with `-Dsmallrag.qdrant.image=...` or `SMALL_RAG_QDRANT_IMAGE` (for example a locally cached `qdrant/qdrant:latest`).

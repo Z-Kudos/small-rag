@@ -2,7 +2,7 @@
 title: v0.0.6 已知限制与风险
 status: draft
 version: 0.0.6
-updated: 2026-12-13
+updated: 2026-12-14
 owners: [zjk]
 template: docs/templates/design.md
 related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-retention.md]
@@ -40,7 +40,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 | T1 | ~~Qdrant `tags` / `category` 无 payload 索引~~ **已解决**（六字段 keyword 索引） | — | 标签 / 分类过滤走索引，扫描成本不再随数据量线性上升 | SQLite 后端仍按 SQL 过滤，规模大时受页缓存限制 |
 | T2 | `tags` 过滤是“命中任一”，无 AND 语义 | 需同时命中多标签 | 结果偏宽 | 用 `category` 做单值精确约束 |
 | T3 | `rag_set_tags` 会整篇重切 | 修改标签 | 大文档有 EMBEDDING 耗时 | 低峰期操作；该路径为同步重切，不受重建任务看门狗保护 |
-| T4 | 旧归档元数据未含 `tags` 数组 | 从 v0.0.5 升级 | 需重切后才可过滤 | 签名升 v0.0.6-r6 触发一次全量重切 |
+| T4 | 旧归档元数据未含 `tags` 数组 | 从 v0.0.5 升级 | 需重切后才可过滤 | 签名升 v0.0.6-r7 触发一次全量重切 |
 
 ### 向量数据有效期
 

@@ -1,6 +1,6 @@
 ---
 title: v0.0.6 设计优化第六轮：全量美化审计的一致性、测试与边界收口
-status: draft
+status: done
 version: 0.0.6
 updated: 2026-12-14
 owners: [zjk]
@@ -84,6 +84,20 @@ WP1 正确性与一致性（9 Important）→ WP2 重复实现单一来源（切
 6. 切分修正（needsSpace 代理对、空白片段、解析边界等 Minor 中改变输出的项）→ 签名 r7，一次全量重切。
 7. SQLite 检索 metadata 数值类型与 Qdrant 一致（Long/Double）（F-8-4）。
 8. `rag_delete` 在归档删除失败（FAILED）时回执 `deleted=false` 并保留文档（其余状态 true）。
+
+### 3.9.1 Task 10 收口阶段补充
+
+- `rag_delete`：归档删除失败时 `deleted=false`、文档保留并在下次启动重新入库（已列 #2/#8，保留）。
+- 签名对 PARENT_CHILD/SEMANTIC 记录归一化后的有效窗口/上限（非法配置下与旧值不同，合法默认不变）。
+- 关停挂起后内存状态可能仍显示 failed/aborted，而持久化快照为 interrupted（重启后可续接）。
+- `ChunkGraph`/`ChunkEditService` 的摘要文本在极端空白边界下与旧实现不同（统一 TextTruncation 后）。
+- MCP 参数错误输出：空白 id 统一报参数错误；`rag_list_tags` 分类按规范排序；非法 id 的错误文案统一。
+- SQLite 检索：查询向量维度错误时报明确错误（不再静默空结果）；大写 UUID 统一规范化。
+- `rag_search` 返回的 `ParentPoint.vector()` 返回防御性拷贝（调用方无法修改内部数组）。
+- 严格 canonical UUID 校验（非标准格式的 `UUID.fromString` 宽松输入被拒绝）。
+- 目录 watcher：`key.reset()` 失败/关闭竞态安静退出；源根重建后 watcher 不自动恢复（已文档化，依赖定时扫描）。
+- 切分边界修正（表格拆分预算、Markdown 解析 F-7-*、语义合并、递归空白）→ 签名 r7，一次全量重切。
+- Qdrant 镜像 digest 单一来源 `docker/qdrant-image.txt`（构建/部署文件由漂移守卫测试锁定）。
 
 ## 4. 影响面
 
