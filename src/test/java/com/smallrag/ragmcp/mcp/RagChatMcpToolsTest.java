@@ -12,6 +12,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -48,6 +49,20 @@ class RagChatMcpToolsTest {
         // 收敛到根因文案，而不是只证明“有 error 且没泄漏密钥”
         assertThat(json).contains("\"error\"").contains("模型调用超时")
                 .doesNotContain("sk-fake-secret");
+    }
+
+    @Test
+    void blankQuestionIsRejectedBeforeCallingChat() {
+        ChatService chatService = mock(ChatService.class);
+        RagChatMcpTools tools = new RagChatMcpTools(chatService, objectMapper);
+
+        // 空白问题不能返回空库提示答案并占用 sessionId，必须在边界报参数错误
+        for (String question : new String[] {"", "   ", null}) {
+            assertThat(tools.ragChat("s-1", question, null, null, null))
+                    .contains("\"error\"")
+                    .contains("question 不能为空");
+        }
+        verifyNoInteractions(chatService);
     }
 
     @Test

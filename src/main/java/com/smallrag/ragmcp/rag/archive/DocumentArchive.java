@@ -42,6 +42,15 @@ import java.util.UUID;
  * <p>目录不可写时降级为禁用（只告警，不阻断入库），此时自动重切不可用。
  * 运行期文档文件写入失败也会降级为禁用，且标志保留到进程重启。
  *
+ * <p>入口契约：
+ * <ul>
+ *   <li>写操作（{@link #save}、{@link #markIndexed}、{@link #markMetadata}、{@link #delete}）
+ *       对非法 id 抛 {@link IllegalArgumentException}；{@code save} 还要求原文非空；</li>
+ *   <li>归档禁用时写操作为 no-op（{@code delete}/{@code markMetadata} 返回 false，其余静默跳过）；</li>
+ *   <li>{@link #find} 对非法或不存在的 id 统一返回 {@link Optional#empty()}；</li>
+ *   <li>{@code delete} 的 false 只表示归档禁用或 IO 失败，不代表 id 非法。</li>
+ * </ul>
+ *
  * @author zjk
  */
 @Component
@@ -58,16 +67,27 @@ public class DocumentArchive {
         this.directory = Paths.get(properties.getArchiveDir()).toAbsolutePath().normalize();
         // 落盘动作回指本类的 persistIndex：既保留 enabled 降级判断，也保留测试子类计数接缝
         this.index = new ArchiveSummaryIndex(objectMapper, directory, this::persistIndex);
+        Path probe = null;
         try {
             Files.createDirectories(directory);
             // 仅创建目录不代表可写（例如只读挂载已存在目录），做一次真实写入探测
-            Path probe = Files.createTempFile(directory, ".write-test", ".tmp");
+            probe = Files.createTempFile(directory, ".write-test", ".tmp");
             Files.deleteIfExists(probe);
+            probe = null;
             this.enabled = true;
             log.info("原始文档归档目录: {}", directory);
         } catch (IOException e) {
             this.enabled = false;
             log.warn("无法创建原始文档归档目录，自动重切将不可用: {} ({})", directory, e.toString());
+        } finally {
+            // 删除失败也必须清理探测文件：只读/满盘文件系统上会不断累积
+            if (probe != null) {
+                try {
+                    Files.deleteIfExists(probe);
+                } catch (IOException e) {
+                    log.debug("清理归档写探测文件失败: {}", probe, e);
+                }
+            }
         }
     }
 
@@ -95,21 +115,42 @@ public class DocumentArchive {
         if (!enabled) {
             return false;
         }
+        Path probe = null;
         try {
-            Path probe = Files.createTempFile(directory, ".health-", ".tmp");
+            probe = Files.createTempFile(directory, ".health-", ".tmp");
             Files.deleteIfExists(probe);
+            probe = null;
             return true;
         } catch (IOException e) {
             return false;
+        } finally {
+            if (probe != null) {
+                try {
+                    Files.deleteIfExists(probe);
+                } catch (IOException e) {
+                    log.debug("清理归档健康探测文件失败: {}", probe, e);
+                }
+            }
         }
     }
 
     /**
      * 保存或覆盖一篇原始文档。
+     *
+     * <p>先校验 id 与原文再加载索引：非法参数不应触发一次可能很重的目录扫描。
+     * 空原文拒绝写入——归档里每个文件都必须能被 {@code readDocument} 读回。
+     *
+     * @throws IllegalArgumentException id 非法或原文为空
      */
     public synchronized void save(String documentId, String text, Map<String, String> metadata, String chunkSignature) {
         if (!enabled) {
             return;
+        }
+        if (!isValidDocumentId(documentId)) {
+            throw new IllegalArgumentException("非法文档 id: " + documentId);
+        }
+        if (text == null || text.isBlank()) {
+            throw new IllegalArgumentException("归档原文不能为空: " + documentId);
         }
         ensureIndex();
         ArchivedDocument document = new ArchivedDocument(
@@ -189,13 +230,18 @@ public class DocumentArchive {
      *
      * <p>摘要索引重建时会静默跳过损坏文件，因此只检查 {@link #listSummaries()} 无法发现
      * “文件存在但读不出来”的文档；清空向量库这类不可逆操作前必须直接扫描文件。
+     * 校验前显式重载摘要索引，外部改动（恢复备份、手工清理）不会被旧快照掩盖。
      *
      * @return 不可读或索引不一致的文档 id（升序）；空表示全部可读
+     * @throws IllegalStateException 归档不可用（无法完成校验，不能当作“全部可读”）
      */
     public synchronized List<String> verifyAllReadable() {
         if (!enabled) {
-            return List.of();
+            // 空列表的契约是“全部可读”，归档禁用时实际是“没有检查”：
+            // 在不可逆操作前必须显式失败，而不是给出虚假的安全结论
+            throw new IllegalStateException("原始文档归档不可用，无法校验可读性: " + directory);
         }
+        index.reload();
         ensureIndex();
         Set<String> unreadable = new LinkedHashSet<>();
         Set<String> fileIds = new LinkedHashSet<>();
@@ -247,8 +293,12 @@ public class DocumentArchive {
      * @param key        元数据键
      * @param value      元数据值
      * @return true 表示已写入；归档禁用或归档文件不存在时为 false（只告警）
+     * @throws IllegalArgumentException 键或值为 null（归档记录会丢弃 null 值，返回 true 是假回执）
      */
     public synchronized boolean markMetadata(String documentId, String key, String value) {
+        if (key == null || value == null) {
+            throw new IllegalArgumentException("元数据键与值都不能为 null: key=" + key);
+        }
         if (!enabled) {
             return false;
         }
@@ -337,10 +387,14 @@ public class DocumentArchive {
      * {@code null}，让启动自动重切恢复向量，而不是停留在“归档在、向量无”的半删除态。
      *
      * @return true 表示文件已删除或本就不存在；false 表示归档禁用或删除失败
+     * @throws IllegalArgumentException 文档 id 非法（与 save / markIndexed 一致，而不是静默 false）
      */
     public synchronized boolean delete(String documentId) {
         if (!enabled) {
             return false;
+        }
+        if (!isValidDocumentId(documentId)) {
+            throw new IllegalArgumentException("非法文档 id: " + documentId);
         }
         ensureIndex();
         try {
@@ -364,11 +418,11 @@ public class DocumentArchive {
      * <p>包私有是为了让测试子类统计落盘次数（见 {@code DocumentArchiveTest.CountingArchive}）；
      * 实际写入委托给 {@link ArchiveSummaryIndex}。
      */
-    void persistIndex() {
+    boolean persistIndex() {
         if (!enabled) {
-            return;
+            return false;
         }
-        index.persist();
+        return index.persist();
     }
 
     /**

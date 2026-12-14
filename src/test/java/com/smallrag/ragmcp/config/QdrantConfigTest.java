@@ -1,6 +1,7 @@
 package com.smallrag.ragmcp.config;
 
 import com.google.common.util.concurrent.Futures;
+import com.smallrag.ragmcp.rag.KnowledgeBaseProbe;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.qdrant.client.QdrantClient;
@@ -283,13 +284,26 @@ class QdrantConfigTest {
     }
 
     @Test
-    void closeStopsRetryScheduler() {
+    void closeDoesNotStopInjectedRetryScheduler() {
         ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
         QdrantCollectionManager manager = new QdrantCollectionManager(
                 mock(QdrantClient.class), new QdrantProperties(), scheduler);
 
         manager.close();
 
+        // 注入的调度器归调用方所有：关闭它等于销毁别人的共享资源
+        verify(scheduler, never()).shutdownNow();
+    }
+
+    @Test
+    void closeStopsOwnedRetryScheduler() {
+        ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
+        QdrantCollectionManager manager = new QdrantCollectionManager(
+                mock(QdrantClient.class), new QdrantProperties(), scheduler, true);
+
+        manager.close();
+
+        // 自建调度器必须停止，否则后台重试线程会泄漏到 QdrantClient 关闭之后
         verify(scheduler).shutdownNow();
     }
 
@@ -357,5 +371,27 @@ class QdrantConfigTest {
 
         verify(scheduler).schedule(any(Runnable.class),
                 eq(QdrantCollectionManager.RETRY_INTERVAL_MS), eq(TimeUnit.MILLISECONDS));
+    }
+
+    @Test
+    void interruptedProbeFailureIsNotSwallowedAsUnavailable() {
+        QdrantClient client = mock(QdrantClient.class);
+        when(client.countAsync(COLLECTION)).thenAnswer(invocation -> {
+            // 取消引起的 gRPC 失败可能表现为普通异常，但中断标志已置位
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("cancelled");
+        });
+        KnowledgeBaseProbe probe = new QdrantConfig()
+                .knowledgeBaseProbe(client, new QdrantProperties());
+
+        try {
+            assertThatThrownBy(probe::isEmpty)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("中断");
+            // 与 SQLite 探活一致：中断是取消信号，标志保留给上层
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
     }
 }

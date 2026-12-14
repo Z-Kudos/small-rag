@@ -60,6 +60,7 @@ class QdrantCollectionManager implements AutoCloseable {
     private final QdrantClient client;
     private final QdrantProperties properties;
     private final ScheduledExecutorService retryScheduler;
+    private final boolean ownsRetryScheduler;
 
     /**
      * 本进程内已确认存在的 payload 索引（{@code collection + '\0' + field}）。
@@ -72,14 +73,26 @@ class QdrantCollectionManager implements AutoCloseable {
             Thread thread = new Thread(runnable, "qdrant-collection-init");
             thread.setDaemon(true);
             return thread;
-        }));
+        }), true);
+    }
+
+    /**
+     * 可测试性构造器：允许注入调度器。
+     *
+     * <p>{@code close()} 只关闭本类自建的调度器：注入的调度器由调用方拥有，
+     * 关闭它会把共享资源一起销毁。
+     */
+    QdrantCollectionManager(QdrantClient client, QdrantProperties properties,
+            ScheduledExecutorService retryScheduler) {
+        this(client, properties, retryScheduler, false);
     }
 
     QdrantCollectionManager(QdrantClient client, QdrantProperties properties,
-            ScheduledExecutorService retryScheduler) {
+            ScheduledExecutorService retryScheduler, boolean ownsRetryScheduler) {
         this.client = client;
         this.properties = properties;
         this.retryScheduler = retryScheduler;
+        this.ownsRetryScheduler = ownsRetryScheduler;
     }
 
     /**
@@ -108,10 +121,14 @@ class QdrantCollectionManager implements AutoCloseable {
 
     /**
      * 应用关闭时停止后台重试线程，避免 QdrantClient 关闭后仍执行排队中的重试。
+     *
+     * <p>只关闭本类创建的调度器；构造器注入的调度器归调用方所有，不在此处销毁。
      */
     @Override
     public void close() {
-        retryScheduler.shutdownNow();
+        if (ownsRetryScheduler) {
+            retryScheduler.shutdownNow();
+        }
     }
 
     /**

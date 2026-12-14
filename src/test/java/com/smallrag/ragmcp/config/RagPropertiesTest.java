@@ -107,6 +107,11 @@ class RagPropertiesTest {
         breaker.setSlowCallRateThreshold(101f);
         assertThat(breaker.effectiveFailureRateThreshold()).isEqualTo(100f);
         assertThat(breaker.effectiveSlowCallRateThreshold()).isEqualTo(100f);
+        // NaN 参与比较恒为 false，不能原样传给 Resilience4j（属性绑定可解析 "NaN"）
+        breaker.setFailureRateThreshold(Float.NaN);
+        breaker.setSlowCallRateThreshold(Float.NaN);
+        assertThat(breaker.effectiveFailureRateThreshold()).isEqualTo(50f);
+        assertThat(breaker.effectiveSlowCallRateThreshold()).isEqualTo(100f);
 
         // 时长必须为正：null / 0 / 负数回退默认值
         breaker.setWaitDurationInOpenState(null);

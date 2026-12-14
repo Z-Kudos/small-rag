@@ -431,7 +431,7 @@ public class RagProperties {
          * @return 钳制后的失败率阈值（百分比）
          */
         public float effectiveFailureRateThreshold() {
-            return clampPercent(failureRateThreshold);
+            return clampPercent(failureRateThreshold, 50f);
         }
 
         /**
@@ -440,7 +440,7 @@ public class RagProperties {
          * @return 钳制后的慢调用率阈值（百分比）
          */
         public float effectiveSlowCallRateThreshold() {
-            return clampPercent(slowCallRateThreshold);
+            return clampPercent(slowCallRateThreshold, 100f);
         }
 
         /**
@@ -465,7 +465,12 @@ public class RagProperties {
                             ? Duration.ofSeconds(10) : slowCallDurationThreshold;
         }
 
-        private static float clampPercent(float value) {
+        private static float clampPercent(float value, float fallback) {
+            // NaN 与任何数比较都为 false，Math.min/max 会原样返回 NaN；
+            // 属性绑定可以把 "NaN" 解析成 float，必须显式回退到字段默认值
+            if (Float.isNaN(value)) {
+                return fallback;
+            }
             return Math.max(1f, Math.min(100f, value));
         }
     }

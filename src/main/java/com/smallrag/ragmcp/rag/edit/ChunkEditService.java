@@ -162,6 +162,16 @@ public class ChunkEditService {
         String archivedText = archived.text();
         String targetHeadingPath = stringField(target.metadata(), "heading_path");
 
+        // 归档必须与当前切分配置同签名：旧签名（或崩溃窗口的 null）下重切结果与
+        // pointId 对应的索引片段不对应，凭 body 仍可能“定位成功”而改错区间
+        String archivedSignature = archived.chunkSignature();
+        String currentSignature = ragService.currentSignature();
+        if (archivedSignature == null || !archivedSignature.equals(currentSignature)) {
+            throw new IllegalStateException(
+                    "归档切分签名与当前配置不一致，请先 rag_update 或 rag_reindex: docId=" + docId
+                            + ", archived=" + archivedSignature + ", current=" + currentSignature);
+        }
+
         // 按当前签名重切，定位目标 chunk：tuple(type, parent_index, chunk_index, body) 精确匹配
         List<TextChunk> reChunked = chunkingService.chunk(archivedText, docId).chunks();
         int targetIndex = locate(reChunked, target, targetHeadingPath);
@@ -210,7 +220,12 @@ public class ChunkEditService {
             // 显式删空最后一个片段：直接整篇删除，保持与 rag_delete 一致（含导入墓碑）。
             // 仅把片段替换成空白字符不算删空：走普通重切，由切分校验提示调用方。
             ragService.delete(docId);
-            sourceSyncService.removeFromState(docId);
+            try {
+                sourceSyncService.removeFromState(docId);
+            } catch (RuntimeException e) {
+                // 删除已生效：状态清理失败只告警，不能把成功删除报成失败
+                log.warn("删除文档后清理目录导入状态失败: docId={}, 原因={}", docId, e.toString());
+            }
             return new EditResult(docId, 0, 0, null);
         }
 

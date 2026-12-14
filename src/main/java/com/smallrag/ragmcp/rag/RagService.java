@@ -163,7 +163,7 @@ public class RagService {
      * @param topK          返回片段数，null 或非正数时使用默认值
      * @param expandParents Parent-Child 策略下是否展开为父块
      * @param tags          标签列表（命中任一）；null 或空表示不过滤
-     * @param category      分类（单值）；null 或空表示不过滤
+     * @param category      分类（单值，大小写不敏感，按 {@code trim + 小写} 规范化）；null 或空表示不过滤
      * @return 按相似度降序排列的分块
      */
     public List<Document> search(String query, Integer topK, boolean expandParents,
@@ -184,7 +184,7 @@ public class RagService {
     }
 
     /**
-     * 按配置的切分策略把纯文本切块后写入 Qdrant，并归档原始文档。
+     * 按配置的切分策略把纯文本切块后写入向量库（Qdrant / SQLite），并归档原始文档。
      *
      * @param text     文本内容
      * @param metadata 业务元数据，可为 null
@@ -206,14 +206,22 @@ public class RagService {
                 markIndexedQuietly(documentId);
                 return result;
             } catch (RuntimeException e) {
-                // 入库可能已部分写入：尽量清掉该文档的残留片段，再删除归档
+                // 入库可能已部分写入：先清掉该文档的残留片段；只有清理成功才删除归档。
+                // 清理失败时保留归档（签名为 null），启动自愈会按同一 doc_id 重写并删除旧片段，
+                // 否则残留片段仍可被检索、而唯一能对账的原文已被删掉
+                boolean cleaned = false;
                 try {
                     vectorStore.delete(new FilterExpressionBuilder().eq("doc_id", documentId).build());
+                    cleaned = true;
                 } catch (Exception cleanupError) {
                     log.warn("入库失败后清理残留片段失败: docId={}, 原因={}",
                             documentId, cleanupError.toString());
                 }
-                documentArchive.delete(documentId);
+                if (cleaned) {
+                    documentArchive.delete(documentId);
+                } else {
+                    log.warn("保留归档以便启动自愈对账: docId={}", documentId);
+                }
                 throw e;
             }
         } finally {
@@ -361,7 +369,11 @@ public class RagService {
                 log.error("删除文档时归档删除失败，将复位切分签名以便下次启动重新入库: docId={}", documentId);
                 archived.ifPresent(this::resetSignatureQuietly);
             }
-            log.info("文档已删除: docId={}, archiveStatus={}", documentId, archiveStatus);
+            if (archiveStatus == ArchiveStatus.FAILED) {
+                log.warn("文档删除未完成（向量已删、归档保留）: docId={}", documentId);
+            } else {
+                log.info("文档已删除: docId={}, archiveStatus={}", documentId, archiveStatus);
+            }
             return new DeleteResult(documentExisted, archiveStatus);
         } finally {
             activity.releaseServiceWrite(lease);
@@ -384,12 +396,24 @@ public class RagService {
             ArchivedDocument document = documentArchive.find(documentId)
                     .orElseThrow(() -> new IllegalArgumentException("归档文档不存在: " + documentId));
 
+            // 与 upsert / update 对齐：先置空签名再重切。先删后写路径叠加进程崩溃时
+            // catch 不会执行，旧签名会让启动自愈误判“已是最新”而永久跳过。
+            // 失效失败只告警：重切仍可能成功，不能因此提前失败
+            boolean signatureInvalidated = false;
+            try {
+                documentArchive.save(documentId, document.text(), document.metadata(), null);
+                signatureInvalidated = true;
+            } catch (RuntimeException e) {
+                log.warn("重切前失效归档签名失败: docId={}, 原因={}", documentId, e.toString());
+            }
             try {
                 IngestResult result = reindex(documentId, document.text(), document.metadata());
                 markIndexedQuietly(documentId);
                 return result;
             } catch (RuntimeException e) {
-                resetSignatureQuietly(document);
+                if (!signatureInvalidated) {
+                    resetSignatureQuietly(document);
+                }
                 throw e;
             }
         } finally {

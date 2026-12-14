@@ -1,11 +1,13 @@
 package com.smallrag.ragmcp.rag.archive;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -101,6 +103,84 @@ class ArchiveSummaryIndexTest {
         assertThat(reopened.summariesSorted()).singleElement()
                 .extracting(ArchivedDocumentSummary::documentId)
                 .isEqualTo(documentId);
+        assertThat(reopened.persistCount()).isEqualTo(1);
+    }
+
+    @Test
+    void rebuildsIndexWhenEntryDocumentIdIsNull() throws Exception {
+        String documentId = "57575757-5757-4757-8757-575757575757";
+        writeDocument(documentId, "原文", "sig-original");
+        CountingIndex first = new CountingIndex(tempDir);
+        first.ensureLoaded(this::documentFiles, this::readDocument);
+
+        Path indexFile = tempDir.resolve(".archive").resolve("index.json");
+        Map<String, Object> index = readIndexMap(indexFile);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> documents = (Map<String, Object>) index.get("documents");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> entry = new java.util.LinkedHashMap<>(
+                (Map<String, Object>) documents.get(documentId));
+        entry.put("documentId", null);
+        documents.put(documentId, entry);
+        Files.writeString(indexFile, mapper.writeValueAsString(index));
+
+        CountingIndex reopened = new CountingIndex(tempDir);
+        reopened.ensureLoaded(this::documentFiles, this::readDocument);
+
+        // documentId 为 null 的条目会让排序 NPE：必须按损坏索引重建
+        assertThat(reopened.summariesSorted()).singleElement()
+                .extracting(ArchivedDocumentSummary::documentId)
+                .isEqualTo(documentId);
+        assertThat(reopened.persistCount()).isEqualTo(1);
+    }
+
+    @Test
+    void rebuildsIndexWhenEntryIdDoesNotMatchItsKey() throws Exception {
+        String documentId = "58585858-5858-4858-8858-585858585858";
+        String otherId = "59595959-5959-4959-8959-595959595959";
+        writeDocument(documentId, "原文", "sig-original");
+        CountingIndex first = new CountingIndex(tempDir);
+        first.ensureLoaded(this::documentFiles, this::readDocument);
+
+        Path indexFile = tempDir.resolve(".archive").resolve("index.json");
+        Map<String, Object> index = readIndexMap(indexFile);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> documents = (Map<String, Object>) index.get("documents");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> entry = new java.util.LinkedHashMap<>(
+                (Map<String, Object>) documents.get(documentId));
+        entry.put("documentId", otherId);
+        documents.put(documentId, entry);
+        Files.writeString(indexFile, mapper.writeValueAsString(index));
+
+        CountingIndex reopened = new CountingIndex(tempDir);
+        reopened.ensureLoaded(this::documentFiles, this::readDocument);
+
+        // key 与内容错位：inconsistentIds 用 keySet 比较检测不到，必须在加载时拒绝
+        assertThat(reopened.summariesSorted()).singleElement()
+                .extracting(ArchivedDocumentSummary::documentId)
+                .isEqualTo(documentId);
+        assertThat(reopened.persistCount()).isEqualTo(1);
+    }
+
+    @Test
+    void fingerprintDistinguishesSubMillisecondMtimeChange() throws Exception {
+        String documentId = "5a5a5a5a-5a5a-4a5a-8a5a-5a5a5a5a5a5a";
+        writeDocument(documentId, "原文", "sig-original");
+        CountingIndex first = new CountingIndex(tempDir);
+        first.ensureLoaded(this::documentFiles, this::readDocument);
+
+        Path file = tempDir.resolve(documentId + ".json");
+        FileTime nudged = FileTime.from(
+                Files.getLastModifiedTime(file).toInstant().plusNanos(1_000));
+        Files.setLastModifiedTime(file, nudged);
+        Assumptions.assumeTrue(Files.getLastModifiedTime(file).equals(nudged),
+                "文件系统 mtime 精度不足 1µs，跳过");
+
+        CountingIndex reopened = new CountingIndex(tempDir);
+        reopened.ensureLoaded(this::documentFiles, this::readDocument);
+
+        // 毫秒指纹会漏掉 1µs 的同尺寸替换；纳秒指纹必须触发重建
         assertThat(reopened.persistCount()).isEqualTo(1);
     }
 
@@ -268,8 +348,8 @@ class ArchiveSummaryIndexTest {
         mapper.writeValue(file.toFile(), updated);
         index.put(updated, file);
 
-        // 第一次落盘失败：脏标记与待写内容必须保留，下一次 flush 立即重试
-        assertThatThrownBy(index::flush).isInstanceOf(IllegalStateException.class);
+        // 第一次落盘失败（persist 返回 false）：脏标记与待写内容必须保留，下一次 flush 立即重试
+        index.flush();
         index.flush();
 
         assertThat(index.persistCount()).isEqualTo(3);
@@ -387,9 +467,9 @@ class ArchiveSummaryIndexTest {
         }
 
         @Override
-        void persist() {
+        boolean persist() {
             persists++;
-            super.persist();
+            return super.persist();
         }
 
         private int persistCount() {
@@ -409,12 +489,12 @@ class ArchiveSummaryIndexTest {
         }
 
         @Override
-        void persist() {
+        boolean persist() {
             persists++;
             if (persists == 2) {
-                throw new IllegalStateException("模拟落盘失败");
+                return false;
             }
-            super.persist();
+            return super.persist();
         }
 
         private int persistCount() {
@@ -434,12 +514,12 @@ class ArchiveSummaryIndexTest {
         }
 
         @Override
-        void persist() {
+        boolean persist() {
             persists++;
             if (persists == 1) {
                 throw new IllegalStateException("模拟落盘失败");
             }
-            super.persist();
+            return super.persist();
         }
 
         private int persistCount() {

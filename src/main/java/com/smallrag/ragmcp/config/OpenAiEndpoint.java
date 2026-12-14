@@ -53,6 +53,22 @@ final class OpenAiEndpoint {
         if (authority == null || authority.isBlank() || authority.startsWith(":")) {
             return "缺少主机名";
         }
+        // 不用 URI.getPort()：主机名含下划线（Docker Compose 服务名）时 JDK 不解析 server
+        // authority，getPort() 恒为 -1，合法端口会被误判。直接解析冒号后的端口段。
+        String portPart = explicitPort(authority);
+        if (portPart != null) {
+            if (portPart.isEmpty()) {
+                return "端口不能为空";
+            }
+            try {
+                int port = Integer.parseInt(portPart);
+                if (port < 1 || port > 65535) {
+                    return "端口必须在 1..65535 之间，当前为 " + port;
+                }
+            } catch (NumberFormatException e) {
+                return "端口必须是 1..65535 之间的数字: " + portPart;
+            }
+        }
         String path = uri.getPath();
         if (path == null || path.isEmpty()) {
             return "缺少 /v1 路径段";
@@ -64,5 +80,21 @@ final class OpenAiEndpoint {
             return "路径必须以 /v1 段结尾（当前路径: " + path + "）";
         }
         return null;
+    }
+
+    /**
+     * authority 中显式携带的端口段（可能为空串）。
+     *
+     * <p>用户信息里的 {@code :}（{@code user:pass@host}）与 IPv6 字面量
+     * （{@code [::1]}）中的冒号不算端口分隔符。
+     *
+     * @param authority 原始 authority（可能含 userinfo）
+     * @return 端口段原文；没有显式端口时为 null
+     */
+    private static String explicitPort(String authority) {
+        int at = authority.lastIndexOf('@');
+        int bracket = authority.lastIndexOf(']');
+        int colon = authority.lastIndexOf(':');
+        return colon > Math.max(at, bracket) ? authority.substring(colon + 1) : null;
     }
 }

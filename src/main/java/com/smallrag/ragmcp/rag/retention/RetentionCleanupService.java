@@ -131,7 +131,7 @@ public class RetentionCleanupService {
         long ttlSeconds = ttlOverride != null && ttlOverride > 0 ? ttlOverride : retention.getTtlSeconds();
         if (ttlSeconds <= 0) {
             CleanupReport report = new CleanupReport(null, 0, 0, 0, 0, dryRun, false, "TTL 未启用或 <= 0，未执行清理");
-            lastReport.set(report);
+            recordReport(report);
             return report;
         }
 
@@ -144,7 +144,7 @@ public class RetentionCleanupService {
         if (!dryRun && lease.isEmpty()) {
             CleanupReport report = new CleanupReport(cutoff, 0, 0, 0, 0, dryRun, true,
                     "索引活动锁被占用（重建或目录导入进行中），跳过本轮清理");
-            lastReport.set(report);
+            recordReport(report);
             return report;
         }
 
@@ -199,11 +199,11 @@ public class RetentionCleanupService {
 
             CleanupReport report = new CleanupReport(cutoff, scanned, expired, deleted, failed, dryRun, false,
                     dryRun ? "预演完成，未实际删除" : "清理完成");
-            lastReport.set(report);
+            recordReport(report);
             return report;
         } catch (RuntimeException e) {
             // 异常也要更新 lastReport：否则 rag_retention_status 一直显示上一轮成功报告
-            lastReport.set(new CleanupReport(cutoff, 0, 0, 0, 0, dryRun, false,
+            recordReport(new CleanupReport(cutoff, 0, 0, 0, 0, dryRun, false,
                     "清理失败: " + e.getMessage()));
             throw e;
         } finally {
@@ -225,6 +225,21 @@ public class RetentionCleanupService {
         status.put("maxDocumentsPerRun", retention.getMaxDocumentsPerRun());
         status.put("lastRun", lastReport.get());
         return status;
+    }
+
+    /**
+     * 记录最近一次报告：预演不得覆盖真实清理结果。
+     *
+     * <p>预演不持有活动锁，可与真实清理并发；若允许它覆盖，
+     * {@code rag_retention_status.lastRun} 会显示 {@code dryRun=true} 的报告，
+     * 真实删除统计丢失。真实清理（含失败）总是覆盖。
+     */
+    private void recordReport(CleanupReport report) {
+        CleanupReport current = lastReport.get();
+        if (report.dryRun() && current != null && !current.dryRun()) {
+            return;
+        }
+        lastReport.set(report);
     }
 
     private static boolean isExpired(ArchivedDocumentSummary summary, Instant cutoff, boolean deleteArchive) {

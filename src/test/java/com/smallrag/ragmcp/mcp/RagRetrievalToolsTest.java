@@ -44,6 +44,17 @@ class RagRetrievalToolsTest {
     }
 
     @Test
+    void blankQueryIsRejectedWithoutTouchingServices() {
+        // rag_search 返回错误 JSON；rag_query 保持纯文本契约
+        assertThat(tools.ragSearch("   ", null, null, null, null, null))
+                .contains("\"error\"")
+                .contains("query 不能为空");
+        assertThat(tools.ragQuery("", null, null, null)).isEqualTo("查询失败: query 不能为空");
+        assertThat(tools.ragQuery(null, null, null, null)).isEqualTo("查询失败: query 不能为空");
+        verifyNoInteractions(ragService);
+    }
+
+    @Test
     void ragChunksListsDocumentChunks() {
         String json = tools.ragChunks("doc-1", null);
 

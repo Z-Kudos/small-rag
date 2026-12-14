@@ -29,6 +29,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -37,6 +38,7 @@ import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -60,8 +62,8 @@ import java.util.concurrent.TimeUnit;
  * </ul>
  *
  * <p>增量判断：先比 mtime + size，再比 SHA-256；只有内容变化才重新切分。
- * 状态文件丢失时从归档元数据重建；最坏情况是多一次幂等重建。手动删除的文档会留下
- * 墓碑，源文件内容不变时不会被自动重新导入。
+ * 状态文件丢失时只从归档元数据重建文件表：墓碑（手动删除的文档）无法恢复，
+ * 同内容的源文件会因此被重新导入；状态文件完好时墓碑保证不会复活。
  *
  * <p>与重建任务通过 {@link IndexActivityGuard} 互斥：重建运行中不做目录导入，
  * 目录导入运行中也不接受新的重建任务。
@@ -99,6 +101,8 @@ public class SourceSyncService {
     private volatile boolean retryScheduled;
     private volatile boolean pendingScan;
     private volatile boolean pendingForce;
+    /** 已排队的延迟补扫；扫描成功取锁后取消，避免多跑一轮。runLock 保护。 */
+    private ScheduledFuture<?> retryFuture;
     /** 已排队的延迟补扫次数；runLock 保护，扫描成功取锁后清零。 */
     private int retryAttempts;
     private volatile Summary lastRun;
@@ -178,10 +182,17 @@ public class SourceSyncService {
             throw new IllegalStateException(message);
         }
 
-        running = true;
         synchronized (runLock) {
-            // 真正拿到锁后重新允许下一次“延迟补扫”
+            // 与 scheduleScan 的判定同锁：否则“读到 running=true → 本轮结束 → 才写 pendingScan”
+            // 的触发会永远丢失
+            running = true;
+            // 真正拿到锁后重新允许下一次“延迟补扫”，并取消已排队的重试（避免 30s 后多跑一轮）
             retryAttempts = 0;
+            if (retryFuture != null) {
+                retryFuture.cancel(false);
+                retryFuture = null;
+                retryScheduled = false;
+            }
         }
         lastError = null;
         String startedAt = Instant.now().toString();
@@ -194,12 +205,17 @@ public class SourceSyncService {
             lastError = Exceptions.rootMessage(e);
             throw e;
         } finally {
-            running = false;
+            boolean rescan;
+            synchronized (runLock) {
+                running = false;
+                // 与 scheduleScan 的写入同锁：读后清之间不能再插入新的 pendingScan
+                rescan = pendingScan;
+                pendingScan = false;
+            }
             activity.release(lease.get());
             // 保存并恢复调用线程的中断状态：本轮循环里的中断检查不应吞掉调用方（如关停）的中断
             boolean interrupted = Thread.interrupted();
-            if (pendingScan) {
-                pendingScan = false;
+            if (rescan) {
                 scheduleScan("补扫");
             }
             if (interrupted) {
@@ -280,6 +296,8 @@ public class SourceSyncService {
                         }
                     }
                     if (matched == null) {
+                        // 没有对应文件条目就无法写墓碑：下一轮可能被重新导入，至少留下可排查的告警
+                        log.warn("状态中找不到该文档，无法留下墓碑: docId={}", documentId);
                         return;
                     }
                     files.remove(matchedKey);
@@ -461,15 +479,20 @@ public class SourceSyncService {
             retryAttempts++;
         }
         try {
-            scheduler.schedule(() -> {
+            ScheduledFuture<?> scheduled = scheduler.schedule(() -> {
                 synchronized (runLock) {
                     retryScheduled = false;
+                    retryFuture = null;
                 }
                 scheduleScan("延迟补扫", force);
             }, RETRY_DELAY_SECONDS, TimeUnit.SECONDS);
+            synchronized (runLock) {
+                retryFuture = scheduled;
+            }
         } catch (RejectedExecutionException e) {
             synchronized (runLock) {
                 retryScheduled = false;
+                retryFuture = null;
             }
             log.debug("目录导入调度器已关闭，无法延迟重排: {}", e.toString());
         }
@@ -610,23 +633,31 @@ public class SourceSyncService {
             }
         }
 
-        if (sources.isDeleteMissing()) {
-            // 空根保护：根目录“没有任何目录项”才视为疑似挂载失败并跳过该根删除；
-            // 有目录项但没有候选文件是合法清空（用户删光 Markdown），必须正常清理。
-            Map<String, Integer> entriesByRoot = scan.rootEntries();
-            Map<String, Integer> stateByRoot = new LinkedHashMap<>();
-            for (SourceStateStore.FileState state : files.values()) {
-                stateByRoot.merge(state.rootPath(), 1, Integer::sum);
+        // 空根保护：根目录“没有任何目录项”才视为疑似挂载失败；
+        // 有目录项但没有候选文件是合法清空（用户删光 Markdown），必须正常清理。
+        // delete-missing 与墓碑清理共用同一判定：挂载失败时两者都不能丢状态。
+        Map<String, Integer> entriesByRoot = scan.rootEntries();
+        Map<String, Integer> stateByRoot = new LinkedHashMap<>();
+        for (SourceStateStore.FileState state : files.values()) {
+            stateByRoot.merge(state.rootPath(), 1, Integer::sum);
+        }
+        Set<String> rootsWithState = new LinkedHashSet<>(stateByRoot.keySet());
+        for (SourceStateStore.IgnoredFile tombstone : ignored.values()) {
+            rootsWithState.add(tombstone.rootPath());
+        }
+        Set<String> emptyRoots = new HashSet<>();
+        for (String rootPath : rootsWithState) {
+            if (!scannedRoots.contains(rootPath) || partialRoots.contains(rootPath)) {
+                continue;
             }
-            Set<String> emptyRoots = new HashSet<>();
-            for (String rootPath : stateByRoot.keySet()) {
-                if (!scannedRoots.contains(rootPath) || partialRoots.contains(rootPath)) {
-                    continue;
-                }
-                if (entriesByRoot.getOrDefault(rootPath, 0) > 0) {
-                    continue;
-                }
-                emptyRoots.add(rootPath);
+            if (entriesByRoot.getOrDefault(rootPath, 0) > 0) {
+                continue;
+            }
+            emptyRoots.add(rootPath);
+        }
+
+        if (sources.isDeleteMissing()) {
+            for (String rootPath : emptyRoots) {
                 log.warn("源根目录无任何目录项，跳过 delete-missing（可能是挂载失败）: {}", rootPath);
             }
             Iterator<Map.Entry<String, SourceStateStore.FileState>> iterator =
@@ -679,11 +710,13 @@ public class SourceSyncService {
                     !configuredLabels.contains(entry.getValue().root()));
         }
 
-        // 源文件已消失的墓碑可以丢弃；文件重新出现时按新文件导入
+        // 源文件已消失的墓碑可以丢弃；文件重新出现时按新文件导入。
+        // 空根（疑似挂载失败）必须保留墓碑：否则挂载恢复后手动删除的文档会“复活”
         ignored.entrySet().removeIf(entry -> {
             SourceStateStore.IgnoredFile tombstone = entry.getValue();
             return scannedRoots.contains(tombstone.rootPath())
                     && !partialRoots.contains(tombstone.rootPath())
+                    && !emptyRoots.contains(tombstone.rootPath())
                     && !seenKeys.contains(entry.getKey());
         });
 

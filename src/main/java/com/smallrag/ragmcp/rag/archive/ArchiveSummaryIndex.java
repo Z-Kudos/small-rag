@@ -15,6 +15,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -22,7 +24,7 @@ import java.util.function.Supplier;
  * 归档摘要索引（{@code .archive/index.json}）的内存缓存与批量落盘策略。
  *
  * <p>索引只是加速读的缓存：{@link #ensureLoaded} 在索引缺失、版本不符或文件指纹
- * （size+mtime）不一致时从原文文件重建；写操作只更新内存摘要并标记脏，每
+ * （size+mtimeNanos）不一致时从原文文件重建；写操作只更新内存摘要并标记脏，每
  * {@value #FLUSH_INTERVAL} 次写操作或显式 {@link #flush()} 时批量落盘，
  * 避免批量导入 / 重建时每篇文档都全量重写索引（O(N²) 写放大）。
  * 进程在落盘前崩溃也是安全的：下次启动按指纹发现索引陈旧后重建，不丢数据。
@@ -52,7 +54,7 @@ class ArchiveSummaryIndex {
 
     private final ObjectMapper objectMapper;
     private final Path indexFile;
-    private final Runnable persistAction;
+    private final BooleanSupplier persistAction;
     private final Map<String, ArchivedDocumentSummary> summaries = new LinkedHashMap<>();
     private final Map<String, String> fingerprints = new LinkedHashMap<>();
     private boolean loaded;
@@ -75,7 +77,8 @@ class ArchiveSummaryIndex {
      * @param archiveDirectory 归档目录（索引位于其下 {@code .archive/index.json}）
      * @param persistAction 落盘动作；null 表示使用自身 {@link #persist()}
      */
-    ArchiveSummaryIndex(ObjectMapper objectMapper, Path archiveDirectory, Runnable persistAction) {
+    ArchiveSummaryIndex(ObjectMapper objectMapper, Path archiveDirectory,
+            BooleanSupplier persistAction) {
         this.objectMapper = objectMapper;
         this.indexFile = archiveDirectory.resolve(INDEX_DIRECTORY).resolve(INDEX_FILE);
         this.persistAction = persistAction != null ? persistAction : this::persist;
@@ -125,7 +128,8 @@ class ArchiveSummaryIndex {
                 summaries.putAll(rebuilt);
                 fingerprints.clear();
                 fingerprints.putAll(actualFingerprints);
-                persistAction.run();
+                // 落盘失败也保留内存索引：本进程内仍可服务读取，下次启动按指纹重建
+                persistAction.getAsBoolean();
                 log.info("重建归档摘要索引: {} 篇", summaries.size());
             } else {
                 summaries.clear();
@@ -139,6 +143,25 @@ class ArchiveSummaryIndex {
         } finally {
             loading = false;
         }
+    }
+
+    /**
+     * 丢弃内存快照，让下一次 {@link #ensureLoaded} 重新比对磁盘指纹。
+     *
+     * <p>索引加载一次后不再刷新（性能设计），外部新增/删除/替换的归档文件只能靠显式重载
+     * 进入摘要视图。先尝试落盘未写内容：落盘仍失败时保留内存状态，避免丢掉未持久化的更新。
+     */
+    void reload() {
+        if (dirty) {
+            flush();
+            if (dirty) {
+                log.warn("摘要索引仍有未落盘内容，跳过重载: {}", indexFile);
+                return;
+            }
+        }
+        summaries.clear();
+        fingerprints.clear();
+        loaded = false;
     }
 
     /**
@@ -173,7 +196,10 @@ class ArchiveSummaryIndex {
             return;
         }
         // 先落盘再清标记：落盘失败时保留脏状态，下一次 flush 立即重试而不是再等一个间隔
-        persistAction.run();
+        if (!persistAction.getAsBoolean()) {
+            log.warn("归档摘要索引落盘失败，保留脏状态等待下次重试: {}", indexFile);
+            return;
+        }
         dirty = false;
         writesSinceFlush = 0;
     }
@@ -228,9 +254,9 @@ class ArchiveSummaryIndex {
             IndexFile index = objectMapper.readValue(indexFile, IndexFile.class);
             if (index == null || index.version() != INDEX_VERSION || index.documents() == null
                     || index.fingerprints() == null
-                    // 条目集合必须一一对应、摘要非 null：半损坏索引按缺失处理并重建
+                    // 条目集合必须一一对应、摘要语义自洽：半损坏索引按缺失处理并重建
                     || !index.documents().keySet().equals(index.fingerprints().keySet())
-                    || index.documents().values().stream().anyMatch(java.util.Objects::isNull)) {
+                    || !entriesAreValid(index.documents())) {
                 return null;
             }
             return index;
@@ -243,9 +269,12 @@ class ArchiveSummaryIndex {
     /**
      * 全量重写摘要索引（临时文件 + 原子替换）。
      *
-     * <p>写失败只告警：索引可从原文重建，不影响归档数据本身。
+     * <p>写失败只告警并返回 false：索引可从原文重建，不影响归档数据本身；
+     * 调用方据此保留脏状态，下次 flush 立即重试。
+     *
+     * @return true 表示已落盘；false 表示写失败
      */
-    void persist() {
+    boolean persist() {
         Path temporary = null;
         try {
             Files.createDirectories(indexFile.getParent());
@@ -259,8 +288,10 @@ class ArchiveSummaryIndex {
             } catch (AtomicMoveNotSupportedException e) {
                 Files.move(temporary, indexFile, StandardCopyOption.REPLACE_EXISTING);
             }
+            return true;
         } catch (Exception e) {
             log.warn("写入归档摘要索引失败，下次读取将重建: {} ({})", indexFile, e.toString());
+            return false;
         } finally {
             if (temporary != null) {
                 try {
@@ -273,7 +304,29 @@ class ArchiveSummaryIndex {
     }
 
     /**
-     * 每篇归档文件的指纹（size:mtimeMillis）：同 id 内容变更时据此发现索引陈旧。
+     * 摘要条目语义校验：key 必须与内容 id 一致、摘要非 null。
+     *
+     * <p>只校验结构（非 null、keySet 相等）不够：{@code documentId} 为 null 会在排序时 NPE，
+     * key 与内容错位会让 {@code listSummaries} 返回错误 id，而 {@code inconsistentIds}
+     * 用 keySet 比较检测不到。
+     */
+    private static boolean entriesAreValid(Map<String, ArchivedDocumentSummary> documents) {
+        for (Map.Entry<String, ArchivedDocumentSummary> entry : documents.entrySet()) {
+            ArchivedDocumentSummary summary = entry.getValue();
+            if (summary == null || summary.documentId() == null
+                    || !summary.documentId().equals(entry.getKey())
+                    || summary.metadata() == null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 每篇归档文件的指纹（size:mtimeNanos）：同 id 内容变更时据此发现索引陈旧。
+     *
+     * <p>用纳秒而不是毫秒：同尺寸文件在 1ms 内被外部替换（备份恢复、rsync -t 保留 mtime）
+     * 时毫秒精度可能不变，索引会误当缓存有效。
      */
     private static Map<String, String> fingerprintsOf(List<Path> files) {
         Map<String, String> result = new LinkedHashMap<>();
@@ -291,7 +344,7 @@ class ArchiveSummaryIndex {
     private static String fingerprintOf(Path path) {
         try {
             var attrs = Files.readAttributes(path, BasicFileAttributes.class);
-            return attrs.size() + ":" + attrs.lastModifiedTime().toMillis();
+            return attrs.size() + ":" + attrs.lastModifiedTime().to(TimeUnit.NANOSECONDS);
         } catch (IOException e) {
             return "?";
         }

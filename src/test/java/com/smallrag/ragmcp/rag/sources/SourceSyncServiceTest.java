@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -229,6 +230,28 @@ class SourceSyncServiceTest {
 
         assertThat(summary.deleted()).isZero();
         verify(ragService, never()).delete(anyString());
+    }
+
+    @Test
+    void emptyRootKeepsTombstoneSoManuallyDeletedDocumentDoesNotRevive() throws Exception {
+        Path file = write(notes, "a.md", "AAA");
+        assertThat(service.sync(false).indexed()).isEqualTo(1);
+        String documentId = SourceSyncService.documentIdFor("notes", "a.md");
+        service.removeFromState(documentId);
+        // 模拟挂载失败：根目录仍存在但没有任何目录项
+        Files.delete(file);
+        properties.getSources().setDeleteMissing(true);
+
+        service.sync(false);
+
+        // 墓碑只存在于状态文件里：空根时清掉它，挂载恢复后文档会被重新导入
+        assertThat(new SourceStateStore(objectMapper, properties).load().state().ignored())
+                .containsKey("notes::a.md");
+
+        write(notes, "a.md", "AAA");
+        SourceSyncService.Summary restored = service.sync(false);
+        assertThat(restored.indexed()).isZero();
+        assertThat(restored.skipped()).isEqualTo(1);
     }
 
     @Test
@@ -757,6 +780,31 @@ class SourceSyncServiceTest {
             guard.release(lease);
             retrying.shutdown();
         }
+    }
+
+    @Test
+    void successfulSyncCancelsQueuedRetry() {
+        ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
+        java.util.concurrent.ScheduledFuture<?> retry =
+                mock(java.util.concurrent.ScheduledFuture.class);
+        org.mockito.Mockito.doReturn(retry)
+                .when(scheduler).schedule(any(Runnable.class), anyLong(), eq(TimeUnit.SECONDS));
+        SourceSyncService retrying = new SourceSyncService(ragService,
+                new DocumentArchive(objectMapper, properties), properties,
+                new SourceStateStore(objectMapper, properties), guard, scheduler);
+        IndexActivityGuard.Lease lease = guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
+        try {
+            assertThatThrownBy(() -> retrying.sync(false))
+                    .isInstanceOf(IllegalStateException.class);
+        } finally {
+            guard.release(lease);
+        }
+
+        // 取锁失败排了一次 30s 重试；随后成功的一轮必须取消它，避免多跑一轮扫描
+        retrying.sync(false);
+
+        verify(retry).cancel(false);
+        retrying.shutdown();
     }
 
     @Test

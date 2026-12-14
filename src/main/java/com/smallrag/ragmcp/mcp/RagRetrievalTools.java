@@ -51,7 +51,7 @@ public class RagRetrievalTools {
     /**
      * 检索知识库并返回增强上下文（不调用生成模型）。
      *
-     * @param query    自然语言查询
+     * @param query    自然语言查询（必填，不能为空白）
      * @param topK     返回的参考片段数量，缺省使用服务端默认值
      * @param tags     标签过滤（命中任一）；可用 rag_list_tags 查看可用标签
      * @param category 分类过滤（单值）
@@ -64,6 +64,10 @@ public class RagRetrievalTools {
             @McpToolParam(description = "标签列表，命中任一即保留；可用 rag_list_tags 查看可用标签", required = false) List<String> tags,
             @McpToolParam(description = "分类过滤（单值），可用 rag_list_tags 查看", required = false) String category) {
         log.debug("MCP rag_query 调用，query={}, topK={}, tags={}, category={}", query, topK, tags, category);
+        if (query == null || query.isBlank()) {
+            // 纯文本契约：与运行期失败同一前缀，不返回 JSON
+            return "查询失败: query 不能为空";
+        }
         try {
             return ragService.query(query, topK, tags, category);
         } catch (QueryUnavailableException e) {
@@ -78,7 +82,7 @@ public class RagRetrievalTools {
     /**
      * 仅做向量检索，返回命中分块及其相似度，供需要自行控制 prompt 的 Agent 使用。
      *
-     * @param query    自然语言查询
+     * @param query    自然语言查询（必填，不能为空白）
      * @param topK     返回片段数量，缺省使用服务端默认值
      * @param expand   Parent-Child 策略下是否展开为去重后的父块结果
      * @param expandGraph true 时在结果中附加命中片段的结构图（nodes/edges）
@@ -96,6 +100,10 @@ public class RagRetrievalTools {
             @McpToolParam(description = "分类过滤（单值），可用 rag_list_tags 查看", required = false) String category) {
         log.debug("MCP rag_search 调用，query={}, topK={}, expand={}, expandGraph={}, tags={}, category={}",
                 query, topK, expand, expandGraph, tags, category);
+        String invalidQuery = McpToolSupport.requireNonBlank(objectMapper, "query", query);
+        if (invalidQuery != null) {
+            return invalidQuery;
+        }
         return McpToolSupport.call(objectMapper, "检索", () -> {
             try {
                 List<Document> documents = ragService.search(query, topK, !Boolean.FALSE.equals(expand), tags, category);

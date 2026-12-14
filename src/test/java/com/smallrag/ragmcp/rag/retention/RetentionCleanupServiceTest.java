@@ -76,6 +76,21 @@ class RetentionCleanupServiceTest {
     }
 
     @Test
+    void dryRunDoesNotOverwriteLastRealCleanupReport() {
+        when(archive.listSummaries())
+                .thenReturn(List.of(summary("expired", Instant.now().minus(2, ChronoUnit.HOURS))));
+        service.cleanup(false, null);
+
+        // 预演不持锁、可与真实清理并发：状态里的 lastRun 必须仍是真实结果
+        service.cleanup(true, null);
+
+        RetentionCleanupService.CleanupReport last =
+                (RetentionCleanupService.CleanupReport) service.status().get("lastRun");
+        assertThat(last.dryRun()).isFalse();
+        assertThat(last.deleted()).isEqualTo(1);
+    }
+
+    @Test
     void actualCleanupDeletesVectorsArchiveAndSourceState() {
         when(archive.listSummaries())
                 .thenReturn(List.of(summary("expired", Instant.now().minus(2, ChronoUnit.HOURS))));

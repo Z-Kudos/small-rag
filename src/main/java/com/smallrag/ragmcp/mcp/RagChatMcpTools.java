@@ -32,7 +32,7 @@ public class RagChatMcpTools {
      * 基于知识库的多轮对话：先检索相关资料，再由 Chat 模型生成回答。
      *
      * @param sessionId 会话 id，用于延续多轮对话；缺省时服务端生成并在结果中返回
-     * @param question  用户问题
+     * @param question  用户问题（必填，不能为空白）
      * @param topK      检索片段数量，缺省使用服务端默认值
      * @param tags      标签过滤（命中任一）；可用 rag_list_tags 查看可用标签
      * @param category  分类过滤（单值）；可用 rag_list_tags 查看
@@ -47,6 +47,11 @@ public class RagChatMcpTools {
             @McpToolParam(description = "分类过滤（单值），可用 rag_list_tags 查看", required = false) String category) {
         log.debug("MCP rag_chat 调用，sessionId={}, question={}, topK={}, tags={}, category={}",
                 sessionId, question, topK, tags, category);
+        String invalidQuestion = McpToolSupport.requireNonBlank(objectMapper, "question", question);
+        if (invalidQuestion != null) {
+            // 空白问题不能被当成正常对话：否则会返回空库提示答案并占用一个会话 id
+            return invalidQuestion;
+        }
         return McpToolSupport.call(objectMapper, "对话", () -> {
             try {
                 ChatService.ChatResult result = chatService.chat(sessionId, question, topK, tags, category);

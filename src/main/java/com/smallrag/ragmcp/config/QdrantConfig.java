@@ -88,6 +88,12 @@ public class QdrantConfig {
                 throw new IllegalStateException("Qdrant 探活被中断: collection="
                         + properties.getCollectionName(), e);
             } catch (Exception e) {
+                if (Thread.currentThread().isInterrupted()) {
+                    // 与 InterruptedException 分支及 SQLite 探活一致：取消引起的失败
+                    // （如 ExecutionException(CANCELLED)）不能降级成“继续检索”
+                    throw new IllegalStateException("Qdrant 探活被中断: collection="
+                            + properties.getCollectionName(), e);
+                }
                 // 集合不存在 / Qdrant 暂时不可用：不短路，交给真实检索去暴露错误
                 log.debug("Qdrant 探活失败，继续走检索: {}", e.toString());
                 return false;

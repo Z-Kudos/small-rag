@@ -1,0 +1,53 @@
+package com.smallrag.ragmcp.config;
+
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * OpenAI 兼容端点校验：主机、端口与 {@code /v1} 路径段。
+ *
+ * @author zjk
+ */
+class OpenAiEndpointTest {
+
+    @Test
+    void acceptsValidHostsAndPorts() {
+        assertThat(OpenAiEndpoint.problem("http://host/v1")).isNull();
+        assertThat(OpenAiEndpoint.problem("https://host/v1/")).isNull();
+        assertThat(OpenAiEndpoint.problem("http://host:11434/v1")).isNull();
+        // 下划线主机名（Docker Compose 服务名）JDK 不解析为 server authority，端口仍须放行
+        assertThat(OpenAiEndpoint.problem("http://embedding_service:11434/v1")).isNull();
+        assertThat(OpenAiEndpoint.problem("http://[::1]:11434/v1")).isNull();
+        assertThat(OpenAiEndpoint.problem("http://[::1]/v1")).isNull();
+        // userinfo 里的冒号不是端口分隔符
+        assertThat(OpenAiEndpoint.problem("http://user:pass@host/v1")).isNull();
+    }
+
+    @Test
+    void rejectsNonNumericPort() {
+        assertThat(OpenAiEndpoint.problem("http://host:abc/v1"))
+                .contains("端口");
+    }
+
+    @Test
+    void rejectsOutOfRangePort() {
+        assertThat(OpenAiEndpoint.problem("http://host:99999/v1"))
+                .contains("端口");
+        assertThat(OpenAiEndpoint.problem("http://host:0/v1"))
+                .contains("端口");
+    }
+
+    @Test
+    void rejectsEmptyPort() {
+        assertThat(OpenAiEndpoint.problem("http://host:/v1"))
+                .contains("端口");
+    }
+
+    @Test
+    void stillRejectsMissingHostOrPath() {
+        assertThat(OpenAiEndpoint.problem("http://:11434/v1")).contains("主机名");
+        assertThat(OpenAiEndpoint.problem("http://host:11434")).contains("/v1");
+        assertThat(OpenAiEndpoint.problem("host:11434/v1")).contains("//");
+    }
+}

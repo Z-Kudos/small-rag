@@ -58,7 +58,10 @@ public final class LinkResolver {
         //    绝对目标只走上一步的精确匹配与后面的后缀匹配，不得退化为“当前目录 + 目标”。
         if (!normalizedTarget.startsWith("/")
                 && currentSourcePath != null && !currentSourcePath.isBlank()) {
-            String fromCurrentDir = lookupByPath(docIdByPath, join(parentOf(currentSourcePath), target));
+            // docIdByPath 的 key 已 POSIX 规范化：当前路径也必须同口径，
+            // 否则反斜杠路径的父目录会被算成空串
+            String current = normalize(toPosix(currentSourcePath));
+            String fromCurrentDir = lookupByPath(docIdByPath, join(parentOf(current), target));
             if (fromCurrentDir != null) {
                 return Result.single(fromCurrentDir);
             }
@@ -108,12 +111,18 @@ public final class LinkResolver {
         return posix;
     }
 
-    /** 归一化：拆分、去除 . 与 ..、去前导 ./ */
+    /**
+     * 归一化：拆分、去除 . 与 ..、去前导 ./。
+     *
+     * <p>相对路径越界的 {@code ..} 会被保留（{@code ../../a} 不再静默变成 {@code a}）；
+     * 绝对路径的 {@code ..} 在根处钳制，符合 POSIX 语义。
+     */
     public static String normalize(String path) {
         String posix = toPosix(path);
         if (posix.isBlank()) {
             return posix;
         }
+        boolean absolute = posix.startsWith("/");
         String[] segments = posix.split("/");
         Deque<String> stack = new ArrayDeque<>();
         for (String segment : segments) {
@@ -121,14 +130,18 @@ public final class LinkResolver {
                 continue;
             }
             if ("..".equals(segment)) {
-                stack.pollLast();
+                if (!stack.isEmpty() && !"..".equals(stack.peekLast())) {
+                    stack.pollLast();
+                } else if (!absolute) {
+                    // 相对路径保留上跳：丢弃会把越界链接重解释为基目录内路径
+                    stack.addLast("..");
+                }
                 continue;
             }
             stack.addLast(segment);
         }
         String joined = String.join("/", stack);
-        String root = posix.startsWith("/") ? "/" : "";
-        return root + joined;
+        return (absolute ? "/" : "") + joined;
     }
 
     private static String join(String parent, String child) {

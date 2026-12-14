@@ -66,9 +66,9 @@ public class ChatConfig {
     @Bean
     @ConditionalOnProperty(name = "rag.chat.enabled", havingValue = "true")
     public ChatModel chatModel(OpenAIClient client, RagProperties properties) {
+        // 配置校验只在 openAiClient 的装配点执行一次：本 Bean 依赖已校验的客户端，
+        // 重复校验只会让两处逻辑随演进不同步
         RagProperties.Chat chat = properties.getChat();
-        chat.validate();
-
         return OpenAiChatModel.builder()
                 .openAiClient(client)
                 .openAiClientAsync(client.async())

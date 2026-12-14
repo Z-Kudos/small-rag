@@ -90,7 +90,10 @@ class LinkResolverTest {
     @Test
     void normalizesDotSegmentsAndBackslashes() {
         assertThat(LinkResolver.normalize("./a.md")).isEqualTo("a.md");
-        assertThat(LinkResolver.normalize("../a.md")).isEqualTo("a.md");
+        // 越界上跳保留：静默丢弃会把 ../../a 重解释成基目录内的 a
+        assertThat(LinkResolver.normalize("../a.md")).isEqualTo("../a.md");
+        assertThat(LinkResolver.normalize("../../a.md")).isEqualTo("../../a.md");
+        assertThat(LinkResolver.normalize("/../a.md")).isEqualTo("/a.md");
         assertThat(LinkResolver.normalize("a/./b/../c.md")).isEqualTo("a/c.md");
         assertThat(LinkResolver.normalize("a\\b\\c.md")).isEqualTo("a/b/c.md");
     }

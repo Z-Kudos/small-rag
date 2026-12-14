@@ -86,7 +86,13 @@ public final class ChunkGraph {
             }
             String sourcePath = stringField(chunk.metadata(), "source_path");
             if (sourcePath != null && !sourcePath.isBlank()) {
-                docIdByPath.putIfAbsent(LinkResolver.normalize(LinkResolver.toPosix(sourcePath)), docId);
+                String normalizedPath = LinkResolver.normalize(LinkResolver.toPosix(sourcePath));
+                String previous = docIdByPath.putIfAbsent(normalizedPath, docId);
+                if (previous != null && !previous.equals(docId)) {
+                    // 精确路径匹配只会有第一个文档；把冲突显式告警而不是静默丢链接
+                    warnings.add("source_path_duplicate: path=" + normalizedPath
+                            + " docs=[" + previous + ", " + docId + "]");
+                }
             }
             putNode(nodes, chunkDocumentNode(docId, chunk.metadata()));
         }
@@ -705,14 +711,18 @@ public final class ChunkGraph {
         if (full.nodes().stream().anyMatch(n -> n.id().equals(DOCUMENT_PREFIX + trimmed))) {
             return DOCUMENT_PREFIX + trimmed;
         }
-        // heading_path 模糊匹配 section 节点（含 " > "）；section id 以 "|" 分隔各段
-        for (GraphNode node : full.nodes()) {
-            if ("section".equals(node.type())
-                    && node.id().endsWith("|" + trimmed)) {
-                return node.id();
-            }
+        // heading_path 模糊匹配 section 节点（含 " > "）；section id 以 "|" 分隔各段。
+        // 多文档同名标题时返回 null（不猜）：catalog 路径对同一输入会记 heading_ambiguous
+        List<String> sections = full.nodes().stream()
+                .filter(node -> "section".equals(node.type())
+                        && node.id().endsWith("|" + trimmed))
+                .map(GraphNode::id)
+                .distinct()
+                .toList();
+        if (sections.size() > 1) {
+            return null;
         }
-        return null;
+        return sections.isEmpty() ? null : sections.get(0);
     }
 
     private static GraphNode chunkDocumentNode(String docId, Map<String, Object> metadata) {
@@ -815,6 +825,11 @@ public final class ChunkGraph {
         return Optional.empty();
     }
 
+    /**
+     * 读取 links 元数据：JSON 数组（List）原样保留；字符串形态按逗号拆分。
+     *
+     * <p>字符串形态不支持目标本身含逗号（URL / 文件名）：需要时请写入数组形态。
+     */
     static List<String> linksMeta(Map<String, Object> metadata) {
         Object value = metadata.get("links");
         if (value instanceof List<?> list) {

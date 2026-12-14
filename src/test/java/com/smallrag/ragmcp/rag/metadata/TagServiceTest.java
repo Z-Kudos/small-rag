@@ -125,6 +125,31 @@ class TagServiceTest {
     }
 
     @Test
+    void tagFormattingOnlyChangeDoesNotTriggerReindex() {
+        when(archive.find("doc-1")).thenReturn(Optional.of(new ArchivedDocument(
+                "doc-1", "原文", Map.of("tags", "A, B"), null, null)));
+
+        // 同一集合的不同字符串形态（空格差异）不得触发归档重写与全量 Embedding
+        service.setTags("doc-1", "A,B", null);
+
+        verify(ragService, never()).update(anyString(), anyString(), any());
+    }
+
+    @Test
+    void noOpSetTagsDoesNotReindexWhenCatalogFails() {
+        when(archive.find("doc-1")).thenReturn(Optional.of(new ArchivedDocument(
+                "doc-1", "原文", Map.of("tags", "A"), null, null)));
+        when(chunkCatalog.listChunks("doc-1")).thenThrow(new IllegalStateException("catalog down"));
+
+        RagService.IngestResult result = service.setTags("doc-1", null, null);
+
+        // 没有任何字段变化：统计失败只能降级为 0 计数，不能升级成整篇重切
+        verify(ragService, never()).update(anyString(), anyString(), any());
+        assertThat(result.chunkCount()).isZero();
+        assertThat(result.parentCount()).isZero();
+    }
+
+    @Test
     void setTagsHoldsWriteLeaseForTheWholeReadModifyWrite() {
         when(archive.find("doc-1")).thenReturn(Optional.of(new ArchivedDocument(
                 "doc-1", "原文", Map.of(), null, null)));

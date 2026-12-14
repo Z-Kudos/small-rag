@@ -211,11 +211,14 @@ class DocumentReindexer {
     }
 
     /**
-     * 校验文档 id 非空且为规范形式的 UUID。
+     * 校验文档 id 非空且为规范形式（小写）的 UUID。
      *
      * <p>{@link UUID#fromString(String)} 是宽松解析（{@code 1-1-1-1-1} 也会成功），
      * 与 {@link PointIds#parsePointId(String)} 的规范口径对齐：解析后必须能还原成
      * 同一字符串，避免非规范 id 在 Qdrant 与 SQLite 后端表现不一致。
+     *
+     * <p>大小写敏感：documentId 原样参与 point id 生成、payload 过滤与归档文件名，
+     * 大写变体会被当成另一篇文档；point 级工具解析 UUID 后统一为小写，两者必须一致。
      *
      * @param documentId 文档 id
      */
@@ -229,8 +232,8 @@ class DocumentReindexer {
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("documentId 必须是 UUID", e);
         }
-        if (!uuid.toString().equalsIgnoreCase(documentId)) {
-            throw new IllegalArgumentException("documentId 必须是规范的 UUID 形式: " + documentId);
+        if (!uuid.toString().equals(documentId)) {
+            throw new IllegalArgumentException("documentId 必须是规范的 UUID 形式（小写）: " + documentId);
         }
     }
 

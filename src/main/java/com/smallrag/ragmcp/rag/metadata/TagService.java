@@ -64,8 +64,14 @@ public class TagService {
                     // 与 category 一致：清空即删键，不在归档里留空串
                     changed |= metadata.remove(DocumentTags.FIELD_TAGS) != null;
                 } else {
-                    String value = String.join(",", parsed);
-                    changed |= !value.equals(metadata.put(DocumentTags.FIELD_TAGS, value));
+                    // 按集合比较：归档里是 "A, B"、新参数是 "A,B" 时集合相同，
+                    // 不应触发整篇重切与全量 Embedding
+                    Set<String> existing = new LinkedHashSet<>(
+                            DocumentTags.parseTags(metadata.get(DocumentTags.FIELD_TAGS)));
+                    if (!existing.equals(new LinkedHashSet<>(parsed))) {
+                        metadata.put(DocumentTags.FIELD_TAGS, String.join(",", parsed));
+                        changed = true;
+                    }
                 }
             }
             if (category != null) {
@@ -81,7 +87,7 @@ public class TagService {
                     documentId, tags, category, changed);
             if (!changed) {
                 // 无变化不重切：避免无意义的归档重写与全量 Embedding
-                return currentCounts(documentId, archived, metadata);
+                return currentCounts(documentId);
             }
             return ragService.update(documentId, archived.text(), metadata);
         } finally {
@@ -91,10 +97,10 @@ public class TagService {
 
     /**
      * 无变化时的只读统计：从 chunk 目录按类型计数，不触发重切。
-     * 目录不可用时退回重切（保持旧行为，不因统计失败拒绝一次合法更新）。
+     * 目录不可用时只告警并返回 0 计数：本次调用没有字段变化，
+     * 不能因为“统计失败”就把只读意图升级成昂贵的整篇重切。
      */
-    private RagService.IngestResult currentCounts(String documentId, ArchivedDocument archived,
-            Map<String, String> metadata) {
+    private RagService.IngestResult currentCounts(String documentId) {
         try {
             int chunkCount = 0;
             int parentCount = 0;
@@ -107,8 +113,9 @@ public class TagService {
             }
             return new RagService.IngestResult(documentId, chunkCount, parentCount);
         } catch (Exception e) {
-            log.warn("读取 chunk 统计失败，退回重切: docId={}, 原因={}", documentId, e.toString());
-            return ragService.update(documentId, archived.text(), metadata);
+            log.warn("读取 chunk 统计失败，返回 0 计数（未发生变更，不触发重切）: docId={}, 原因={}",
+                    documentId, e.toString());
+            return new RagService.IngestResult(documentId, 0, 0);
         }
     }
 

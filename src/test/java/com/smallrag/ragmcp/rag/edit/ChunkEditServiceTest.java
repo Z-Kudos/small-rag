@@ -65,6 +65,8 @@ class ChunkEditServiceTest {
         ragService = mock(RagService.class);
         sourceSyncService = mock(SourceSyncService.class);
         activity = new IndexActivityGuard();
+        // 归档签名必须与当前签名一致才能编辑；各用例按需覆盖
+        when(ragService.currentSignature()).thenReturn("v0.0.5");
         ChunkCatalog catalog = catalogOf(List.of(
                 new ChunkSummary("p-1", "0123456789ABCDEFGHIJ", Map.of(
                         "doc_id", "doc-1",
@@ -140,13 +142,35 @@ class ChunkEditServiceTest {
 
     @Test
     void editReceiptCarriesCurrentSignature() {
-        archivedWith("0123456789ABCDEFGHIJKLMNOP");
+        archivedWith("0123456789ABCDEFGHIJKLMNOP", "sig-current");
         when(ragService.currentSignature()).thenReturn("sig-current");
 
         String json = service.editChunk("p-2", "XYZ", null);
 
         // 签名只从 RagService 单一入口读取，不在编辑服务里自行计算
         assertThat(json).contains("\"chunkingSignature\":\"sig-current\"");
+    }
+
+    @Test
+    void editRejectsArchiveWrittenUnderAnotherSignature() {
+        archivedWith("0123456789ABCDEFGHIJKLMNOP", "old-signature");
+
+        assertThatThrownBy(() -> service.editChunk("p-2", "XYZ", null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("签名")
+                .hasMessageContaining("rag_update");
+
+        // 定位/写回都不得发生：旧签名下的重切结果与 pointId 不对应
+        verify(ragService, never()).update(anyString(), anyString(), any());
+    }
+
+    @Test
+    void editRejectsArchiveWithMissingSignature() {
+        archivedWith("0123456789ABCDEFGHIJKLMNOP", null);
+
+        assertThatThrownBy(() -> service.editChunk("p-2", "XYZ", null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("签名");
     }
 
     @Test
@@ -159,7 +183,8 @@ class ChunkEditServiceTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("embedding down");
 
-        verify(ragService, never()).currentSignature();
+        verify(ragService).update(eq("doc-1"), anyString(), any());
+        verify(ragService, never()).delete(anyString());
     }
 
     @Test
@@ -268,7 +293,8 @@ class ChunkEditServiceTest {
         assertThatThrownBy(() -> editService.editChunk("p-1", "X", null))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("无法定位");
-        verifyNoInteractions(ragService);
+        // 只读取签名做预检，不得发生任何写回
+        verify(ragService, never()).update(anyString(), anyString(), any());
     }
 
     @Test
@@ -293,7 +319,8 @@ class ChunkEditServiceTest {
         assertThatThrownBy(() -> editService.editChunk("p-2", "X", null))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("定位 chunk 失败");
-        verifyNoInteractions(ragService);
+        // 只读取签名做预检，不得发生任何写回
+        verify(ragService, never()).update(anyString(), anyString(), any());
     }
 
     @Test
@@ -360,7 +387,8 @@ class ChunkEditServiceTest {
         assertThatThrownBy(() -> editService.editChunk("p-1", "X", null))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("定位 chunk 失败");
-        verifyNoInteractions(ragService);
+        // 只读取签名做预检，不得发生任何写回
+        verify(ragService, never()).update(anyString(), anyString(), any());
     }
 
     @Test
@@ -448,10 +476,13 @@ class ChunkEditServiceTest {
     }
 
     private void archivedWith(String text) {
+        archivedWith(text, "v0.0.5");
+    }
+
+    private void archivedWith(String text, String signature) {
         when(archive.find("doc-1")).thenReturn(Optional.of(
-                new ArchivedDocument("doc-1", text, Map.of(), "v0.0.5", null)));
+                new ArchivedDocument("doc-1", text, Map.of(), signature, null)));
         when(ragService.update(anyString(), anyString(), any()))
                 .thenReturn(new RagService.IngestResult("doc-1", 2, 1));
-        when(ragService.currentSignature()).thenReturn("sig");
     }
 }

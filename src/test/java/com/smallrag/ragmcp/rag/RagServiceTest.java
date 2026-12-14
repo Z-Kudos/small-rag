@@ -439,6 +439,42 @@ class RagServiceTest {
     }
 
     @Test
+    void ingestKeepsArchiveWhenRollbackCleanupFails() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        doThrow(new IllegalStateException("qdrant down")).when(vectorStore).add(anyList());
+        doThrow(new IllegalStateException("delete down")).when(vectorStore)
+                .delete(any(Filter.Expression.class));
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        RagService service = newService(vectorStore, properties).archive(archive).build();
+
+        assertThatThrownBy(() -> service.ingest("hello", null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("qdrant down");
+        // 残留片段清不掉时不得删除归档：它是启动自愈对账的唯一来源
+        verify(archive, never()).delete(anyString());
+    }
+
+    @Test
+    void reindexDocumentInvalidatesSignatureBeforeReindexingEvenOnError() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        when(archive.isEnabled()).thenReturn(true);
+        String docId = UUID.randomUUID().toString();
+        String text = "重切失败的正文内容，足够形成分块。";
+        Map<String, String> metadata = Map.of("source", "handbook");
+        stubArchive(archive, new ArchivedDocument(docId, text, metadata, "old-signature", "2026-12-11T00:00:00Z"));
+        // Error 不走 catch(RuntimeException)：只有“重切前先失效签名”能覆盖崩溃窗口
+        doThrow(new OutOfMemoryError("heap exhausted")).when(vectorStore).add(anyList());
+        RagService service = newService(vectorStore, properties).archive(archive).build();
+
+        assertThatThrownBy(() -> service.reindexDocument(docId))
+                .isInstanceOf(OutOfMemoryError.class);
+        verify(archive).save(docId, text, metadata, null);
+    }
+
+    @Test
     void reindexDeletesOldChunksBeforeAddingNewOnes() {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();
@@ -878,6 +914,18 @@ class RagServiceTest {
         // UUID.fromString 是宽松解析（"1-1-1-1-1" 也会成功），但 point id 只接受规范形式；
         // 入口若放行，Qdrant 宽松解析与 SQLite 字面量查询会得到不同结果
         assertThatThrownBy(() -> service.delete("1-1-1-1-1"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("规范的 UUID");
+    }
+
+    @Test
+    void uppercaseUuidIsRejectedToKeepArchiveAndPointIdsConsistent() {
+        RagService service = newService(mock(VectorStore.class), new RagProperties()).build();
+        String uppercase = UUID.randomUUID().toString().toUpperCase(java.util.Locale.ROOT);
+
+        // point 级工具解析 UUID 后统一为小写；文档入口若放行大写，
+        // 同一实体在归档/payload 与 point id 之间会出现两个身份
+        assertThatThrownBy(() -> service.delete(uppercase))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("规范的 UUID");
     }

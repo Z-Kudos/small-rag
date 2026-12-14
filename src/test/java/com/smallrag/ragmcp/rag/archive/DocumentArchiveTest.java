@@ -246,6 +246,55 @@ class DocumentArchiveTest {
     }
 
     @Test
+    void saveRejectsBlankText() {
+        // 空原文写进去后 readDocument 一律拒绝：摘要/列表都看不到，只会留下半文档
+        assertThatThrownBy(() -> archive().save(
+                "66666666-6666-4666-8666-666666666666", "   ", Map.of(), null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("原文不能为空");
+    }
+
+    @Test
+    void markMetadataRejectsNullValue() {
+        DocumentArchive archive = archive();
+        String documentId = "77777777-7777-4777-8777-777777777777";
+        archive.save(documentId, "原文", Map.of(), null);
+
+        // 归档记录会丢弃 null 值：返回 true 是假回执（例如 TTL 防饿死标记）
+        assertThatThrownBy(() -> archive.markMetadata(documentId, "key", null))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void verifyAllReadableFailsWhenArchiveDisabled() throws Exception {
+        Path notADirectory = tempDir.resolve("not-a-directory");
+        Files.writeString(notADirectory, "x");
+        RagProperties properties = new RagProperties();
+        properties.setArchiveDir(notADirectory.toString());
+        DocumentArchive archive = new DocumentArchive(new ObjectMapper(), properties);
+        assertThat(archive.isEnabled()).isFalse();
+
+        // 空列表契约是“全部可读”：禁用时必须显式失败，不能给不可逆操作虚假安全感
+        assertThatThrownBy(archive::verifyAllReadable)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("不可用");
+    }
+
+    @Test
+    void verifyAllReadableReloadsIndexAfterExternalChange() throws Exception {
+        DocumentArchive archive = archive();
+        String documentId = "78787878-7878-4878-8878-787878787878";
+        archive.save(documentId, "原始文本", Map.of(), "sig-1");
+        assertThat(archive.verifyAllReadable()).isEmpty();
+
+        // 外部替换为不可读内容：已加载的索引快照不能掩盖它
+        Path file = tempDir.resolve("documents").resolve(documentId + ".json");
+        Files.writeString(file, "{corrupt");
+
+        assertThat(archive.verifyAllReadable()).containsExactly(documentId);
+    }
+
+    @Test
     void sameIdExternalFileChangeRebuildsStaleIndex() throws Exception {
         DocumentArchive archive = archive();
         String documentId = "88888888-8888-8888-8888-888888888888";
@@ -520,9 +569,9 @@ class DocumentArchiveTest {
         }
 
         @Override
-        void persistIndex() {
+        boolean persistIndex() {
             indexWrites++;
-            super.persistIndex();
+            return super.persistIndex();
         }
 
         @Override

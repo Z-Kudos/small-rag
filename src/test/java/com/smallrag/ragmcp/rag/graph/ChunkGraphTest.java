@@ -93,8 +93,10 @@ class ChunkGraphTest {
 
         assertThat(ChunkGraph.resolveSeed(result, "docA")).isEqualTo("document:docA");
         assertThat(ChunkGraph.resolveSeed(result, "doc:docA")).isEqualTo("document:docA");
-        assertThat(ChunkGraph.resolveSeed(result, "指南 > 安装"))
-                .isEqualTo("section|docA|指南 > 安装");
+        assertThat(ChunkGraph.resolveSeed(result, "指南 > 使用"))
+                .isEqualTo("section|docA|指南 > 使用");
+        // docA/docB 均有“指南 > 安装”：多文档同名标题不猜，返回 null（与 catalog 路径告警一致）
+        assertThat(ChunkGraph.resolveSeed(result, "指南 > 安装")).isNull();
         Optional<ChunkGraph.BuildResult> expanded = ChunkGraph.expand(result, "docA", 1, 100);
         assertThat(expanded).isPresent();
         assertThat(expanded.get().nodes()).hasSizeGreaterThan(1);
@@ -136,6 +138,19 @@ class ChunkGraphTest {
 
         assertThat(result.edges()).filteredOn(edge -> "links_to".equals(edge.type()))
                 .hasSize(1);
+    }
+
+    @Test
+    void duplicateSourcePathIsReportedAsWarning() {
+        ChunkGraph.BuildResult result = ChunkGraph.build(List.of(
+                chunk("c1", "docA", "chunk", null, null, "0", "A 篇", "/data/notes/a.md", null),
+                chunk("c2", "docB", "chunk", null, null, "0", "B 篇", "/data/notes/a.md", null)));
+
+        // 精确路径只能指向一个文档：另一个文档的链接会被静默丢失，必须告警
+        assertThat(result.warnings()).anySatisfy(warning -> {
+            assertThat(warning).startsWith("source_path_duplicate:");
+            assertThat(warning).contains("docA").contains("docB");
+        });
     }
 
     @Test
