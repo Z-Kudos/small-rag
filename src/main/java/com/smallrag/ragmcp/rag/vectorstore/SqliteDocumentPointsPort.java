@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -61,7 +62,15 @@ public class SqliteDocumentPointsPort implements DocumentPointsPort {
                 Set<String> ids = new HashSet<>();
                 try (ResultSet rows = select.executeQuery()) {
                     while (rows.next()) {
-                        ids.add(rows.getString("id"));
+                        Optional<UUID> uuid = PointIds.tryParsePointId(rows.getString("id"));
+                        if (uuid.isEmpty()) {
+                            // 非 UUID 行无法交给 deletePoints：整体回退为先删后写
+                            // （按 doc_id 过滤器能删掉它），避免截断集在写入新片段后失败
+                            log.warn("文档旧片段包含非 UUID point id，回退为先删后写: docId={}, pointId={}",
+                                    docId, rows.getString("id"));
+                            return Optional.empty();
+                        }
+                        ids.add(uuid.get().toString());
                     }
                 }
                 return Optional.of(ids);
@@ -121,9 +130,11 @@ public class SqliteDocumentPointsPort implements DocumentPointsPort {
                 int legacyPoints;
                 try (PreparedStatement legacy = connection.prepareStatement("""
                         DELETE FROM small_rag_chunks
-                        WHERE (chunk_type IS NULL OR chunk_type = '')
-                          AND doc_id IS NOT NULL AND doc_id <> ''
+                        WHERE chunk_type IS NULL
+                          AND doc_id IS NOT NULL
                         """)) {
+                    // 与 Qdrant 的 IsEmpty 语义严格对齐（见 CleanupResult#legacyPoints）：
+                    // 空串不算 empty，因此 chunk_type='' 保留、doc_id='' 视为存在并删除。
                     // 旧版本片段数取 DELETE 的受影响行数（Qdrant 实现是先计数后删除）
                     legacyPoints = legacy.executeUpdate();
                 }

@@ -10,6 +10,7 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
 /**
  * 单个异步重建任务的可变状态与状态机（{@link ReindexListener} 实现）。
@@ -41,6 +42,9 @@ final class ReindexTask implements ReindexListener {
      * 检查点落盘节流：距上次落盘超过这么多毫秒至少落盘一次。
      */
     static final long CHECKPOINT_EVERY_MILLIS = 5_000L;
+
+    /** 终态快照落盘的尝试次数：终态后没有后续事件，失败只能在这里立即重试。 */
+    private static final int TERMINAL_SAVE_ATTEMPTS = 3;
 
     /** 任务状态：唯一字符串来源，服务层与持久化快照共用。 */
     static final String STATUS_QUEUED = "queued";
@@ -79,8 +83,10 @@ final class ReindexTask implements ReindexListener {
     private int failed;
     private String currentDocumentId;
     private long lastProgressAtMillis = System.currentTimeMillis();
+    private final LongSupplier nanoClock;
+    private long lastProgressAtNanos;
     private int pendingCheckpointDocs;
-    private long lastCheckpointAtMillis = System.currentTimeMillis();
+    private long lastCheckpointAtNanos;
     private String finishedAt;
     private String error;
     private boolean terminal;
@@ -96,6 +102,15 @@ final class ReindexTask implements ReindexListener {
 
     ReindexTask(String taskId, String mode, int total, IndexActivityGuard activity,
             ReindexStateStore stateStore, Consumer<ReindexTask> onTerminal) {
+        this(taskId, mode, total, activity, stateStore, onTerminal, System::nanoTime);
+    }
+
+    /**
+     * @param nanoClock 单调时钟来源（测试注入）；只用于持续时间判定，墙钟仍用于对外时间戳
+     */
+    ReindexTask(String taskId, String mode, int total, IndexActivityGuard activity,
+            ReindexStateStore stateStore, Consumer<ReindexTask> onTerminal,
+            LongSupplier nanoClock) {
         this.taskId = taskId;
         this.mode = mode;
         this.total = total;
@@ -104,6 +119,9 @@ final class ReindexTask implements ReindexListener {
         this.writer = new TaskSnapshotWriter(taskId, stateStore);
         this.workers = new TaskWorkerHandle();
         this.onTerminal = onTerminal;
+        this.nanoClock = nanoClock;
+        this.lastProgressAtNanos = nanoClock.getAsLong();
+        this.lastCheckpointAtNanos = nanoClock.getAsLong();
     }
 
     ReindexTask(ReindexStateStore.PersistedTask persisted, IndexActivityGuard activity,
@@ -129,6 +147,9 @@ final class ReindexTask implements ReindexListener {
         this.writer = new TaskSnapshotWriter(taskId, stateStore);
         this.workers = new TaskWorkerHandle();
         this.onTerminal = onTerminal;
+        this.nanoClock = System::nanoTime;
+        this.lastProgressAtNanos = nanoClock.getAsLong();
+        this.lastCheckpointAtNanos = lastProgressAtNanos;
         // 终态任务不可续接：不再加载已完成集合，避免恢复出的历史任务常驻大集合
         if (!terminal && persisted.completedDocumentIds() != null) {
             this.completedDocumentIds.addAll(persisted.completedDocumentIds());
@@ -142,7 +163,7 @@ final class ReindexTask implements ReindexListener {
             if (terminal) {
                 return;
             }
-            lastProgressAtMillis = System.currentTimeMillis();
+            touchProgressLocked();
             stalled = false;
             if (progress.total() > 0) {
                 total = progress.total();
@@ -170,7 +191,8 @@ final class ReindexTask implements ReindexListener {
                         // aborted 字段与 Stage.ABORTED 语义重复：以 stage 为准，只做一致性告警
                         log.warn("ABORTED 阶段的 aborted 标志为 false，按阶段处理: taskId={}", taskId);
                     }
-                    snapshot = markTerminal(STATUS_ABORTED);
+                    // 与 COMPLETED/CANCELLED 一致：看门狗硬超时导致的中止是 failed 而不是 aborted
+                    snapshot = markTerminal(hardTimeoutTriggered ? STATUS_FAILED : STATUS_ABORTED);
                 }
                 case CANCELLED -> snapshot = markTerminal(
                         hardTimeoutTriggered ? STATUS_FAILED : STATUS_CANCELLED);
@@ -203,14 +225,15 @@ final class ReindexTask implements ReindexListener {
                 completedDocumentIds.add(documentId);
             }
             pendingCheckpointDocs++;
-            long now = System.currentTimeMillis();
+            long now = nanoClock.getAsLong();
             // 间隔随已完成数量放大（约 10%）：崩溃最多重做约 10% 或 5 秒进度，
-            // 重做幂等（point id 确定性生成）
+            // 重做幂等（point id 确定性生成）。
+            // 时间节流用单调时钟：墙钟回拨会长期不落盘，向前跳变会虚假触发。
             if (pendingCheckpointDocs >= checkpointInterval()
-                    || now - lastCheckpointAtMillis >= CHECKPOINT_EVERY_MILLIS) {
+                    || now - lastCheckpointAtNanos >= TimeUnit.MILLISECONDS.toNanos(CHECKPOINT_EVERY_MILLIS)) {
                 snapshot = captureLocked();
                 pendingCheckpointDocs = 0;
-                lastCheckpointAtMillis = now;
+                lastCheckpointAtNanos = now;
             }
         }
         savePersisted(snapshot);
@@ -263,7 +286,14 @@ final class ReindexTask implements ReindexListener {
     }
 
     synchronized long idleSeconds() {
-        return Math.max(0, (System.currentTimeMillis() - lastProgressAtMillis) / 1000);
+        // 持续时间只看单调时钟：NTP 跳变不能造成假硬超时或长期不标记停滞
+        return Math.max(0, TimeUnit.NANOSECONDS.toSeconds(nanoClock.getAsLong() - lastProgressAtNanos));
+    }
+
+    /** 刷新进度时间（监视器内调用）：墙钟供展示，单调时钟供持续时间判定。 */
+    private void touchProgressLocked() {
+        lastProgressAtMillis = System.currentTimeMillis();
+        lastProgressAtNanos = nanoClock.getAsLong();
     }
 
     synchronized boolean markStalled() {
@@ -301,6 +331,13 @@ final class ReindexTask implements ReindexListener {
         return STATUS_INTERRUPTED.equals(status);
     }
 
+    /**
+     * 把任务归入可续接的 {@code interrupted} 状态（重启恢复流程）。
+     *
+     * <p>会重置 {@code cancelRequested} 与 {@code hardTimeoutTriggered}：调用方必须
+     * <b>先</b>处理取消 / 撤销意图（{@link #isCancelRequested()}、{@link #isRevoked()}），
+     * 否则已请求取消的任务会被暴露成可续接。
+     */
     void markInterrupted() {
         SequencedSnapshot snapshot;
         synchronized (this) {
@@ -311,7 +348,7 @@ final class ReindexTask implements ReindexListener {
             stalled = false;
             cancelRequested = false;
             hardTimeoutTriggered = false;
-            lastProgressAtMillis = System.currentTimeMillis();
+            touchProgressLocked();
             workers.releaseReferences();
             snapshot = captureLocked();
         }
@@ -338,7 +375,7 @@ final class ReindexTask implements ReindexListener {
             // cancelRequested/revoked 保留不重置：关停前用户已请求的取消意图必须跨重启存活，
             // 否则恢复后会被当作可续接任务重新执行
             hardTimeoutTriggered = false;
-            lastProgressAtMillis = System.currentTimeMillis();
+            touchProgressLocked();
             workers.cancelAndInterrupt();
             snapshot = captureLocked();
         }
@@ -410,7 +447,7 @@ final class ReindexTask implements ReindexListener {
             revoked = false;
             suspendedForRestart = false;
             hardTimeoutTriggered = false;
-            lastProgressAtMillis = System.currentTimeMillis();
+            touchProgressLocked();
             return captureLocked();
         }
     }
@@ -656,10 +693,21 @@ final class ReindexTask implements ReindexListener {
      * 只有真正落盘成功才释放：失败时保留已完成集合与 worker/scope 引用，
      * 避免后续快照写成缺少检查点的空集合。
      *
+     * <p>终态快照额外做有限次立即重试：进入终态后不再有进度事件，错过这次落盘
+     * 就只能等重启时按旧检查点恢复为 interrupted（续接幂等，最多重做一段）。
+     *
      * @param snapshot 监视器外取得的快照，可为 null（快照构建失败）
      */
     void savePersisted(SequencedSnapshot snapshot) {
-        if (writer.save(snapshot)) {
+        if (snapshot == null) {
+            return;
+        }
+        boolean terminalView = TERMINAL_STATUSES.contains(snapshot.persisted().view().status());
+        boolean saved = writer.save(snapshot);
+        for (int attempt = 1; !saved && terminalView && attempt < TERMINAL_SAVE_ATTEMPTS; attempt++) {
+            saved = writer.save(snapshot);
+        }
+        if (saved) {
             releaseTerminalMemory();
         }
     }

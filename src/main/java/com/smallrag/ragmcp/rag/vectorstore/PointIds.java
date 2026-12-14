@@ -20,14 +20,18 @@ public final class PointIds {
     }
 
     /**
-     * 严格解析客户端传入的 point id：必须是规范 UUID 字符串。
+     * 严格解析客户端传入的 point id：必须是 UUID 字符串（大小写不敏感）。
      *
      * <p>JDK 的 {@link UUID#fromString} 是宽松解析（{@code "1-1-1-1-1"} 也会成功），
-     * 直接把结果发给 Qdrant 可能命中与字面量无关的 point，而 SQLite 按字面量查询则不会命中。
+     * 直接把结果发给 Qdrant 可能命中与字面量无关的 point，而 SQLite 按字面量查询则不会命中；
+     * 因此拒绝非 UUID 与省略字段的宽松形式。
+     *
+     * <p>大小写不是错误：大写是同一 UUID 的另一种拼写，返回的 {@link UUID} 由调用方
+     * 以 {@code toString()} 规范化为小写后再访问后端。
      *
      * @param value point id 字符串
      * @return 解析后的 UUID
-     * @throws IllegalArgumentException 为 null、不是 UUID 或不是规范形式（含大小写/补零差异）时
+     * @throws IllegalArgumentException 为 null、不是 UUID 或不是 UUID 的完整形式时
      */
     static UUID parsePointId(String value) {
         if (value == null) {

@@ -53,7 +53,9 @@ import java.util.concurrent.TimeUnit;
  *   <li>取消：{@link #cancel(String)} 为协作式，在下一篇文档开始前生效。</li>
  * </ul>
  *
- * <p>线程模型：每个任务独立线程（daemon），避免卡死的线程占住队列导致后续任务永远排不上。
+ * <p>线程模型：每个任务独立 daemon 线程；同一时刻只允许一个任务（活动锁互斥 + runningTaskId），
+ * 没有排队或调度器，锁被占用时新的提交直接报错。卡死的线程由看门狗撤销写权限，
+ * 并在 join 超时后经宽限期强制释放任务锁，而不是让后续任务排队等待。
  *
  * @author zjk
  */
@@ -271,6 +273,7 @@ public class ReindexTaskService {
      */
     public ReindexTaskView submit(String mode, boolean clearFirst) {
         ensureStateReadable();
+        ensureNotShuttingDown("提交重建任务");
         if (!documentArchive.isEnabled()) {
             throw new IllegalStateException("原始文档归档不可用，无法执行该管理操作");
         }
@@ -426,6 +429,11 @@ public class ReindexTaskService {
                     + config.effectiveRecoveryGraceSeconds(inFlightWriteTimeoutMs())
                     + " 秒），请稍后重试: " + taskId;
         }
+        if (owner.isTerminal()) {
+            // 终态但仍占着锁（例如宽限期释放前的 revoked 任务）：不能提示“正在执行”
+            return "上一个重建任务已结束（status=" + owner.snapshot().status()
+                    + "），可用 rag_task_status 查询或直接重试: " + taskId;
+        }
         return "已有重建任务正在执行，请先用 rag_task_status 查询: " + taskId;
     }
 
@@ -439,6 +447,7 @@ public class ReindexTaskService {
      */
     public ReindexTaskView cancel(String taskId) {
         ensureStateReadable();
+        ensureNotShuttingDown("取消重建任务");
         ReindexTask task = registry.resolve(taskId)
                 .orElseThrow(() -> new IllegalArgumentException("没有可取消的重建任务"));
         if (task.isTerminal()) {
@@ -473,6 +482,20 @@ public class ReindexTaskService {
     public Optional<ReindexTaskView> status(String taskId) {
         ensureStateReadable();
         return registry.resolve(taskId).map(ReindexTask::snapshot);
+    }
+
+    /**
+     * 关停开始后拒绝新的任务生命周期操作：与 {@link #resume(String)} 同一语义，
+     * 避免关停窗口内启动没有看门狗 / 宽限期管理的 worker 或改写快照。
+     *
+     * @param action 操作描述，用于错误文案
+     */
+    private void ensureNotShuttingDown(String action) {
+        synchronized (lifecycleMonitor) {
+            if (shuttingDown) {
+                throw new IllegalStateException("服务正在关闭，无法" + action);
+            }
+        }
     }
 
     /**
@@ -631,7 +654,10 @@ public class ReindexTaskService {
     }
 
     /**
-     * 硬超时：撤销写权限 → 取消在途调用 → 中断线程 → 等退出 → 必要时宽限期后强制释放锁。
+     * 硬超时：撤销写权限 → 取消在途调用 → 中断线程 → 异步确认线程退出 → 必要时宽限期后强制释放锁。
+     *
+     * <p>不在看门狗线程上 {@code join}：单线程调度器一旦阻塞，宽限期释放与状态重载都会被顺延。
+     * 线程退出的确认放到 join 超时后的调度任务里；通常那时线程已退出、锁已由其 finally 释放。
      */
     private void forceTimeout(ReindexTask task, long idleSeconds, RagProperties.Reindex config) {
         if (!registry.isRunning(task.taskId)) {
@@ -645,35 +671,46 @@ public class ReindexTaskService {
                 task.taskId, idleSeconds);
 
         long joinMs = TimeUnit.SECONDS.toMillis(Math.max(1, config.getJoinTimeoutSeconds()));
-        // 等待worker线程真实退出（终态可能先于孤儿清理等收尾工作置位，不能以终态代替线程退出）
-        Thread worker = task.workerThread();
-        boolean exited;
-        if (worker == null) {
-            exited = task.awaitTerminal(joinMs);
-        } else {
-            try {
-                worker.join(joinMs);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-            exited = !worker.isAlive();
-        }
-        if (exited) {
-            releaseLock(task);
-            log.error("重建任务已被看门狗终止: taskId={}", task.taskId);
-            registry.trim();
-            return;
-        }
-
-        long graceSeconds = config.effectiveRecoveryGraceSeconds(inFlightWriteTimeoutMs());
-        long graceMs = TimeUnit.SECONDS.toMillis(graceSeconds);
-        task.markLockReleaseAt(System.currentTimeMillis() + graceMs);
-        log.error("重建工作线程未在 {} 秒内退出，写权限已撤销；{} 秒宽限期后强制释放任务锁: taskId={}",
-                config.getJoinTimeoutSeconds(), graceSeconds, task.taskId);
         try {
-            watchdog.schedule(() -> releaseAfterGrace(task), graceMs, TimeUnit.MILLISECONDS);
+            watchdog.schedule(() -> releaseAfterJoinTimeout(task, config), joinMs,
+                    TimeUnit.MILLISECONDS);
         } catch (RejectedExecutionException e) {
+            // 调度器已关停（关停窗口）：不再等待，直接按宽限期兜底
             releaseAfterGrace(task);
+        }
+    }
+
+    /**
+     * join 超时后的异步检查：线程已退出则确认释放；否则标记宽限期并调度强制释放。
+     *
+     * @param task   已撤销的任务
+     * @param config 看门狗配置
+     */
+    private void releaseAfterJoinTimeout(ReindexTask task, RagProperties.Reindex config) {
+        try {
+            Thread worker = task.workerThread();
+            // 等待 worker 线程真实退出（终态可能先于孤儿清理等收尾工作置位，不能以终态代替线程退出）
+            boolean exited = worker == null ? task.awaitTerminal(1) : !worker.isAlive();
+            if (exited) {
+                if (registry.isRunning(task.taskId)) {
+                    releaseLock(task);
+                    log.error("重建任务已被看门狗终止: taskId={}", task.taskId);
+                    registry.trim();
+                }
+                return;
+            }
+            long graceSeconds = config.effectiveRecoveryGraceSeconds(inFlightWriteTimeoutMs());
+            long graceMs = TimeUnit.SECONDS.toMillis(graceSeconds);
+            task.markLockReleaseAt(System.currentTimeMillis() + graceMs);
+            log.error("重建工作线程未在 {} 秒内退出，写权限已撤销；{} 秒宽限期后强制释放任务锁: taskId={}",
+                    config.getJoinTimeoutSeconds(), graceSeconds, task.taskId);
+            try {
+                watchdog.schedule(() -> releaseAfterGrace(task), graceMs, TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException e) {
+                releaseAfterGrace(task);
+            }
+        } catch (Exception e) {
+            log.warn("重建任务宽限期调度失败: taskId={}, 原因={}", task.taskId, e.toString());
         }
     }
 

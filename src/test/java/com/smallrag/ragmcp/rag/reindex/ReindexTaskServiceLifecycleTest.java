@@ -72,6 +72,48 @@ class ReindexTaskServiceLifecycleTest extends ReindexTaskServiceTestSupport {
     }
 
     @Test
+    void submitAndCancelAfterShutdownAreRejected() {
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
+        service = newService();
+        service.shutdown();
+
+        // 与 resume() 同一拒绝语义：关停后不得再启动无人看门狗的任务或改写快照
+        assertThatThrownBy(() -> service.submit("reindex", false))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("关闭");
+        assertThatThrownBy(() -> service.cancel(null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("关闭");
+        service = null;
+    }
+
+    @Test
+    void busyMessageForTerminalRevokedOwnerSaysFinished() {
+        String taskId = UUID.randomUUID().toString();
+        String now = java.time.Instant.now().toString();
+        stateBackend.save(new ReindexStateStore.PersistedTask(
+                new ReindexTaskService.ReindexTaskView(taskId, "reindex", "failed", 1, 1, 0, 1,
+                        100, null, now, false, true, now, now, false, "看门狗：硬超时", true, null),
+                false, Set.of()));
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
+        IndexActivityGuard.Lease lease =
+                guard.tryAcquire(IndexActivityGuard.reindex(taskId)).orElseThrow();
+        try {
+            service = newService();
+
+            // 终态 + revoked 的 owner 不能再提示“正在执行”（用户会等一个已结束的任务）
+            assertThatThrownBy(() -> service.submit("reindex", false))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("已结束")
+                    .hasMessageContaining("failed");
+        } finally {
+            guard.release(lease);
+        }
+    }
+
+    @Test
     void terminalTaskReleasesCompletedIdsAndWorkerRefs() throws Exception {
         when(archive.isEnabled()).thenReturn(true);
         when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
@@ -268,8 +310,9 @@ class ReindexTaskServiceLifecycleTest extends ReindexTaskServiceTestSupport {
         ReindexTaskService.ReindexTaskView completed = awaitTerminal(submitted.taskId(), 5);
 
         assertThat(completed.status()).isEqualTo("completed");
-        // 初始 1 次 + 每 20 篇检查点 2 次 + 终态 1 次；下界保证检查点真的发生
-        assertThat(countingBackend.saves.get()).isBetween(3, 5);
+        // 初始 1 次 + 每 20 篇检查点 2 次 + 终态 1 次；下界保证检查点真的发生，
+        // 上界远小于逐篇落盘（52），不因一次时间节流或 CI 抖动而越界
+        assertThat(countingBackend.saves.get()).isBetween(3, 10);
     }
 
     @Test

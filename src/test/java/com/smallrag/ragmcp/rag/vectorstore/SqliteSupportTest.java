@@ -42,8 +42,75 @@ class SqliteSupportTest {
             }
         }
 
-        // 只统计 DDL（PRAGMA 不在缓存范围内）：3 张表 + 3 个索引
-        assertThat(executed).filteredOn(sql -> sql.stripLeading().startsWith("CREATE")).hasSize(6);
+        // 只统计 DDL（PRAGMA 不在缓存范围内）：3 张表 + 4 个索引
+        assertThat(executed).filteredOn(sql -> sql.stripLeading().startsWith("CREATE")).hasSize(7);
+    }
+
+    @Test
+    void schemaRecordsVersionAndMigratesLegacyDatabaseInPlace() throws Exception {
+        String dbPath = tempDir.resolve("legacy.sqlite").toString();
+        try (Connection connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + dbPath);
+             Statement statement = connection.createStatement()) {
+            // 旧库：v0 schema（无 heading_path 索引、无 user_version），已有数据必须保留
+            statement.execute("""
+                    CREATE TABLE small_rag_chunks (
+                      id TEXT PRIMARY KEY, content TEXT NOT NULL, metadata TEXT NOT NULL,
+                      embedding BLOB NOT NULL, dimension INTEGER NOT NULL, doc_id TEXT,
+                      chunk_type TEXT, parent_id TEXT, created_at TEXT NOT NULL)""");
+            statement.execute("INSERT INTO small_rag_chunks VALUES"
+                    + " ('id-1', '正文', '{}', x'00000000', 1, 'doc-1', 'chunk', NULL, 'now')");
+            assertThat(pragmaInt(statement, "PRAGMA user_version")).isZero();
+        }
+
+        try (Connection connection = SqliteSupport.open(dbPath);
+             Statement statement = connection.createStatement()) {
+            // 迁移后版本写入，旧数据保留，新索引已建
+            assertThat(pragmaInt(statement, "PRAGMA user_version"))
+                    .isEqualTo(SqliteSupport.SCHEMA_VERSION);
+            try (ResultSet rows = statement.executeQuery("SELECT COUNT(*) FROM small_rag_chunks")) {
+                assertThat(rows.next() ? rows.getInt(1) : -1).isEqualTo(1);
+            }
+            try (ResultSet rows = statement.executeQuery(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_chunks_heading_path'")) {
+                assertThat(rows.next()).isTrue();
+            }
+        }
+    }
+
+    @Test
+    void schemaSkipsDdlWhenDatabaseVersionIsCurrent() throws Exception {
+        String dbPath = tempDir.resolve("current.sqlite").toString();
+        List<String> executed = new ArrayList<>();
+        try (Connection real = java.sql.DriverManager.getConnection("jdbc:sqlite:" + dbPath)) {
+            try (Statement statement = real.createStatement()) {
+                statement.execute("PRAGMA user_version=" + SqliteSupport.SCHEMA_VERSION);
+            }
+            try (Connection recording = recordingConnection(real, executed)) {
+                SqliteSupport.ensureSchema(recording, dbPath);
+            }
+        }
+
+        // 版本已是最新：不得重复执行任何建表/建索引 DDL（未来迁移只在版本落后时执行）
+        assertThat(executed).filteredOn(sql -> sql.stripLeading().startsWith("CREATE")).isEmpty();
+    }
+
+    @Test
+    void headingPathQueryUsesExpressionIndex() throws Exception {
+        String dbPath = tempDir.resolve("smallrag.sqlite").toString();
+        try (Connection connection = SqliteSupport.open(dbPath);
+             Statement statement = connection.createStatement()) {
+            try (ResultSet rows = statement.executeQuery(
+                    "EXPLAIN QUERY PLAN SELECT id, content, metadata FROM small_rag_chunks"
+                            + " WHERE json_valid(metadata)"
+                            + " AND json_extract(metadata, '$.heading_path') = '指南 > 安装'")) {
+                List<String> details = new ArrayList<>();
+                while (rows.next()) {
+                    details.add(rows.getString("detail"));
+                }
+                // Qdrant 对 heading_path 建 keyword 索引；SQLite 后端必须对称，否则每个 section 全表扫描
+                assertThat(details).anyMatch(detail -> detail.contains("idx_chunks_heading_path"));
+            }
+        }
     }
 
     @Test

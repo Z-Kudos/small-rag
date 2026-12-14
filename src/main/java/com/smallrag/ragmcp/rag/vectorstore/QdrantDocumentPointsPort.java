@@ -78,7 +78,18 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                     request -> qdrantClient.scrollAsync(request).get(timeout, TimeUnit.MILLISECONDS),
                     response -> {
                         for (RetrievedPoint point : response.getResultList()) {
-                            ids.add(point.getId().getUuid());
+                            Optional<UUID> uuid = point.getId().hasUuid()
+                                    ? PointIds.tryParsePointId(point.getId().getUuid())
+                                    : Optional.empty();
+                            if (uuid.isEmpty()) {
+                                // numeric / 非规范 point id：deletePoints 只接受 UUID，
+                                // 返回截断集会先写新片段再在删除旧片段时失败。
+                                // 抛出让外层按读取失败处理，回退到“先按 doc_id 删除再写”（过滤器能命中 numeric 点）
+                                throw new IllegalStateException(
+                                        "文档旧片段包含非 UUID point id，回退为先删后写: docId="
+                                                + docId + ", pointIdCase=" + point.getId().getPointIdOptionsCase());
+                            }
+                            ids.add(uuid.get().toString());
                         }
                     });
             if (!completed) {

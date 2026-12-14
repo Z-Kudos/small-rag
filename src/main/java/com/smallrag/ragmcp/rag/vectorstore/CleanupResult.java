@@ -5,8 +5,10 @@ package com.smallrag.ragmcp.rag.vectorstore;
  *
  * @param parentPoints  扫描到的父块 point 数量
  * @param orphanParents 被判定为孤儿（没有对应子块）并删除的父块数量
- * @param legacyPoints  删除的旧版本片段数（缺少 {@code chunk_type} 但有 {@code doc_id}）；
- *                      统计口径由后端决定，并发写入下是近似值而非精确删除数
+ * @param legacyPoints  删除的旧版本片段数：{@code chunk_type} 缺失 / null 且有 {@code doc_id}。
+ *                      两个后端都按 Qdrant {@code IsEmpty} 语义判定：空字符串不算 empty
+ *                      （{@code chunk_type=""} 保留，{@code doc_id=""} 视为存在并删除）。
+ *                      Qdrant 先计数后删除、SQLite 取 DELETE 受影响行数，并发写入下都是近似值
  * @author zjk
  */
 public record CleanupResult(int parentPoints, int orphanParents, int legacyPoints) {

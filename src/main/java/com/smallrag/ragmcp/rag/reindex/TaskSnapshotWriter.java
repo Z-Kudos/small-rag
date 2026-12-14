@@ -41,8 +41,9 @@ final class TaskSnapshotWriter {
      * {@code lastSavedSequence}：保存失败时磁盘仍是更早的状态，后续旧快照不会被误判为“已更新”。
      *
      * @param snapshot 监视器外取得的快照，可为 null（快照构建失败）
-     * @return true 表示落盘成功；false 表示快照为空、已被摘除、序号过期或落盘失败
-     *         （调用方据此保留终态内存，等待后续重试）
+     * @return true 表示落盘成功；false 表示快照为空、已被摘除、序号过期或落盘失败。
+     *         失败时调用方保留终态内存；终态快照由 {@link ReindexTask#savePersisted}
+     *         立即重试，非终态快照靠后续进度事件重写
      */
     boolean save(ReindexTask.SequencedSnapshot snapshot) {
         if (snapshot == null) {

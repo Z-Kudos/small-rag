@@ -248,8 +248,9 @@ class ReindexTaskServiceWatchdogTest extends ReindexTaskServiceTestSupport {
                 assertThat(executions.get()).isEqualTo(1);
                 // 胜者执行期间活动锁必须仍由该任务持有（并发失败者不得释放）
                 assertThat(sharedGuard.isHeldBy(IndexActivityGuard.reindex(taskId))).isTrue();
-                // 看门狗不得被并发失败者致盲：停滞标记须能出现（runningTaskId 未被清除）
-                long stalledDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
+                // 看门狗不得被并发失败者致盲：停滞标记须能出现（runningTaskId 未被清除）。
+                // 阈值放宽到 10 秒只降低 CI 抖动导致的假失败：看门狗若失效永远不会标记，不靠时限区分。
+                long stalledDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
                 boolean stalledSeen = false;
                 while (System.nanoTime() < stalledDeadline && !stalledSeen) {
                     stalledSeen = concurrent.status(taskId).orElseThrow().stalled();

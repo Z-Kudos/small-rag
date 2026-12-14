@@ -358,7 +358,7 @@ class ChunkCatalogTest {
     }
 
     @Test
-    void qdrantCatalogStopsOnRepeatedScrollOffset() {
+    void qdrantCatalogFailsOnRepeatedScrollOffset() {
         QdrantClient client = mock(QdrantClient.class);
         UUID pointId = UUID.randomUUID();
         when(client.scrollAsync(any(ScrollPoints.class))).thenReturn(Futures.immediateFuture(
@@ -368,15 +368,35 @@ class ChunkCatalogTest {
                         .build()));
         QdrantChunkCatalog catalog = new QdrantChunkCatalog(client, new QdrantProperties());
 
-        List<ChunkSummary> result = assertTimeoutPreemptively(Duration.ofSeconds(5),
-                () -> catalog.findByParentId("doc-1#p0"));
-
-        // 重复 offset 必须中止且不得把同一页消费两次（同一 point 只出现一次）
-        assertThat(result).extracting(ChunkSummary::pointId).containsExactly(pointId.toString());
+        // 截断结果不能伪装成完整结果：调用方（图查询 / 标签统计）必须收到读取失败
+        assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> assertThatThrownBy(() -> catalog.findByParentId("doc-1#p0"))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessageContaining("中止枚举"));
     }
 
     @Test
-    void qdrantCatalogStopsOnCyclicScrollOffsets() {
+    void qdrantCatalogSkipsNumericPointIds() {
+        QdrantClient client = mock(QdrantClient.class);
+        UUID pointId = UUID.randomUUID();
+        when(client.scrollAsync(any(ScrollPoints.class))).thenReturn(Futures.immediateFuture(
+                ScrollResponse.newBuilder()
+                        .addResult(RetrievedPoint.newBuilder()
+                                .setId(io.qdrant.client.grpc.Common.PointId.newBuilder().setNum(9))
+                                .putPayload("content", Value.newBuilder().setStringValue("数值 id").build())
+                                .build())
+                        .addResult(qdrantPoint(pointId, "doc-1", "doc-1#p0", null))
+                        .build()));
+        QdrantChunkCatalog catalog = new QdrantChunkCatalog(client, new QdrantProperties());
+
+        // numeric point id 的 getUuid() 是空串：不能产出 pointId 为空的摘要（图节点会指向空 id）
+        assertThat(catalog.findByParentId("doc-1#p0"))
+                .extracting(ChunkSummary::pointId)
+                .containsExactly(pointId.toString());
+    }
+
+    @Test
+    void qdrantCatalogFailsOnCyclicScrollOffsets() {
         QdrantClient client = mock(QdrantClient.class);
         io.qdrant.client.grpc.Common.PointId offsetA = PointIdFactory.id(UUID.randomUUID());
         io.qdrant.client.grpc.Common.PointId offsetB = PointIdFactory.id(UUID.randomUUID());
@@ -398,10 +418,11 @@ class ChunkCatalogTest {
         });
         QdrantChunkCatalog catalog = new QdrantChunkCatalog(client, new QdrantProperties());
 
-        List<ChunkSummary> result = assertTimeoutPreemptively(Duration.ofSeconds(5),
-                () -> catalog.findByParentId("doc-1#p0"));
-
-        assertThat(result).isEmpty();
+        // 环状 offset 与重复 offset 同语义：不得静默返回截断结果
+        assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> assertThatThrownBy(() -> catalog.findByParentId("doc-1#p0"))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessageContaining("中止枚举"));
     }
 
     @Test

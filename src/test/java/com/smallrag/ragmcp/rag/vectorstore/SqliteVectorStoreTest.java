@@ -13,6 +13,7 @@ import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -597,6 +598,152 @@ class SqliteVectorStoreTest {
             executor.shutdownNow();
         }
         assertThat(store.countChunks()).isEqualTo(1);
+    }
+
+    @Test
+    void ensureReadyFailsWhenMetaMissingButStoredVectorsDifferDimension() throws Exception {
+        try (Connection connection = SqliteSupport.open(dbPath)) {
+            insertChunk(connection, "id-1", "d1", "chunk", 8);
+        }
+        SqliteVectorStore store = new SqliteVectorStore(properties(32), TestEmbeddingModels.hashing(32));
+
+        // meta 行缺失时不能只写配置维度：已有异维数据会让检索静默得到 -Infinity 空结果
+        assertThatThrownBy(store::ensureReady)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("维度")
+                .hasMessageContaining("8");
+    }
+
+    @Test
+    void ensureReadyWritesMetaFromMatchingStoredDimension() throws Exception {
+        try (Connection connection = SqliteSupport.open(dbPath)) {
+            insertChunk(connection, "id-1", "d1", "chunk", 32);
+        }
+        SqliteVectorStore store = new SqliteVectorStore(properties(32), TestEmbeddingModels.hashing(32));
+
+        store.ensureReady();
+
+        try (Connection connection = SqliteSupport.open(dbPath);
+             Statement statement = connection.createStatement();
+             java.sql.ResultSet rows = statement.executeQuery(
+                     "SELECT value FROM backend_meta WHERE key = 'dimension'")) {
+            assertThat(rows.next() ? rows.getString(1) : null).isEqualTo("32");
+        }
+    }
+
+    @Test
+    void sqliteDocumentPointsPortFallsBackWhenStoredIdIsNotUuid() throws Exception {
+        try (Connection connection = SqliteSupport.open(dbPath)) {
+            insertChunk(connection, "not-a-uuid", "d1", "child", 3);
+        }
+        SqliteDocumentPointsPort port = new SqliteDocumentPointsPort(dbPath);
+
+        // 非 UUID 行无法交给 deletePoints：整体回退为先删后写（按 doc_id 过滤器能删掉它）
+        assertThat(port.findPointIds("d1")).isEmpty();
+    }
+
+    @Test
+    void sqliteDocumentPointsPortDeleteRollsBackWholeTransactionOnFailure() throws Exception {
+        List<String> ids = new java.util.ArrayList<>();
+        try (Connection connection = SqliteSupport.open(dbPath)) {
+            for (int i = 0; i < 501; i++) {
+                String id = UUID.randomUUID().toString();
+                ids.add(id);
+                insertChunk(connection, id, "d1", "child", 3);
+            }
+            try (Statement statement = connection.createStatement()) {
+                // 第二批（第 501 个 id）失败：没有事务时第一批 500 条已提交
+                statement.execute("CREATE TRIGGER fail_port_delete BEFORE DELETE ON small_rag_chunks"
+                        + " WHEN OLD.id = '" + ids.get(500) + "'"
+                        + " BEGIN SELECT RAISE(ABORT, 'boom'); END");
+            }
+        }
+        SqliteDocumentPointsPort port = new SqliteDocumentPointsPort(dbPath);
+
+        assertThatThrownBy(() -> port.deletePoints(new java.util.LinkedHashSet<>(ids)))
+                .isInstanceOf(IllegalStateException.class);
+        try (Connection connection = SqliteSupport.open(dbPath);
+             Statement statement = connection.createStatement();
+             java.sql.ResultSet rows = statement.executeQuery("SELECT COUNT(*) FROM small_rag_chunks")) {
+            assertThat(rows.next() ? rows.getInt(1) : -1).isEqualTo(501);
+        }
+    }
+
+    @Test
+    void sqliteDocumentPointsPortCleanupRollsBackWholeTransactionOnFailure() throws Exception {
+        try (Connection connection = SqliteSupport.open(dbPath)) {
+            insertChunk(connection, "legacy-1", "d1", null, 3);
+            insertChunk(connection, PointIds.parentPointUuid("orphan").toString(),
+                    "d1", "parent", 3);
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("CREATE TRIGGER fail_orphan_delete BEFORE DELETE ON small_rag_chunks"
+                        + " WHEN OLD.chunk_type = 'parent'"
+                        + " BEGIN SELECT RAISE(ABORT, 'boom'); END");
+            }
+        }
+        SqliteDocumentPointsPort port = new SqliteDocumentPointsPort(dbPath);
+
+        assertThatThrownBy(port::cleanupOrphans).isInstanceOf(IllegalStateException.class);
+
+        // legacy 删除与孤儿删除在同一事务：孤儿失败必须连 legacy 一起回滚
+        try (Connection connection = SqliteSupport.open(dbPath);
+             Statement statement = connection.createStatement();
+             java.sql.ResultSet rows = statement.executeQuery("SELECT COUNT(*) FROM small_rag_chunks")) {
+            assertThat(rows.next() ? rows.getInt(1) : -1).isEqualTo(2);
+        }
+    }
+
+    @Test
+    void cleanupLegacyMatchesQdrantIsEmptySemantics() throws Exception {
+        try (Connection connection = SqliteSupport.open(dbPath)) {
+            insertChunk(connection, "null-type", "d1", null, 3);
+            insertChunk(connection, "empty-type", "d1", "", 3);
+            insertChunk(connection, "empty-doc", "", null, 3);
+            insertChunk(connection, "typed", null, "chunk", 3);
+        }
+        SqliteDocumentPointsPort port = new SqliteDocumentPointsPort(dbPath);
+
+        CleanupResult result = port.cleanupOrphans();
+
+        // 与 Qdrant 的 IsEmpty 对齐：空串不算 empty（chunk_type='' 保留、doc_id='' 视为存在并删除）
+        assertThat(result.legacyPoints()).isEqualTo(2);
+        try (Connection connection = SqliteSupport.open(dbPath);
+             Statement statement = connection.createStatement();
+             java.sql.ResultSet rows = statement.executeQuery(
+                     "SELECT id FROM small_rag_chunks ORDER BY id")) {
+            List<String> remaining = new ArrayList<>();
+            while (rows.next()) {
+                remaining.add(rows.getString(1));
+            }
+            assertThat(remaining).containsExactly("empty-type", "typed");
+        }
+    }
+
+    /** 直接写一行 chunk：绕过 store 的维度校验，用于构造历史/外部数据。 */
+    private static void insertChunk(Connection connection, String id, String docId, String chunkType,
+            int dimension) throws Exception {
+        Map<String, Object> metadata = new java.util.LinkedHashMap<>();
+        if (docId != null) {
+            metadata.put("doc_id", docId);
+        }
+        if (chunkType != null) {
+            metadata.put("chunk_type", chunkType);
+        }
+        try (java.sql.PreparedStatement insert = connection.prepareStatement(
+                "INSERT INTO small_rag_chunks"
+                        + " (id, content, metadata, embedding, dimension, doc_id, chunk_type, parent_id, created_at)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+            insert.setString(1, id);
+            insert.setString(2, "正文 " + id);
+            insert.setString(3, new tools.jackson.databind.ObjectMapper().writeValueAsString(metadata));
+            insert.setBytes(4, SqliteSupport.encodeVector(new float[dimension]));
+            insert.setInt(5, dimension);
+            insert.setString(6, docId);
+            insert.setString(7, chunkType);
+            insert.setString(8, "parent".equals(chunkType) ? "orphan" : null);
+            insert.setString(9, "2026-12-14T00:00:00Z");
+            insert.executeUpdate();
+        }
     }
 
     /**

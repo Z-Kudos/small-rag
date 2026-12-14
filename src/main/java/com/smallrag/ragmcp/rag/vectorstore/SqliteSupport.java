@@ -11,6 +11,7 @@ import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.HashMap;
@@ -29,6 +30,15 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class SqliteSupport {
 
     static final String META_KEY_DIMENSION = "dimension";
+
+    /**
+     * 当前 SQLite schema 版本（{@code PRAGMA user_version}）。
+     *
+     * <p>加列 / 改索引时递增版本并在 {@link #migrateToV1} 之后追加顺序迁移步骤：
+     * 旧库打开时按版本逐级升级，而不是只靠 {@code CREATE ... IF NOT EXISTS}
+     * （后者对已存在的表是空操作，缺列会让后续索引 / INSERT 失败）。
+     */
+    static final int SCHEMA_VERSION = 1;
 
     /** 单条 IN 语句（删除 / 按 id 查询）的 id 数上限：避免超长列表触达 SQLite 变量上限。 */
     static final int SQL_IN_BATCH_SIZE = 500;
@@ -154,38 +164,70 @@ public final class SqliteSupport {
     }
 
     private static void createSchema(Connection connection) throws SQLException {
-        try (Statement statement = connection.createStatement()) {
-            // dimension / created_at 目前只写不读：保留用于诊断与未来按时间排序，避免破坏既有库
-            statement.execute("""
-                    CREATE TABLE IF NOT EXISTS small_rag_chunks (
-                      id          TEXT PRIMARY KEY,
-                      content     TEXT NOT NULL,
-                      metadata    TEXT NOT NULL,
-                      embedding   BLOB NOT NULL,
-                      dimension   INTEGER NOT NULL,
-                      doc_id      TEXT,
-                      chunk_type  TEXT,
-                      parent_id   TEXT,
-                      created_at  TEXT NOT NULL
-                    )
-                    """);
-            statement.execute("CREATE INDEX IF NOT EXISTS idx_chunks_doc_id ON small_rag_chunks(doc_id)");
-            statement.execute("CREATE INDEX IF NOT EXISTS idx_chunks_chunk_type ON small_rag_chunks(chunk_type)");
-            statement.execute("CREATE INDEX IF NOT EXISTS idx_chunks_parent_id ON small_rag_chunks(parent_id)");
-            statement.execute("""
-                    CREATE TABLE IF NOT EXISTS reindex_state (
-                      task_id    TEXT PRIMARY KEY,
-                      payload    TEXT NOT NULL,
-                      updated_at TEXT NOT NULL
-                    )
-                    """);
-            statement.execute("""
-                    CREATE TABLE IF NOT EXISTS backend_meta (
-                      key TEXT PRIMARY KEY,
-                      value TEXT NOT NULL
-                    )
-                    """);
+        int version = readUserVersion(connection);
+        if (version >= SCHEMA_VERSION) {
+            return;
         }
+        try (Statement statement = connection.createStatement()) {
+            if (version < 1) {
+                migrateToV1(statement);
+            }
+            // 版本号最后写：迁移中途失败时不推进版本，下次打开会重试（DDL 本身幂等）
+            statement.execute("PRAGMA user_version=" + SCHEMA_VERSION);
+        }
+    }
+
+    private static int readUserVersion(Connection connection) throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet rows = statement.executeQuery("PRAGMA user_version")) {
+            return rows.next() ? rows.getInt(1) : 0;
+        }
+    }
+
+    /**
+     * v1 基线 schema：三张表 + 四个索引。
+     *
+     * <p>全部使用 {@code IF NOT EXISTS}：v0 旧库（user_version=0）与空库都从这里升级，
+     * 旧库只补缺失的表 / 索引，不动已有数据。
+     */
+    private static void migrateToV1(Statement statement) throws SQLException {
+        // dimension / created_at 目前只写不读：保留用于诊断与未来按时间排序，避免破坏既有库
+        statement.execute("""
+                CREATE TABLE IF NOT EXISTS small_rag_chunks (
+                  id          TEXT PRIMARY KEY,
+                  content     TEXT NOT NULL,
+                  metadata    TEXT NOT NULL,
+                  embedding   BLOB NOT NULL,
+                  dimension   INTEGER NOT NULL,
+                  doc_id      TEXT,
+                  chunk_type  TEXT,
+                  parent_id   TEXT,
+                  created_at  TEXT NOT NULL
+                )
+                """);
+        statement.execute("CREATE INDEX IF NOT EXISTS idx_chunks_doc_id ON small_rag_chunks(doc_id)");
+        statement.execute("CREATE INDEX IF NOT EXISTS idx_chunks_chunk_type ON small_rag_chunks(chunk_type)");
+        statement.execute("CREATE INDEX IF NOT EXISTS idx_chunks_parent_id ON small_rag_chunks(parent_id)");
+        // 与 Qdrant 的 heading_path keyword payload 索引对称：图查询按 section 逐次查找，
+        // 无索引时每次都对全表做 json_valid + json_extract。
+        // 部分索引（WHERE json_valid）与查询条件一致，且损坏 metadata 行不参与索引维护
+        // （否则 json_extract 会在建索引 / 插入坏行时直接报 malformed JSON）
+        statement.execute("CREATE INDEX IF NOT EXISTS idx_chunks_heading_path"
+                + " ON small_rag_chunks(json_extract(metadata, '$.heading_path'))"
+                + " WHERE json_valid(metadata)");
+        statement.execute("""
+                CREATE TABLE IF NOT EXISTS reindex_state (
+                  task_id    TEXT PRIMARY KEY,
+                  payload    TEXT NOT NULL,
+                  updated_at TEXT NOT NULL
+                )
+                """);
+        statement.execute("""
+                CREATE TABLE IF NOT EXISTS backend_meta (
+                  key TEXT PRIMARY KEY,
+                  value TEXT NOT NULL
+                )
+                """);
     }
 
     /**
@@ -292,7 +334,7 @@ public final class SqliteSupport {
      * 零向量或 NaN/∞ 输入同样返回 {@code -Infinity}，而不是 NaN。
      *
      * @param a 向量 a
-     * @param b 向量 b，必须与 a 等长
+     * @param b 向量 b；与 a 不等长时返回 {@code -Infinity}（不可比较），不抛异常
      * @return [-1, 1] 内的相似度，或 {@code -Infinity} 表示不可比较
      */
     public static double cosineSimilarity(float[] a, float[] b) {

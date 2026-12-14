@@ -134,8 +134,10 @@ public class QdrantChunkCatalog implements ChunkCatalog {
                         }
                     });
             if (!completed) {
-                log.warn("scroll offset 重复（循环），停止枚举避免死循环: 集合={}",
-                        properties.getCollectionName());
+                // 与 ChunkCatalog 契约一致：读取失败必须显式失败，不能把截断结果伪装成完整结果
+                // （图查询 / 标签统计会基于不完整数据给出看似正常的结果）
+                throw new IllegalStateException("scroll offset 重复（循环），中止枚举: 集合="
+                        + properties.getCollectionName());
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -149,10 +151,18 @@ public class QdrantChunkCatalog implements ChunkCatalog {
     }
 
     private ChunkSummary toSummary(RetrievedPoint point) {
+        // numeric point id 的 getUuid() 是空串：产出空 pointId 会让图节点 / 编辑目标指向不存在的 id
+        Optional<UUID> pointId = point.getId().hasUuid()
+                ? PointIds.tryParsePointId(point.getId().getUuid())
+                : Optional.empty();
+        if (pointId.isEmpty()) {
+            log.debug("跳过非 UUID point id: case={}", point.getId().getPointIdOptionsCase());
+            return null;
+        }
         Map<String, Value> payload = point.getPayloadMap();
         Value content = payload.get(RagService.CONTENT_FIELD);
         if (content == null || !content.hasStringValue()) {
-            log.debug("跳过无 content 的 point: {}", point.getId().getUuid());
+            log.debug("跳过无 content 的 point: {}", pointId.get());
             return null;
         }
         Map<String, Object> metadata = new HashMap<>();
@@ -162,7 +172,7 @@ public class QdrantChunkCatalog implements ChunkCatalog {
             }
             metadata.put(entry.getKey(), valueToObject(entry.getValue()));
         }
-        return new ChunkSummary(point.getId().getUuid(), content.getStringValue(), metadata);
+        return new ChunkSummary(pointId.get().toString(), content.getStringValue(), metadata);
     }
 
     private static Object valueToObject(Value value) {

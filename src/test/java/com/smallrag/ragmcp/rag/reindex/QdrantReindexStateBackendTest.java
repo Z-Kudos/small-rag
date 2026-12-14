@@ -20,6 +20,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -218,7 +220,11 @@ class QdrantReindexStateBackendTest {
                 .thenReturn(Futures.immediateFuture(okInfo));
         com.google.common.util.concurrent.SettableFuture<ScrollResponse> inFlight =
                 com.google.common.util.concurrent.SettableFuture.create();
-        when(client.scrollAsync(any(ScrollPoints.class))).thenReturn(inFlight);
+        CountDownLatch scrollEntered = new CountDownLatch(1);
+        when(client.scrollAsync(any(ScrollPoints.class))).thenAnswer(invocation -> {
+            scrollEntered.countDown();
+            return inFlight;
+        });
         QdrantProperties properties = new QdrantProperties();
         properties.setCollectionName("small_rag_text");
         properties.setInitTimeoutMs(60_000);
@@ -235,7 +241,8 @@ class QdrantReindexStateBackendTest {
             }
         });
         thread.start();
-        Thread.sleep(300);
+        // 等请求真正进入在途状态再中断，而不是靠 300ms 墙钟猜测线程已启动
+        assertThat(scrollEntered.await(5, TimeUnit.SECONDS)).isTrue();
         thread.interrupt();
         thread.join(5_000);
 

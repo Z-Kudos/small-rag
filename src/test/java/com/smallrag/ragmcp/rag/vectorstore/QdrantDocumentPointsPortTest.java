@@ -78,6 +78,12 @@ class QdrantDocumentPointsPortTest {
             return Futures.immediateFuture(Points.ScrollResponse.newBuilder()
                     .addResult(point(liveParent, "parent", "doc-1#p0"))
                     .addResult(point(orphanParent, "parent", "doc-1#p1"))
+                    // numeric point id：无法参与孤儿判定，必须跳过而不是以非契约异常中断清理
+                    .addResult(RetrievedPoint.newBuilder()
+                            .setId(PointId.newBuilder().setNum(5))
+                            .putPayload("chunk_type", Value.newBuilder().setStringValue("parent").build())
+                            .putPayload("parent_id", Value.newBuilder().setStringValue("doc-1#p2").build())
+                            .build())
                     .addResult(point(UUID.randomUUID(), "child", "doc-1#p0"))
                     .addResult(point(UUID.randomUUID(), "chunk", null))
                     .build());
@@ -147,6 +153,101 @@ class QdrantDocumentPointsPortTest {
         Optional<Set<String>> result = port.findPointIds("doc-1");
 
         assertThat(result).contains(Set.of(pointId.toString()));
+    }
+
+    @Test
+    void findPointIdsFallsBackWhenPointIdIsNumeric() {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        when(client.scrollAsync(any(Points.ScrollPoints.class)))
+                .thenReturn(Futures.immediateFuture(Points.ScrollResponse.newBuilder()
+                        .addResult(RetrievedPoint.newBuilder()
+                                .setId(PointId.newBuilder().setNum(42))
+                                .build())
+                        .build()));
+        QdrantDocumentPointsPort port = new QdrantDocumentPointsPort(client, properties);
+
+        Optional<Set<String>> result = port.findPointIds("doc-1");
+
+        // numeric point id 的 getUuid() 是空串：返回截断集会驱动 deletePoints 抛 IllegalArgumentException，
+        // 必须整体回退为先删后写（按 doc_id 过滤器能删掉 numeric 点）
+        assertThat(result).isEmpty();
+    }
+
+    @Test
+    void fetchParentsSkipsNumericPointIds() {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        UUID parentPointId = PointIds.parentPointUuid("doc-1#p0");
+        when(client.retrieveAsync(anyString(), anyList(), eq(true), eq(true), isNull()))
+                .thenReturn(Futures.immediateFuture(List.of(
+                        RetrievedPoint.newBuilder()
+                                .setId(PointId.newBuilder().setNum(7))
+                                .putPayload("content", Value.newBuilder().setStringValue("数值 id 父块").build())
+                                .build(),
+                        RetrievedPoint.newBuilder()
+                                .setId(PointIdFactory.id(parentPointId))
+                                .putPayload("content", Value.newBuilder().setStringValue("正常父块").build())
+                                .build())));
+        QdrantDocumentPointsPort port = new QdrantDocumentPointsPort(client, properties);
+
+        Map<String, ParentPoint> result = port.fetchParents(Set.of("doc-1#p0"));
+
+        // numeric id 无法映射回 parent_id，跳过而不是产生 null key / 空 pointId
+        assertThat(result).containsOnlyKeys("doc-1#p0");
+        assertThat(result.get("doc-1#p0").pointId()).isEqualTo(parentPointId.toString());
+        assertThat(result.get("doc-1#p0").vector()).isNull();
+    }
+
+    @Test
+    void fetchParentsExtractsDenseVectorForMmr() {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        UUID parentPointId = PointIds.parentPointUuid("doc-1#p0");
+        when(client.retrieveAsync(anyString(), anyList(), eq(true), eq(true), isNull()))
+                .thenReturn(Futures.immediateFuture(List.of(RetrievedPoint.newBuilder()
+                        .setId(PointIdFactory.id(parentPointId))
+                        .putPayload("content", Value.newBuilder().setStringValue("父块").build())
+                        .setVectors(Points.VectorsOutput.newBuilder()
+                                .setVector(Points.VectorOutput.newBuilder()
+                                        .setDense(Points.DenseVector.newBuilder()
+                                                .addData(0.25f).addData(-1.5f))))
+                        .build())));
+        QdrantDocumentPointsPort port = new QdrantDocumentPointsPort(client, properties);
+
+        Map<String, ParentPoint> result = port.fetchParents(Set.of("doc-1#p0"));
+
+        assertThat(result.get("doc-1#p0").vector()).containsExactly(0.25f, -1.5f);
+    }
+
+    @Test
+    void fetchParentsFallsBackToLegacyVectorDataAndRejectsEmpty() {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        UUID withLegacy = PointIds.parentPointUuid("doc-1#p0");
+        UUID empty = PointIds.parentPointUuid("doc-1#p1");
+        when(client.retrieveAsync(anyString(), anyList(), eq(true), eq(true), isNull()))
+                .thenReturn(Futures.immediateFuture(List.of(
+                        RetrievedPoint.newBuilder()
+                                .setId(PointIdFactory.id(withLegacy))
+                                .putPayload("content", Value.newBuilder().setStringValue("旧向量格式").build())
+                                .setVectors(Points.VectorsOutput.newBuilder()
+                                        .setVector(Points.VectorOutput.newBuilder()
+                                                .addData(1f).addData(2f)))
+                                .build(),
+                        RetrievedPoint.newBuilder()
+                                .setId(PointIdFactory.id(empty))
+                                .putPayload("content", Value.newBuilder().setStringValue("空向量").build())
+                                .setVectors(Points.VectorsOutput.newBuilder()
+                                        .setVector(Points.VectorOutput.newBuilder()))
+                                .build())));
+        QdrantDocumentPointsPort port = new QdrantDocumentPointsPort(client, properties);
+
+        Map<String, ParentPoint> result = port.fetchParents(Set.of("doc-1#p0", "doc-1#p1"));
+
+        // 非 dense（旧 unnamed vector）走 getDataList；空数据返回 null 让 MMR 退化而不是空数组
+        assertThat(result.get("doc-1#p0").vector()).containsExactly(1f, 2f);
+        assertThat(result.get("doc-1#p1").vector()).isNull();
     }
 
     @Test

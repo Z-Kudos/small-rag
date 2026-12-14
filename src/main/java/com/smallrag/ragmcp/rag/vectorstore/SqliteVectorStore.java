@@ -369,6 +369,27 @@ public class SqliteVectorStore implements VectorStore {
                 }
             }
         }
+        // meta 行缺失（恢复 / 合并数据库、手工清理）时不能只写配置维度：
+        // 已有异维数据会让 cosineSimilarity 得到 -Infinity 并被全部跳过，维度错误就伪装成“空结果”。
+        // 取 DISTINCT 最多两行：既能看到唯一维度，也能发现数据内本身就有多种维度。
+        List<Integer> storedDimensions = new ArrayList<>();
+        try (Statement statement = connection.createStatement();
+             ResultSet rows = statement.executeQuery(
+                     "SELECT DISTINCT dimension FROM small_rag_chunks LIMIT 2")) {
+            while (rows.next()) {
+                storedDimensions.add(rows.getInt(1));
+            }
+        }
+        if (!storedDimensions.isEmpty()
+                && (storedDimensions.size() > 1 || storedDimensions.get(0) != dimension)) {
+            String stored = storedDimensions.stream()
+                    .map(String::valueOf)
+                    .collect(java.util.stream.Collectors.joining(", "));
+            throw new IllegalStateException(String.format(
+                    "SQLite 向量维度与配置不一致：数据库=%s, rag.vector-store.sqlite.dimension=%d。%n"
+                            + "请让 dimension 与 Embedding 模型一致，或改用新数据库文件 / 重建索引。",
+                    stored, dimension));
+        }
         try (PreparedStatement insert = connection.prepareStatement(
                 "INSERT OR IGNORE INTO backend_meta(key, value) VALUES (?, ?)")) {
             insert.setString(1, SqliteSupport.META_KEY_DIMENSION);
