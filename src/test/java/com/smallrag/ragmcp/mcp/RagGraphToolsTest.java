@@ -76,6 +76,31 @@ class RagGraphToolsTest {
     }
 
     @Test
+    void ragGraphClampsNodeLimit() throws Exception {
+        JsonNode full = objectMapper.readTree(tools.ragGraph("doc:doc-1", 2, Integer.MAX_VALUE));
+        assertThat(full.path("nodes").size()).isGreaterThan(1);
+
+        // 非正数钳到 1，而不是返回空图
+        assertThat(objectMapper.readTree(tools.ragGraph("doc:doc-1", 2, 0)).path("nodes").size())
+                .isEqualTo(1);
+        assertThat(objectMapper.readTree(tools.ragGraph("doc:doc-1", 2, -5)).path("nodes").size())
+                .isEqualTo(1);
+        // 超过硬上限也只按全图返回，不越界
+        assertThat(objectMapper.readTree(tools.ragGraph("doc:doc-1", 2, Integer.MAX_VALUE))
+                .path("nodes").size()).isEqualTo(full.path("nodes").size());
+    }
+
+    @Test
+    void ragGraphExportDefaultsToFullGraphForSmallFixture() throws Exception {
+        JsonNode full = objectMapper.readTree(tools.ragGraphExport(Integer.MAX_VALUE));
+        JsonNode defaulted = objectMapper.readTree(tools.ragGraphExport(null));
+
+        // 夹具远小于默认上限：默认参数不得截断
+        assertThat(defaulted.path("truncated").booleanValue()).isFalse();
+        assertThat(defaulted.path("nodes").size()).isEqualTo(full.path("nodes").size());
+    }
+
+    @Test
     void ragGraphSeedMissReturnsParseableErrorJson() throws Exception {
         String json = tools.ragGraph("doc:不存在的文档-id", 1, null);
 

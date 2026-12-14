@@ -43,7 +43,7 @@ class McpToolSupportTest {
 
     @Test
     void snippetNeverSplitsSurrogatePairAndRejectsNonPositiveLength() {
-        // 5 个 emoji（10 个 char）截到 5：第 5 个 char 是高代理项，必须回退一位
+        // 20 个 emoji（40 个 char）截到 5：第 5 个 char 是高代理项，必须回退一位
         assertThat(McpToolSupport.snippet("😀".repeat(20), 5)).isEqualTo("😀😀…");
         // 混合文本：截断点恰好落在代理对之后，前缀仍是完整码点
         assertThat(McpToolSupport.snippet("😀".repeat(3) + "abcdef", 4)).isEqualTo("😀😀…");

@@ -159,7 +159,6 @@ class TagServiceTest {
                 new ArchivedDocument("doc-1", "原文", stored.get(), null, null)));
         CountDownLatch firstUpdateEntered = new CountDownLatch(1);
         CountDownLatch releaseFirstUpdate = new CountDownLatch(1);
-        CountDownLatch secondAttemptFinished = new CountDownLatch(1);
         when(ragService.update(anyString(), anyString(), any())).thenAnswer(invocation -> {
             @SuppressWarnings("unchecked")
             Map<String, String> metadata = invocation.getArgument(2);
@@ -171,34 +170,25 @@ class TagServiceTest {
             return new RagService.IngestResult("doc-1", 1, 0);
         });
 
-        ExecutorService executor = Executors.newFixedThreadPool(2);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
             Future<?> first = executor.submit(() -> service.setTags("doc-1", "A", null));
             assertThat(firstUpdateEntered.await(5, TimeUnit.SECONDS)).isTrue();
-            Future<?> second = executor.submit(() -> {
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                while (System.nanoTime() < deadline) {
-                    try {
-                        service.setTags("doc-1", null, "ops");
-                        secondAttemptFinished.countDown();
-                        return;
-                    } catch (IllegalStateException busy) {
-                        // 写租约被第一个请求持有：等待后重试，不得用陈旧快照覆盖
-                        secondAttemptFinished.countDown();
-                        Thread.onSpinWait();
-                    }
-                }
-                throw new AssertionError("等待写租约超时");
-            });
-            // 第二次尝试先读完快照（旧实现）或被租约拒绝（新实现），再放行第一次写入
-            assertThat(secondAttemptFinished.await(5, TimeUnit.SECONDS)).isTrue();
+
+            // 租约被第一个请求持有：第二个请求必须快速失败，而不是用旧快照覆盖
+            assertThatThrownBy(() -> service.setTags("doc-1", null, "ops"))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("索引活动进行中");
+
             releaseFirstUpdate.countDown();
             first.get(5, TimeUnit.SECONDS);
-            second.get(5, TimeUnit.SECONDS);
         } finally {
+            releaseFirstUpdate.countDown();
             executor.shutdownNow();
         }
 
+        // 租约释放后串行重试：基于第一次写入后的最新归档合并，而不是丢失先写者
+        service.setTags("doc-1", null, "ops");
         assertThat(stored.get())
                 .as("并发写入必须串行合并，而不是后写者覆盖先写者")
                 .containsEntry("tags", "A")

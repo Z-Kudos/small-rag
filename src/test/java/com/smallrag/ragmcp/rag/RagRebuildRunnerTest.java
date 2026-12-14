@@ -135,8 +135,26 @@ class RagRebuildRunnerTest {
         ArchivedDocument second = archived("第二篇文章", "b");
         stubArchive(archive, first, second);
         List<ReindexProgress> events = new ArrayList<>();
+        List<String> lifecycle = new ArrayList<>();
+        ReindexListener listener = new ReindexListener() {
+            @Override
+            public void onProgress(ReindexProgress progress) {
+                events.add(progress);
+                lifecycle.add("stage:" + progress.stage());
+            }
 
-        RagService.RebuildResult result = runner().reindexArchived(true, events::add);
+            @Override
+            public void onCleared() {
+                lifecycle.add("cleared");
+            }
+
+            @Override
+            public void onDocumentFinished(String documentId, boolean success) {
+                lifecycle.add((success ? "done:" : "failed:") + documentId);
+            }
+        };
+
+        RagService.RebuildResult result = runner().reindexArchived(true, listener);
 
         assertThat(result.succeeded()).isEqualTo(2);
         assertThat(events.getFirst().stage()).isEqualTo(ReindexProgress.Stage.CLEARING);
@@ -148,6 +166,35 @@ class RagRebuildRunnerTest {
         assertThat(events).anyMatch(progress -> progress.stage() == ReindexProgress.Stage.REINDEXING
                 && progress.processed() == 2
                 && progress.succeeded() == 2);
+        // 续接检查点：清空完成回调必须恰好一次且发生在 CLEARING 之后；成功文档带 success=true
+        assertThat(lifecycle).filteredOn(entry -> entry.equals("cleared")).hasSize(1);
+        assertThat(lifecycle.indexOf("cleared"))
+                .isGreaterThan(lifecycle.indexOf("stage:" + ReindexProgress.Stage.CLEARING));
+        assertThat(lifecycle).contains("done:" + first.documentId(), "done:" + second.documentId());
+    }
+
+    @Test
+    void rebuildReportsFailedDocumentWithSuccessFalse() {
+        ArchivedDocument document = archived("第一篇文章", "a");
+        stubArchive(archive, document);
+        doThrow(new IllegalStateException("write failed")).when(vectorStore).add(anyList());
+        List<String> finished = new ArrayList<>();
+        ReindexListener listener = new ReindexListener() {
+            @Override
+            public void onProgress(ReindexProgress progress) {
+            }
+
+            @Override
+            public void onDocumentFinished(String documentId, boolean success) {
+                finished.add(documentId + "=" + success);
+            }
+        };
+
+        RagService.RebuildResult result = runner().reindexArchived(false, listener);
+
+        // 失败文档的完成回调是续接检查点的依据：被删掉时重启会把失败文档当未处理
+        assertThat(result.failed()).isEqualTo(1);
+        assertThat(finished).containsExactly(document.documentId() + "=false");
     }
 
     @Test
@@ -222,16 +269,16 @@ class RagRebuildRunnerTest {
 
             @Override
             public void onDocumentFinished(String documentId, boolean success) {
-                finished.add(documentId);
+                finished.add(documentId + "=" + success);
             }
         };
 
         RagService.RebuildResult result = runner().reindexArchived(
                 false, listener, Set.of(first.documentId()));
 
-        // 跳过的文档计入成功，但不再写入、不再触发完成回调
+        // 跳过的文档计入成功，但不再写入、不再触发完成回调；写过的文档必须标记 success=true
         assertThat(result.succeeded()).isEqualTo(2);
-        assertThat(finished).containsExactly(second.documentId());
+        assertThat(finished).containsExactly(second.documentId() + "=true");
         assertThat(events.getLast().stage()).isEqualTo(ReindexProgress.Stage.COMPLETED);
         assertThat(events.getLast().processed()).isEqualTo(2);
         verify(vectorStore, times(1)).add(anyList());

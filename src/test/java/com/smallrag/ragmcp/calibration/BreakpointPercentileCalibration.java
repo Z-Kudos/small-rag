@@ -55,6 +55,9 @@ class BreakpointPercentileCalibration {
     private static final String MODEL = System.getenv().getOrDefault("EMBEDDING_MODEL", "qwen3-embedding-0.6b");
     private static final String API_KEY = System.getenv().getOrDefault("EMBEDDING_API_KEY", "local");
 
+    /** 语料相对仓库根解析：从子目录或 IDE 运行时也能给出可操作的绝对路径错误。 */
+    private static final Path REPOSITORY_ROOT = Path.of("").toAbsolutePath();
+
     private static final List<String> CORPUS_FILES = List.of(
             "README.md",
             "AGENTS.md",
@@ -63,18 +66,25 @@ class BreakpointPercentileCalibration {
 
     private static final double[] PERCENTILES = {0d, 0.1d, 0.15d, 0.2d, 0.25d, 0.3d, 0.4d, 0.5d};
 
+    private static String readCorpus(String name) {
+        Path path = REPOSITORY_ROOT.resolve(name);
+        if (!Files.isRegularFile(path)) {
+            throw new IllegalStateException(
+                    "语料文件不存在: " + path + "（校准需要在仓库根目录运行）");
+        }
+        try {
+            return name + "\n" + Files.readString(path, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new IllegalStateException("读取语料失败: " + path, e);
+        }
+    }
+
     @Test
     @EnabledIfSystemProperty(named = "calibrate", matches = "true")
     void calibrateBreakpointPercentileOnRealCorpus() throws Exception {
         EmbeddingModel model = localOpenAiEmbeddingModel();
         List<String> documents = CORPUS_FILES.stream()
-                .map(name -> {
-                    try {
-                        return name + "\n" + Files.readString(Path.of(name), StandardCharsets.UTF_8);
-                    } catch (Exception e) {
-                        throw new IllegalStateException("读取语料失败: " + name, e);
-                    }
-                })
+                .map(BreakpointPercentileCalibration::readCorpus)
                 .toList();
         long totalWeight = (long) documents.stream().mapToDouble(TextWeights::weight).sum();
         System.out.printf(Locale.ROOT, "语料: %d 篇, 总量 %d 全宽字符当量%n", documents.size(), totalWeight);
@@ -83,6 +93,7 @@ class BreakpointPercentileCalibration {
 
         // 直接读取生产默认值：默认配置变化时校准结论不会悄悄过期
         RagProperties defaults = new RagProperties();
+        double absoluteThreshold = defaults.getChunking().getSemantic().getSimilarityThreshold();
         for (double percentile : PERCENTILES) {
             List<Double> weights = new ArrayList<>();
             int oversized = 0;
@@ -115,7 +126,7 @@ class BreakpointPercentileCalibration {
             double p90 = percentile90(weights);
             double max = weights.getLast();
             String label = percentile == 0d
-                    ? "0(绝对0.75)"
+                    ? String.format(Locale.ROOT, "0(绝对%.2f)", absoluteThreshold)
                     : String.format(Locale.ROOT, "%.2f", percentile);
             System.out.printf(Locale.ROOT, "%-14s %8d %10.0f %10.1f %10.1f %10.1f %12d%n",
                     label, weights.size(), mean, median, p90, max, oversized);

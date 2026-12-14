@@ -310,7 +310,8 @@ class QdrantConfigTest {
         // 两次 ensure 只建一次：过滤字段（含 tags 数组字段与 category）统一用 keyword 索引
         ArgumentCaptor<String> fields = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<PayloadSchemaType> types = ArgumentCaptor.forClass(PayloadSchemaType.class);
-        verify(client, times(6)).createPayloadIndexAsync(eq(COLLECTION), fields.capture(),
+        verify(client, times(QdrantCollectionManager.PAYLOAD_INDEX_FIELDS.size()))
+                .createPayloadIndexAsync(eq(COLLECTION), fields.capture(),
                 types.capture(), any(), any(), any(), any());
         assertThat(fields.getAllValues())
                 .containsExactlyElementsOf(QdrantCollectionManager.PAYLOAD_INDEX_FIELDS);
@@ -333,7 +334,8 @@ class QdrantConfigTest {
 
         // 已存在的索引是幂等 no-op：不得让启动失败
         assertThatCode(manager::ensure).doesNotThrowAnyException();
-        verify(client, times(6)).createPayloadIndexAsync(anyString(), anyString(),
+        verify(client, times(QdrantCollectionManager.PAYLOAD_INDEX_FIELDS.size()))
+                .createPayloadIndexAsync(anyString(), anyString(),
                 any(PayloadSchemaType.class), any(), any(), any(), any());
     }
 

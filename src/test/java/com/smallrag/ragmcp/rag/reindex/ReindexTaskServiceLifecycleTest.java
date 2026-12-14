@@ -231,8 +231,9 @@ class ReindexTaskServiceLifecycleTest extends ReindexTaskServiceTestSupport {
         service.shutdown();
         long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
 
-        // 无 worker 的 interrupted 任务不应空等 awaitTerminal 的 2 秒（阈值高于 2s 就失去区分度）
-        assertThat(elapsedMillis).isLessThan(1_500);
+        // 无 worker 的 interrupted 任务不应空等 awaitTerminal：回退路径一旦等待就会耗尽
+        // 整个 SHUTDOWN_WAIT_MS 超时，因此以该常量（而不是魔法数字）作为区分阈值
+        assertThat(elapsedMillis).isLessThan(ReindexTaskService.SHUTDOWN_WAIT_MS);
         service = null;
     }
 

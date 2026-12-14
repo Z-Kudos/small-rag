@@ -17,8 +17,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * SQLite 后端的应用上下文冒烟测试：rag.vector-store.type=sqlite 时
  * 装配、schema 创建与启动校验成立，且不依赖任何外部服务。
  *
- * <p>只验证上下文装配，不做写入；维度两处显式设为 8，避免 embedding 维度与
- * SQLite schema 维度不一致的“假可用”配置。
+ * <p>只验证上下文装配，不做写入；两处维度显式设为 8 只保证两个后端配置来源一致
+ * （覆盖 EMBEDDING_DIMENSION 回退 QDRANT_DIMENSION 的路径），并不代表 Embedding
+ * 模型输出维度与 SQLite schema 一致。
  *
  * @author zjk
  */

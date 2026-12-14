@@ -33,8 +33,9 @@ import static org.assertj.core.api.Assertions.within;
  *
  * <p>不依赖 Qdrant / Embedding 服务：用 {@link SimpleVectorStore} 与
  * 基于 token 哈希的 {@link EmbeddingModel} 跑通“入库 → 切分 → 向量化 →
- * 检索 → 文档级指标”。指标用于回归切分/检索/MMR 行为，不代表真实语义模型的效果；
- * 真实语料评测需另行接入 Embedding 服务。
+ * 检索 → 文档级指标”。指标用于回归切分/检索行为（纯相关排序；MMR 多样性由
+ * RagSearchServiceTest 覆盖），不代表真实语义模型的效果；真实语料评测需另行接入
+ * Embedding 服务。
  *
  * @author zjk
  */
@@ -54,7 +55,7 @@ class RagPipelineEvaluationTest {
 
     @Test
     void retrievesEveryTopicWithPerfectMetrics() {
-        EvalContext context = context(1.0d);
+        EvalContext context = context();
 
         List<Double> hits = new ArrayList<>();
         List<Double> rrs = new ArrayList<>();
@@ -75,7 +76,7 @@ class RagPipelineEvaluationTest {
 
     @Test
     void queryReturnsContextFromTheRelevantDocument() {
-        EvalContext context = context(1.0d);
+        EvalContext context = context();
 
         String answer = context.service().query(
                 "How does IndexActivityGuard serialize indexing in a single instance?", 3);
@@ -86,9 +87,9 @@ class RagPipelineEvaluationTest {
 
     @Test
     void relevanceRankingKeepsTheRelevantDocumentFirst() {
-        // 只证明相关性排序（MMR 第一轮选择数学上等于最高相关项）；
+        // 纯相关排序（λ=1，MMR 关闭）：只证明最相关文档排在首位；
         // MMR 的多样性选择由 RagSearchServiceTest 覆盖
-        EvalContext context = context(1.0d);
+        EvalContext context = context();
         String expectedDocId = context.docIds().get("chunking");
 
         List<Document> hits = context.service().search(
@@ -99,13 +100,14 @@ class RagPipelineEvaluationTest {
         assertThat(hits.getFirst().getMetadata().get("doc_id")).isEqualTo(expectedDocId);
     }
 
-    private EvalContext context(double mmrLambda) {
+    private EvalContext context() {
         RagProperties properties = new RagProperties();
         properties.setArchiveDir(tempDir.resolve("archive").toString());
         properties.setMinScore(0d);
         properties.setMaxContextChars(MAX_CONTEXT_CHARS);
         properties.setMaxChunkChars(MAX_CHUNK_CHARS);
-        properties.setMmrLambda(mmrLambda);
+        // 评测只覆盖纯相关排序；MMR 开启后的多样性行为不在本评测的声明范围内
+        properties.setMmrLambda(1.0d);
         properties.setChunkSize(CHUNK_SIZE);
         properties.setChunkOverlap(CHUNK_OVERLAP);
         properties.getChunking().setStrategy(ChunkingStrategy.RECURSIVE);
@@ -119,10 +121,14 @@ class RagPipelineEvaluationTest {
                 chunkingService, archive, new FakeDocumentPointsPort(), embeddingModel, new IndexActivityGuard());
 
         Map<String, String> docIds = new LinkedHashMap<>();
+        int totalChunks = 0;
         for (Map.Entry<String, String> doc : corpus().entrySet()) {
             RagService.IngestResult result = service.ingest(doc.getValue(), Map.of("topic", doc.getKey()));
             docIds.put(doc.getKey(), result.documentId());
+            totalChunks += result.chunkCount();
         }
+        // 前提守卫：每篇语料必须切成多块，否则多块检索/去重路径不再被执行而指标仍是满分
+        assertThat(totalChunks).isGreaterThan(corpus().size());
         return new EvalContext(service, docIds, queries());
     }
 

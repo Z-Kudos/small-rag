@@ -57,8 +57,6 @@ class RagQdrantContainerIT {
 
     private static final String COLLECTION = "small_rag_it";
     private static final int DIMENSION = 32;
-    /** 钉版镜像的唯一来源；本地可用 -Dsmallrag.qdrant.image / SMALL_RAG_QDRANT_IMAGE 覆盖。 */
-    private static final String DEFAULT_QDRANT_IMAGE = pinnedQdrantImage();
 
     private static GenericContainer<?> qdrant;
     private static QdrantClient client;
@@ -74,8 +72,14 @@ class RagQdrantContainerIT {
     static void startQdrant() throws Exception {
         // 默认按 digest 钉版保证可复现；本地镜像可用 -Dsmallrag.qdrant.image 或
         // SMALL_RAG_QDRANT_IMAGE 覆盖（如 qdrant/qdrant:latest）。
-        String image = System.getProperty("smallrag.qdrant.image",
-                System.getenv().getOrDefault("SMALL_RAG_QDRANT_IMAGE", DEFAULT_QDRANT_IMAGE));
+        // 懒解析：静态初始化会在覆盖参数生效前就读取钉版文件（工作目录不对时直接初始化失败）。
+        String image = System.getProperty("smallrag.qdrant.image");
+        if (image == null) {
+            image = System.getenv("SMALL_RAG_QDRANT_IMAGE");
+        }
+        if (image == null) {
+            image = pinnedQdrantImage();
+        }
         qdrant = new GenericContainer<>(DockerImageName.parse(image))
                 .withExposedPorts(6333, 6334)
                 .waitingFor(Wait.forHttp("/readyz").forPort(6333)

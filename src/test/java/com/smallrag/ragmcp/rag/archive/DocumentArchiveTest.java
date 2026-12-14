@@ -114,14 +114,11 @@ class DocumentArchiveTest {
         assertThat(reopenedWithIndex.listSummaries()).hasSize(2);
 
         archive.markIndexed(firstId, "signature-2");
-        assertThat(archive.listSummaries().stream()
-                .anyMatch(summary -> summary.documentId().equals(firstId)))
-                .as("守卫：firstId 摘要必须存在").isTrue();
-        assertThat(archive.listSummaries()).anySatisfy(summary -> {
-            if (summary.documentId().equals(firstId)) {
-                assertThat(summary.chunkSignature()).isEqualTo("signature-2");
-            }
-        });
+        // 先锁定目标条目再断言：anySatisfy 会被任意一个不含 firstId 的摘要无条件满足
+        assertThat(archive.listSummaries())
+                .filteredOn(summary -> summary.documentId().equals(firstId))
+                .singleElement()
+                .satisfies(summary -> assertThat(summary.chunkSignature()).isEqualTo("signature-2"));
 
         // 删掉摘要索引后应能从原文文件重建
         java.nio.file.Files.deleteIfExists(documents.resolve(".archive").resolve("index.json"));

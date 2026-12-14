@@ -111,6 +111,28 @@ class RagRetrievalToolsTest {
     }
 
     @Test
+    void ragSearchForwardsExpandFalseInsteadOfDefaultingToTrue() {
+        when(ragService.search("q", 2, false, null, null)).thenReturn(List.of());
+
+        String json = tools.ragSearch("q", 2, false, null, null, null);
+
+        assertThat(json).contains("\"hitCount\":0");
+        verify(ragService).search("q", 2, false, null, null);
+    }
+
+    @Test
+    void ragSearchConvergesUnexpectedFailureToErrorJson() {
+        when(ragService.search("q", null, true, null, null)).thenThrow(
+                new RuntimeException("检索后端不可用", new IllegalStateException("collection missing")));
+
+        String json = tools.ragSearch("q", null, null, null, null, null);
+
+        assertThat(json).contains("\"error\"")
+                .contains("检索失败")
+                .contains("collection missing");
+    }
+
+    @Test
     void ragChunksBlankDocumentIdRejected() {
         String json = tools.ragChunks(" ", null);
 
@@ -189,7 +211,9 @@ class RagRetrievalToolsTest {
     }
 
     @Test
-    void queryBreakerOpenReturnsFriendlyMessageWithoutRootCause() {
+    void queryBreakerDefenseKeepsFriendlyMessageIfServiceRethrows() {
+        // 防御性分支：真实 RagService.query 已把熔断异常转为纯文本（RagServiceTest 覆盖），
+        // 这里锁定 MCP 层保留的兜底翻译，防止未来服务层重新抛出时退化为英文根因。
         when(ragService.query("q", null, null, null)).thenThrow(
                 new QueryUnavailableException(
                         "知识库检索暂时不可用（熔断已打开，请稍后重试）",

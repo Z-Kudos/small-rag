@@ -6,8 +6,11 @@ import okhttp3.Call;
 import okhttp3.Interceptor;
 import okhttp3.Request;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.openai.http.okhttp.SpringAiOpenAiHttpClient;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.core.env.Environment;
 
 import java.time.Duration;
@@ -24,7 +27,55 @@ import static org.mockito.Mockito.when;
 /**
  * @author zjk
  */
+@ExtendWith(OutputCaptureExtension.class)
 class EmbeddingConfigTest {
+
+    private static void customize(RagProperties properties, String springBaseUrl, String springModel) {
+        SpringAiOpenAiHttpClient.Builder builder = mock(SpringAiOpenAiHttpClient.Builder.class);
+        when(builder.timeout(any(Timeout.class))).thenReturn(builder);
+        when(builder.interceptor(any(Interceptor.class))).thenReturn(builder);
+        Environment environment = mock(Environment.class);
+        when(environment.getProperty("spring.ai.openai.base-url")).thenReturn(springBaseUrl);
+        when(environment.getProperty("spring.ai.openai.embedding.model")).thenReturn(springModel);
+        new EmbeddingConfig().embeddingHttpTimeoutCustomizer(properties, environment).customize(builder);
+    }
+
+    @Test
+    void matchingSignatureSourcesDoNotWarn(CapturedOutput output) {
+        RagProperties properties = new RagProperties();
+        properties.getEmbedding().setBaseUrl("http://localhost:11434/v1/");
+        properties.getEmbedding().setModel("embed-a");
+
+        // 尾斜杠差异必须归一化：否则每次启动都误报“端点不一致”
+        customize(properties, "http://localhost:11434/v1", "embed-a");
+
+        assertThat(output).doesNotContain("Embedding 端点不一致")
+                .doesNotContain("Embedding 模型不一致");
+    }
+
+    @Test
+    void divergentEndpointWarns(CapturedOutput output) {
+        RagProperties properties = new RagProperties();
+        properties.getEmbedding().setBaseUrl("http://localhost:11434/v1");
+        properties.getEmbedding().setModel("embed-a");
+
+        customize(properties, "http://other-host:11434/v1", "embed-a");
+
+        assertThat(output).contains("Embedding 端点不一致")
+                .doesNotContain("Embedding 模型不一致");
+    }
+
+    @Test
+    void divergentModelWarns(CapturedOutput output) {
+        RagProperties properties = new RagProperties();
+        properties.getEmbedding().setBaseUrl("http://localhost:11434/v1");
+        properties.getEmbedding().setModel("embed-a");
+
+        customize(properties, "http://localhost:11434/v1", "embed-b");
+
+        assertThat(output).contains("Embedding 模型不一致")
+                .doesNotContain("Embedding 端点不一致");
+    }
 
     @Test
     void appliesConfiguredTimeoutsToHttpClient() {

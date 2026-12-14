@@ -76,6 +76,25 @@ class QueryCircuitBreakerTest {
     }
 
     @Test
+    void halfOpenFailureReopensBreaker() throws InterruptedException {
+        RagProperties.QueryBreaker properties = config(true);
+        properties.setWaitDurationInOpenState(Duration.ofMillis(100));
+        properties.setPermittedNumberOfCallsInHalfOpenState(1);
+        QueryCircuitBreaker breaker = new QueryCircuitBreaker(properties);
+
+        assertThatThrownBy(() -> breaker.execute(failing())).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> breaker.execute(failing())).isInstanceOf(IllegalStateException.class);
+        awaitState(breaker, "HALF_OPEN");
+
+        // 半开探测失败：必须重新打开，而不是回到 CLOSED 或停留在 HALF_OPEN
+        assertThatThrownBy(() -> breaker.execute(failing())).isInstanceOf(IllegalStateException.class);
+
+        assertThat(breaker.state()).isEqualTo("OPEN");
+        assertThatThrownBy(() -> breaker.execute(() -> "ok"))
+                .isInstanceOf(QueryUnavailableException.class);
+    }
+
+    @Test
     void slowCallsOpenBreaker() {
         RagProperties.QueryBreaker properties = config(true);
         // 阈值 10ms、实际耗时 100ms：留足余量，避免高负载 CI 上“不够慢”导致抖动
@@ -93,7 +112,8 @@ class QueryCircuitBreakerTest {
     }
 
     @Test
-    void sharedBreakerTranslatesRejectionWithFactory() {
+    void sharedBreakerParentClassTranslatesRejectionWithFactory() {
+        // 该用例验证父类 ResilientCallBreaker 的工厂翻译，不涉及 QueryCircuitBreaker 的状态机
         ResilientCallBreaker breaker = new ResilientCallBreaker(config(true), "testShared",
                 cause -> new QueryUnavailableException("自定义熔断提示", cause), true);
 

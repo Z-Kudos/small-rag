@@ -155,6 +155,25 @@ class RagSourceToolsTest {
     }
 
     @Test
+    void ingestReturnsIngestResult() {
+        when(ragService.ingest("hello", Map.of("source", "manual")))
+                .thenReturn(new RagService.IngestResult("doc-9", 4, 2));
+
+        assertThat(tools.ragIngest("hello", Map.of("source", "manual")))
+                .contains("\"documentId\":\"doc-9\"")
+                .contains("\"chunkCount\":4")
+                .contains("\"parentCount\":2");
+    }
+
+    @Test
+    void listPassesNullPagingThroughToServiceDefaults() {
+        when(ragService.listDocuments(null, null)).thenReturn(new RagService.DocumentPage(0, 0, 20, List.of()));
+
+        assertThat(tools.ragList(null, null)).contains("\"total\":0");
+        verify(ragService).listDocuments(null, null);
+    }
+
+    @Test
     void listReturnsDocumentPage() {
         RagService.DocumentPage page = new RagService.DocumentPage(
                 1, 0, 20,

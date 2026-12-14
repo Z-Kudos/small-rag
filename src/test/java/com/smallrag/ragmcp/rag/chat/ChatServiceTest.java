@@ -347,6 +347,53 @@ class ChatServiceTest {
     }
 
     @Test
+    void differentSessionsAreNotSerialized() throws Exception {
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        CountDownLatch firstEntered = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        CountDownLatch secondEntered = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger concurrent = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger maxConcurrent =
+                new java.util.concurrent.atomic.AtomicInteger();
+        when(chatModel.call(any(Prompt.class))).thenAnswer(invocation -> {
+            int now = concurrent.incrementAndGet();
+            maxConcurrent.accumulateAndGet(now, Math::max);
+            try {
+                if (firstEntered.getCount() > 0) {
+                    firstEntered.countDown();
+                    releaseFirst.await(5, TimeUnit.SECONDS);
+                } else {
+                    secondEntered.countDown();
+                }
+                return response("ANSWER");
+            } finally {
+                concurrent.decrementAndGet();
+            }
+        });
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<ChatService.ChatResult> first = pool.submit(
+                    () -> service.chat("session-a", "Q-A", 3, null, null));
+            assertThat(firstEntered.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<ChatService.ChatResult> second = pool.submit(
+                    () -> service.chat("session-b", "Q-B", 3, null, null));
+
+            // 锁按会话划分：第一个会话仍阻塞在模型调用时，第二个会话必须能并发进入
+            assertThat(secondEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+            releaseFirst.countDown();
+            first.get(5, TimeUnit.SECONDS);
+            second.get(5, TimeUnit.SECONDS);
+        } finally {
+            releaseFirst.countDown();
+            pool.shutdownNow();
+        }
+        assertThat(maxConcurrent.get()).isEqualTo(2);
+    }
+
+    @Test
     void modelFailureReleasesHistoryAndDoesNotRecordTheFailedTurn() {
         stubSearch(document("doc-1", "片段"));
         when(ragService.buildContext(any())).thenReturn("CTX");

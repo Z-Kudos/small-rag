@@ -351,6 +351,27 @@ class RagSearchServiceTest {
     }
 
     @Test
+    void parentChildSearchWithoutParentIdFallsBackToChildTextAndFetchesNoParents() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        FakeDocumentPointsPort pointsPort = new FakeDocumentPointsPort();
+        RagProperties properties = parentChildProperties();
+        Document child = Document.builder()
+                .id(UUID.randomUUID().toString())
+                .text("缺少 parent_id 的子块")
+                .metadata(Map.of("chunk_type", "child"))
+                .score(0.9)
+                .build();
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(child));
+        RagSearchService service = searchService(vectorStore, properties, pointsPort, mock(EmbeddingModel.class));
+
+        List<Document> results = service.search("问题", 2, true, null, null);
+
+        // 兜底键 point:<id> 只用于去重，不得作为伪 parent id 传给 fetchParents
+        assertThat(results).extracting(Document::getText).containsExactly("缺少 parent_id 的子块");
+        assertThat(pointsPort.fetchParentsCalls).containsExactly(Set.of());
+    }
+
+    @Test
     void parentChildSearchWithoutExpansionReturnsRawChildren() {
         VectorStore vectorStore = mock(VectorStore.class);
         FakeDocumentPointsPort pointsPort = new FakeDocumentPointsPort();
@@ -418,7 +439,7 @@ class RagSearchServiceTest {
     }
 
     @Test
-    void fetchTopKDoesNotOverflowAndStaysWithinInternalCap() {
+    void fetchTopKStaysWithinInternalCapForHugeMaxTopK() {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = fixedProperties();
         properties.setMaxTopK(Integer.MAX_VALUE);
@@ -432,9 +453,27 @@ class RagSearchServiceTest {
 
         ArgumentCaptor<SearchRequest> request = ArgumentCaptor.forClass(SearchRequest.class);
         verify(vectorStore).similaritySearch(request.capture());
-        // requestedTopK * 倍数不得溢出为负值，也不得超过内部候选硬上限：
-        // 该场景的确定结果是硬上限 100，而不是任意 1..100
+        // resolveTopK 已先把请求量钳到硬上限，乘法在当前调用链上不可能溢出：
+        // 本用例锁定的是“巨大 topK 最终只会是 100”，而不是任意 1..100
         assertThat(request.getValue().getTopK()).isEqualTo(100);
+    }
+
+    @Test
+    void fetchTopKWithoutExpansionKeepsRequestedValueBelowCap() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = fixedProperties();
+        properties.setMaxTopK(50);
+        properties.setMmrLambda(1.0);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
+        RagSearchService service = searchService(vectorStore, properties,
+                new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+
+        service.search("问题", 10, false, null, null);
+
+        ArgumentCaptor<SearchRequest> request = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(vectorStore).similaritySearch(request.capture());
+        // 未触发候选放大的分支必须原样使用请求量，而不是总被放大到硬上限
+        assertThat(request.getValue().getTopK()).isEqualTo(10);
     }
 
     private static Document childHit(String parentId, String text, double score) {

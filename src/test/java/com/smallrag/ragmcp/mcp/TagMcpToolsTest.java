@@ -43,6 +43,15 @@ class TagMcpToolsTest {
     }
 
     @Test
+    void emptyStringsClearTagsAndCategoryInsteadOfBeingTreatedAsUnset() {
+        when(tagService.setTags("doc-1", "", ""))
+                .thenReturn(new RagService.IngestResult("doc-1", 2, 0));
+
+        assertThat(tools.ragSetTags("doc-1", "", "")).contains("\"documentId\":\"doc-1\"");
+        verify(tagService).setTags("doc-1", "", "");
+    }
+
+    @Test
     void setTagsRequiresAtLeastOneField() {
         assertThat(tools.ragSetTags("doc-1", null, null))
                 .contains("\"error\"")

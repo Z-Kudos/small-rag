@@ -124,6 +124,10 @@ class RagServiceTest {
     void emptyKnowledgeBaseShortCircuitsWithoutEmbedding() {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();
+        properties.setMmrLambda(0.5);
+        // 若探活没有短路，MMR 会对这组候选真实调用 Embedding：让 embedding 断言具备区分度
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(
+                plainHit("甲", 0.9), plainHit("乙", 0.8), plainHit("丙", 0.7), plainHit("丁", 0.6)));
 
         ServiceBuilder builder = newService(vectorStore, properties).probe(() -> true);
         RagService service = builder.build();
@@ -172,6 +176,9 @@ class RagServiceTest {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();
         properties.getChunking().setStrategy(ChunkingStrategy.FIXED);
+        // 显式固定窗口：块数与重叠断言不随默认值调整而变化
+        properties.setChunkSize(800);
+        properties.setChunkOverlap(100);
         RagService service = newService(vectorStore, properties).build();
 
         @SuppressWarnings("unchecked")
@@ -182,6 +189,12 @@ class RagServiceTest {
         verify(vectorStore).add(captor.capture());
         List<Document> documents = captor.getValue();
         assertThat(documents).hasSize(3);
+        // 真正的“重叠”断言：后一块以前一块末尾 100 字开头
+        String first = documents.get(0).getText();
+        String second = documents.get(1).getText();
+        assertThat(first).hasSize(800);
+        assertThat(second).startsWith(first.substring(700));
+        assertThat(documents.get(2).getText()).startsWith(second.substring(700));
         assertThat(result.chunkCount()).isEqualTo(3);
         assertThat(result.parentCount()).isZero();
         assertThat(documents.get(0).getMetadata())
@@ -367,6 +380,14 @@ class RagServiceTest {
         assertThat(context).contains("命中的子块");
     }
 
+    private static Document plainHit(String text, double score) {
+        return Document.builder()
+                .id(UUID.randomUUID().toString())
+                .text(text)
+                .score(score)
+                .build();
+    }
+
     private static Document childHit(String parentId, String text, double score) {
         return Document.builder()
                 .id(UUID.randomUUID().toString())
@@ -409,8 +430,12 @@ class RagServiceTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("qdrant down");
         // 入库可能已部分写入：回滚必须同时清理该文档的残留向量，而不只是删归档
-        verify(vectorStore).delete(any(Filter.Expression.class));
-        verify(archive).delete(anyString());
+        ArgumentCaptor<Filter.Expression> filter = ArgumentCaptor.forClass(Filter.Expression.class);
+        verify(vectorStore).delete(filter.capture());
+        ArgumentCaptor<String> archivedId = ArgumentCaptor.forClass(String.class);
+        verify(archive).delete(archivedId.capture());
+        // 清理范围必须是刚写入的那篇文档，而不是任意过滤条件
+        assertLeaf(filter.getValue(), Filter.ExpressionType.EQ, "doc_id", archivedId.getValue());
     }
 
     @Test
@@ -423,7 +448,9 @@ class RagServiceTest {
         service.reindex(documentId, "a".repeat(2000), Map.of());
 
         var ordered = inOrder(vectorStore);
-        ordered.verify(vectorStore).delete(any(Filter.Expression.class));
+        ArgumentCaptor<Filter.Expression> filter = ArgumentCaptor.forClass(Filter.Expression.class);
+        ordered.verify(vectorStore).delete(filter.capture());
+        assertLeaf(filter.getValue(), Filter.ExpressionType.EQ, "doc_id", documentId);
         ordered.verify(vectorStore).add(anyList());
     }
 
@@ -530,7 +557,9 @@ class RagServiceTest {
         RagService.IngestResult result = service.update(documentId, "新的完整文本", null);
 
         verify(archive).save(documentId, "新的完整文本", Map.of("source", "handbook"), null);
-        verify(vectorStore).delete(any(Filter.Expression.class));
+        ArgumentCaptor<Filter.Expression> filter = ArgumentCaptor.forClass(Filter.Expression.class);
+        verify(vectorStore).delete(filter.capture());
+        assertLeaf(filter.getValue(), Filter.ExpressionType.EQ, "doc_id", documentId);
         verify(vectorStore).add(anyList());
         verify(archive).markIndexed(eq(documentId), anyString());
         assertThat(result.chunkCount()).isGreaterThan(0);
@@ -549,7 +578,9 @@ class RagServiceTest {
                 documentId, "目录导入的完整文本", Map.of("source", "notes/a.md"));
 
         verify(archive).save(documentId, "目录导入的完整文本", Map.of("source", "notes/a.md"), null);
-        verify(vectorStore).delete(any(Filter.Expression.class));
+        ArgumentCaptor<Filter.Expression> filter = ArgumentCaptor.forClass(Filter.Expression.class);
+        verify(vectorStore).delete(filter.capture());
+        assertLeaf(filter.getValue(), Filter.ExpressionType.EQ, "doc_id", documentId);
         verify(vectorStore).add(anyList());
         verify(archive).markIndexed(eq(documentId), anyString());
         assertThat(result.documentId()).isEqualTo(documentId);
@@ -586,7 +617,9 @@ class RagServiceTest {
 
         RagService.DeleteResult result = service.delete(documentId);
 
-        verify(vectorStore).delete(any(Filter.Expression.class));
+        ArgumentCaptor<Filter.Expression> filter = ArgumentCaptor.forClass(Filter.Expression.class);
+        verify(vectorStore).delete(filter.capture());
+        assertLeaf(filter.getValue(), Filter.ExpressionType.EQ, "doc_id", documentId);
         verify(archive).delete(documentId);
         assertThat(result.documentExisted()).isTrue();
         assertThat(result.archiveStatus()).isEqualTo(RagService.ArchiveStatus.DELETED);
@@ -819,7 +852,9 @@ class RagServiceTest {
         assertThat(result.documentId()).isEqualTo(docId);
         // 回退路径必须严格“先删旧、再写、失败后重试写”，顺序错乱会留下新旧混合态
         var ordered = inOrder(vectorStore);
-        ordered.verify(vectorStore).delete(any(Filter.Expression.class));
+        ArgumentCaptor<Filter.Expression> filter = ArgumentCaptor.forClass(Filter.Expression.class);
+        ordered.verify(vectorStore).delete(filter.capture());
+        assertLeaf(filter.getValue(), Filter.ExpressionType.EQ, "doc_id", docId);
         ordered.verify(vectorStore, times(2)).add(anyList());
     }
 

@@ -67,16 +67,16 @@ class SourceWatcherTest {
         CountDownLatch triggered = new CountDownLatch(1);
         SourceWatcher watcher = new SourceWatcher(triggered::countDown);
         AtomicReference<Throwable> uncaught = new AtomicReference<>();
-        Thread.UncaughtExceptionHandler original = Thread.getDefaultUncaughtExceptionHandler();
-        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> uncaught.set(error));
         try {
             watcher.start(sources);
             Thread watchThread = watcherThread();
             assertThat(watchThread).as("watcher 线程已启动").isNotNull();
+            // 只挂在该线程上：不修改全局默认处理器，避免并行测试互相干扰
+            watchThread.setUncaughtExceptionHandler((thread, error) -> uncaught.set(error));
 
             Files.writeString(root.resolve("a.md"), "A", StandardCharsets.UTF_8);
-            // 事件已被 take() 取走并进入防抖 poll()；此时关闭 service 模拟关停
-            Thread.sleep(500);
+            // 确定性等待线程进入防抖 poll() 的限时等待，而不是 sleep 猜时机
+            awaitTimedWaiting(watchThread);
             watcher.close();
             watchThread.join(TimeUnit.SECONDS.toMillis(5));
 
@@ -85,8 +85,19 @@ class SourceWatcherTest {
             assertThat(triggered.getCount()).as("防抖未结束就关闭，不应触发扫描").isEqualTo(1);
         } finally {
             watcher.close();
-            Thread.setDefaultUncaughtExceptionHandler(original);
         }
+    }
+
+    /** 轮询等待线程进入 TIMED_WAITING：防抖 poll(timeout) 是该线程唯一的限时等待点。 */
+    private static void awaitTimedWaiting(Thread thread) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            if (thread.getState() == Thread.State.TIMED_WAITING) {
+                return;
+            }
+            Thread.sleep(5);
+        }
+        assertThat(thread.getState()).as("watcher 应进入防抖 poll 的限时等待").isEqualTo(Thread.State.TIMED_WAITING);
     }
 
     @Test

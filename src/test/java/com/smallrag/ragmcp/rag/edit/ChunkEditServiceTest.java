@@ -110,6 +110,35 @@ class ChunkEditServiceTest {
     }
 
     @Test
+    void editChildChunkUnderDefaultParentChildStrategy() {
+        RagProperties parentChild = new RagProperties();
+        parentChild.setArchiveDir(tempDir.resolve("archive").toString());
+        parentChild.getChunking().setStrategy(ChunkingStrategy.PARENT_CHILD);
+        ChunkingService parentChildChunking = new ChunkingService(parentChild, mock(EmbeddingModel.class));
+        String text = "第一段内容足够长，用于形成父块与子块。\n\n第二段内容也足够长，用于形成另一个父块。";
+        List<TextChunk> chunks = parentChildChunking.chunk(text, "doc-1").chunks();
+        TextChunk child = chunks.stream()
+                .filter(chunk -> "child".equals(chunk.metadata().get("chunk_type")))
+                .findFirst().orElseThrow();
+        // 目录 payload 比切分结果多出 doc_id（由入库层补充）
+        Map<String, Object> childMetadata = new java.util.LinkedHashMap<>();
+        childMetadata.putAll(child.metadata());
+        childMetadata.put("doc_id", "doc-1");
+        ChunkCatalog catalog = catalogOf(List.of(
+                new ChunkSummary("p-child", child.text(), childMetadata)));
+        ChunkEditService parentChildService = new ChunkEditService(catalog, archive, ragService,
+                parentChildChunking, new ObjectMapper(), sourceSyncService, activity);
+        archivedWith(text);
+
+        parentChildService.editChunk("p-child", "替换后的子块", null);
+
+        ArgumentCaptor<String> updated = ArgumentCaptor.forClass(String.class);
+        verify(ragService).update(eq("doc-1"), updated.capture(), eq(Map.of()));
+        // 默认（parent-child）策略下同样按 tuple 定位到真正的子块区间并只替换该区间
+        assertThat(updated.getValue()).contains("替换后的子块").doesNotContain(child.text());
+    }
+
+    @Test
     void editReceiptCarriesCurrentSignature() {
         archivedWith("0123456789ABCDEFGHIJKLMNOP");
         when(ragService.currentSignature()).thenReturn("sig-current");

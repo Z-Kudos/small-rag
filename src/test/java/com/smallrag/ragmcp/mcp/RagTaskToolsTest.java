@@ -129,6 +129,8 @@ class RagTaskToolsTest {
         verify(reindexTaskService).submit("reindex", false);
     }
 
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
     private static ReindexTaskService.ReindexTaskView taskView(
             String taskId, String mode, String status, int percent) {
         return taskView(taskId, mode, status, percent, false);
@@ -136,8 +138,14 @@ class RagTaskToolsTest {
 
     private static ReindexTaskService.ReindexTaskView taskView(
             String taskId, String mode, String status, int percent, boolean cancelRequested) {
-        return new ReindexTaskService.ReindexTaskView(taskId, mode, status, 4, 2, 2, 0,
-                percent, "doc-1", "2026-11-06T12:00:00Z", false, cancelRequested,
-                "2026-11-06T11:59:00Z", null, false, null, false, null);
+        // 具名字段而不是 18 个位置参数：字段增删/换序时不会静默错位
+        return MAPPER.readValue("""
+                {"taskId":"%s","mode":"%s","status":"%s","total":4,"processed":2,"succeeded":2,
+                 "failed":0,"percent":%d,"currentDocumentId":"doc-1",
+                 "lastProgressAt":"2026-11-06T12:00:00Z","stalled":false,"cancelRequested":%s,
+                 "startedAt":"2026-11-06T11:59:00Z","finishedAt":null,"aborted":false,"error":null,
+                 "revoked":false,"lockReleaseAt":null}
+                """.formatted(taskId, mode, status, percent, cancelRequested),
+                ReindexTaskService.ReindexTaskView.class);
     }
 }

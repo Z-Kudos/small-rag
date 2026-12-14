@@ -23,6 +23,8 @@ final class ChunkCatalogFixture {
     static final String PARENT_POINT = PointIds.parentPointUuid(PARENT_ID).toString();
     static final String CHILD_1_POINT = childPoint("child-1");
     static final String CHILD_2_POINT = childPoint("child-2");
+    static final String DOC_2_POINT =
+            UUID.nameUUIDFromBytes("doc-2".getBytes(StandardCharsets.UTF_8)).toString();
 
     private ChunkCatalogFixture() {
     }
@@ -68,7 +70,8 @@ final class ChunkCatalogFixture {
                         "chunk_index", 1,
                         "heading_path", "指南 > 安装",
                         "source_path", "/data/sources/docs/a.md")),
-                new ChunkSummary(UUID.randomUUID().toString(), "另一篇文档的内容", Map.of(
+                // 固定 id：每次 sampleChunks() 都生成新 UUID 会让多个 stub 之间互相不一致
+                new ChunkSummary(DOC_2_POINT, "另一篇文档的内容", Map.of(
                         "doc_id", "doc-2",
                         "chunk_type", "chunk",
                         "chunk_index", 0,

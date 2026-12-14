@@ -61,6 +61,50 @@ class ArchiveSummaryIndexTest {
     }
 
     @Test
+    void rebuildsIndexWhenIndexFileIsCorruptJson() throws Exception {
+        String documentId = "45454545-4545-4545-8545-454545454545";
+        writeDocument(documentId, "原文", "sig-original");
+        CountingIndex first = new CountingIndex(tempDir);
+        first.ensureLoaded(this::documentFiles, this::readDocument);
+
+        Path indexFile = tempDir.resolve(".archive").resolve("index.json");
+        Files.writeString(indexFile, "{corrupt");
+
+        CountingIndex reopened = new CountingIndex(tempDir);
+        reopened.ensureLoaded(this::documentFiles, this::readDocument);
+
+        // 损坏索引按缺失处理并重建，而不是抛异常或把半损坏状态当作已加载
+        assertThat(reopened.summariesSorted()).singleElement()
+                .extracting(ArchivedDocumentSummary::chunkSignature)
+                .isEqualTo("sig-original");
+        assertThat(reopened.persistCount()).isEqualTo(1);
+    }
+
+    @Test
+    void rebuildsIndexWhenDocumentEntryIsNull() throws Exception {
+        String documentId = "56565656-5656-4656-8656-565656565656";
+        writeDocument(documentId, "原文", "sig-original");
+        CountingIndex first = new CountingIndex(tempDir);
+        first.ensureLoaded(this::documentFiles, this::readDocument);
+
+        Path indexFile = tempDir.resolve(".archive").resolve("index.json");
+        Map<String, Object> index = readIndexMap(indexFile);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> documents = (Map<String, Object>) index.get("documents");
+        documents.put(documentId, null);
+        Files.writeString(indexFile, mapper.writeValueAsString(index));
+
+        CountingIndex reopened = new CountingIndex(tempDir);
+        reopened.ensureLoaded(this::documentFiles, this::readDocument);
+
+        // 条目为 null 的索引不能进入排序/统计路径（会 NPE）
+        assertThat(reopened.summariesSorted()).singleElement()
+                .extracting(ArchivedDocumentSummary::documentId)
+                .isEqualTo(documentId);
+        assertThat(reopened.persistCount()).isEqualTo(1);
+    }
+
+    @Test
     void rebuildsIndexWithUnknownVersion() throws Exception {
         String documentId = "44444444-4444-4444-4444-444444444444";
         writeDocument(documentId, "原文", "sig-original");

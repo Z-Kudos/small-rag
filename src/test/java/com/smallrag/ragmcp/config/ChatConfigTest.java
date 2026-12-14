@@ -1,6 +1,8 @@
 package com.smallrag.ragmcp.config;
 
 import com.openai.client.OpenAIClient;
+import com.openai.client.OpenAIClientAsync;
+import com.openai.client.OpenAIClientImpl;
 import com.openai.core.Timeout;
 import com.smallrag.ragmcp.mcp.RagChatMcpTools;
 import com.smallrag.ragmcp.rag.RagService;
@@ -12,6 +14,7 @@ import com.smallrag.ragmcp.rag.retention.RetentionCleanupService;
 import com.smallrag.ragmcp.rag.sources.SourceSyncService;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedConstruction;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.openai.OpenAiChatModel;
@@ -23,6 +26,9 @@ import java.time.Duration;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * @author zjk
@@ -109,12 +115,18 @@ class ChatConfigTest {
     void completeConfigBuildsChatModel() {
         // 假 base-url：只验证客户端与模型可构建，不发起任何网络调用
         RagProperties properties = properties("http://localhost:9/v1", "test-key", "test-model");
-        ChatModel chatModel = config.chatModel(config.openAiClient(properties), properties);
+        OpenAIClient client = config.openAiClient(properties);
+        try {
+            ChatModel chatModel = config.chatModel(client, properties);
 
-        assertThat(chatModel).isInstanceOf(OpenAiChatModel.class);
-        ChatOptions options = ((OpenAiChatModel) chatModel).getDefaultOptions();
-        assertThat(options.getModel()).isEqualTo("test-model");
-        assertThat(options.getTemperature()).isEqualTo(0.3d);
+            assertThat(chatModel).isInstanceOf(OpenAiChatModel.class);
+            ChatOptions options = ((OpenAiChatModel) chatModel).getDefaultOptions();
+            assertThat(options.getModel()).isEqualTo("test-model");
+            assertThat(options.getTemperature()).isEqualTo(0.3d);
+        } finally {
+            // 客户端持有 OkHttp 连接池与调度线程：测试不关闭会泄漏到整个测试进程
+            client.close();
+        }
     }
 
     @Test
@@ -165,17 +177,20 @@ class ChatConfigTest {
 
     @Test
     void openAiClientBeanClosesOnContextShutdown() {
-        runner.withPropertyValues(
-                        "rag.chat.enabled=true",
-                        "rag.chat.base-url=http://localhost:9/v1",
-                        "rag.chat.api-key=test-key",
-                        "rag.chat.model=test-model")
-                .run(context -> {
-                    assertThat(context).hasSingleBean(OpenAIClient.class);
-                    // ChatModel 不实现 Closeable：关闭钩子必须挂在客户端 Bean 上
-                    assertThat(context.getBeanFactory().getBeanDefinition("openAiClient")
-                            .getDestroyMethodName()).isEqualTo("close");
-                });
+        // 拦截真实客户端的构造：销毁钩子必须真的调用 close()，而不只是 Bean 定义里写了方法名
+        try (MockedConstruction<OpenAIClientImpl> construction = mockConstruction(OpenAIClientImpl.class,
+                (mock, context) -> when(mock.async()).thenReturn(mock(OpenAIClientAsync.class)))) {
+            runner.withPropertyValues(
+                            "rag.chat.enabled=true",
+                            "rag.chat.base-url=http://localhost:9/v1",
+                            "rag.chat.api-key=test-key",
+                            "rag.chat.model=test-model")
+                    .run(context -> assertThat(context).hasSingleBean(OpenAIClient.class));
+
+            assertThat(construction.constructed()).hasSize(1);
+            // ChatModel 不实现 Closeable：上下文关闭后客户端的 close() 必须被实际调用
+            verify(construction.constructed().getFirst()).close();
+        }
     }
 
     @Test
