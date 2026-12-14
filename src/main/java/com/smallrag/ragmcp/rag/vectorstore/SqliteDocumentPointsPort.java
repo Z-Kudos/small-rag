@@ -28,8 +28,6 @@ import java.util.concurrent.locks.ReentrantLock;
 @Slf4j
 public class SqliteDocumentPointsPort implements DocumentPointsPort {
 
-    private static final int DELETE_BATCH_SIZE = 500;
-
     private final String path;
     private final ReentrantLock writeLock;
 
@@ -129,37 +127,27 @@ public class SqliteDocumentPointsPort implements DocumentPointsPort {
                     // 旧版本片段数取 DELETE 的受影响行数（Qdrant 实现是先计数后删除）
                     legacyPoints = legacy.executeUpdate();
                 }
-                Map<String, String> parents = new HashMap<>();
-                try (PreparedStatement selectParents = connection.prepareStatement(
-                        "SELECT id, parent_id FROM small_rag_chunks WHERE chunk_type = 'parent'");
-                     ResultSet rows = selectParents.executeQuery()) {
-                    while (rows.next()) {
-                        parents.put(rows.getString("id"), rows.getString("parent_id"));
-                    }
+                int parentCount;
+                try (PreparedStatement countParents = connection.prepareStatement(
+                        "SELECT COUNT(*) FROM small_rag_chunks WHERE chunk_type = 'parent'");
+                     ResultSet rows = countParents.executeQuery()) {
+                    parentCount = rows.next() ? rows.getInt(1) : 0;
                 }
-                Set<String> liveParentIds = new HashSet<>();
-                try (PreparedStatement selectLive = connection.prepareStatement("""
-                        SELECT DISTINCT parent_id FROM small_rag_chunks
-                        WHERE chunk_type IN ('child', 'chunk')
-                          AND parent_id IS NOT NULL AND TRIM(parent_id) <> ''
-                        """);
-                     ResultSet rows = selectLive.executeQuery()) {
-                    while (rows.next()) {
-                        liveParentIds.add(rows.getString("parent_id"));
-                    }
-                }
+                // 与 countOrphanParents 共用同一判定条件（SqliteSupport.ORPHAN_PARENT_PREDICATE）
                 List<String> orphans = new ArrayList<>();
-                for (Map.Entry<String, String> entry : parents.entrySet()) {
-                    String parentId = entry.getValue();
-                    if (parentId == null || parentId.isBlank() || !liveParentIds.contains(parentId)) {
-                        orphans.add(entry.getKey());
+                try (PreparedStatement selectOrphans = connection.prepareStatement(
+                        "SELECT p.id FROM small_rag_chunks p WHERE "
+                                + SqliteSupport.ORPHAN_PARENT_PREDICATE);
+                     ResultSet rows = selectOrphans.executeQuery()) {
+                    while (rows.next()) {
+                        orphans.add(rows.getString("id"));
                     }
                 }
                 SqliteSupport.deleteChunksByIds(connection, orphans);
                 connection.commit();
                 log.info("SQLite 孤儿片段清理完成: legacyPoints={}, parents={}, orphanParents={}",
-                        legacyPoints, parents.size(), orphans.size());
-                return new CleanupResult(parents.size(), orphans.size(), legacyPoints);
+                        legacyPoints, parentCount, orphans.size());
+                return new CleanupResult(parentCount, orphans.size(), legacyPoints);
             } catch (Exception e) {
                 try {
                     connection.rollback();
@@ -187,9 +175,9 @@ public class SqliteDocumentPointsPort implements DocumentPointsPort {
             }
             List<String> allIds = new ArrayList<>(pointIds.keySet());
             // 与删除路径一致分批：避免超大父块集合触达 SQLite 变量上限
-            for (int from = 0; from < allIds.size(); from += DELETE_BATCH_SIZE) {
+            for (int from = 0; from < allIds.size(); from += SqliteSupport.SQL_IN_BATCH_SIZE) {
                 List<String> batch = allIds.subList(from,
-                        Math.min(allIds.size(), from + DELETE_BATCH_SIZE));
+                        Math.min(allIds.size(), from + SqliteSupport.SQL_IN_BATCH_SIZE));
                 String idPlaceholders = String.join(",", batch.stream().map(id -> "?").toList());
                 try (PreparedStatement select = connection.prepareStatement(
                         "SELECT id, content, embedding FROM small_rag_chunks WHERE id IN ("

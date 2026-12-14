@@ -2,6 +2,7 @@ package com.smallrag.ragmcp.mcp;
 
 import com.smallrag.ragmcp.rag.metadata.TagService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.mcp.annotation.McpTool;
 import org.springframework.ai.mcp.annotation.McpToolParam;
 import tools.jackson.databind.ObjectMapper;
@@ -15,6 +16,7 @@ import tools.jackson.databind.ObjectMapper;
  * @author zjk
  */
 @RequiredArgsConstructor
+@Slf4j
 public class TagMcpTools {
 
     private final TagService tagService;
@@ -33,6 +35,12 @@ public class TagMcpTools {
             @McpToolParam(description = "文档 id（UUID），来自 rag_search / rag_list", required = true) String documentId,
             @McpToolParam(description = "逗号分隔的标签，如 '架构,部署'；传空串清空，null 表示不改动", required = false) String tags,
             @McpToolParam(description = "分类（单值），如 '运维'；传空串清空；可为 null 表示不改动", required = false) String category) {
+        log.debug("MCP rag_set_tags 调用，documentId={}, tags={}, category={}", documentId, tags, category);
+        // 与检索类工具一致：必填 id 在 MCP 边界校验，避免 null 落到 UUID.fromString 变成难读的兜底错误
+        String invalidDocumentId = McpToolSupport.requireNonBlank(objectMapper, "documentId", documentId);
+        if (invalidDocumentId != null) {
+            return invalidDocumentId;
+        }
         if (tags == null && category == null) {
             return McpToolSupport.error(objectMapper, "tags 与 category 至少需要一个（均为 null 表示不改动）");
         }
@@ -48,6 +56,7 @@ public class TagMcpTools {
      */
     @McpTool(name = "rag_list_tags", description = "列出知识库全部分类与标签及文档数，供检索过滤前查看可用标签")
     public String ragListTags() {
+        log.debug("MCP rag_list_tags 调用");
         return McpToolSupport.call(objectMapper, "查询标签",
                 () -> objectMapper.writeValueAsString(tagService.listTags()));
     }

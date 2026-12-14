@@ -2,6 +2,7 @@ package com.smallrag.ragmcp.mcp;
 
 import com.smallrag.ragmcp.rag.retention.RetentionCleanupService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.mcp.annotation.McpTool;
 import org.springframework.ai.mcp.annotation.McpToolParam;
 import tools.jackson.databind.ObjectMapper;
@@ -15,6 +16,7 @@ import tools.jackson.databind.ObjectMapper;
  * @author zjk
  */
 @RequiredArgsConstructor
+@Slf4j
 public class RetentionMcpTools {
 
     private final RetentionCleanupService cleanupService;
@@ -33,6 +35,8 @@ public class RetentionMcpTools {
             @McpToolParam(description = "true=只统计不删除（默认）；false=实际删除", required = false) Boolean dryRun,
             @McpToolParam(description = "临时覆盖 TTL（秒），<=0 时使用配置值", required = false) Integer ttlSeconds,
             @McpToolParam(description = "dryRun=false 时必须显式传 true，防止误删", required = false) Boolean confirm) {
+        log.debug("MCP rag_cleanup_expired 调用，dryRun={}, ttlSeconds={}, confirm={}",
+                dryRun, ttlSeconds, confirm);
         boolean preview = !Boolean.FALSE.equals(dryRun);
         if (!preview && !Boolean.TRUE.equals(confirm)) {
             return McpToolSupport.error(objectMapper, "实际删除必须显式传 confirm=true（或保持 dryRun=true 先预演）");
@@ -49,6 +53,7 @@ public class RetentionMcpTools {
      */
     @McpTool(name = "rag_retention_status", description = "查询向量数据有效期配置（启用状态、TTL、间隔、是否删归档）与最近一次清理统计")
     public String ragRetentionStatus() {
+        log.debug("MCP rag_retention_status 调用");
         return McpToolSupport.call(objectMapper, "查询有效期状态",
                 () -> objectMapper.writeValueAsString(cleanupService.status()));
     }

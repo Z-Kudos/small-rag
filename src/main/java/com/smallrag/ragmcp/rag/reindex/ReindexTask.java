@@ -41,10 +41,22 @@ final class ReindexTask implements ReindexListener {
      */
     static final long CHECKPOINT_EVERY_MILLIS = 5_000L;
 
-    private static final Set<String> TERMINAL_STATUSES =
-            Set.of("completed", "aborted", "cancelled", "failed");
-
+    /** 任务状态：唯一字符串来源，服务层与持久化快照共用。 */
+    static final String STATUS_QUEUED = "queued";
+    static final String STATUS_CLEARING = "clearing";
+    static final String STATUS_REINDEXING = "reindexing";
     static final String STATUS_INTERRUPTED = "interrupted";
+    static final String STATUS_COMPLETED = "completed";
+    static final String STATUS_ABORTED = "aborted";
+    static final String STATUS_CANCELLED = "cancelled";
+    static final String STATUS_FAILED = "failed";
+
+    /** 任务模式：单篇/全量重建的持久化标识。 */
+    static final String MODE_REINDEX = "reindex";
+    static final String MODE_REBUILD = "rebuild";
+
+    private static final Set<String> TERMINAL_STATUSES =
+            Set.of(STATUS_COMPLETED, STATUS_ABORTED, STATUS_CANCELLED, STATUS_FAILED);
 
     final String taskId;
     final String mode;
@@ -59,7 +71,7 @@ final class ReindexTask implements ReindexListener {
     private final Consumer<ReindexTask> onTerminal;
     private final TaskSnapshotWriter writer;
     private final TaskWorkerHandle workers;
-    private String status = "queued";
+    private String status = STATUS_QUEUED;
     private int total;
     private int processed;
     private int succeeded;
@@ -142,25 +154,25 @@ final class ReindexTask implements ReindexListener {
                 case CLEARING -> {
                     // 关停挂起后状态保持 interrupted：worker 的进度不得把它改回运行态
                     if (!suspendedForRestart) {
-                        status = "clearing";
+                        status = STATUS_CLEARING;
                     }
                 }
                 case REINDEXING -> {
                     if (!suspendedForRestart) {
-                        status = "reindexing";
+                        status = STATUS_REINDEXING;
                     }
                 }
                 case COMPLETED -> snapshot = markTerminal(
-                        hardTimeoutTriggered ? "failed" : "completed");
+                        hardTimeoutTriggered ? STATUS_FAILED : STATUS_COMPLETED);
                 case ABORTED -> {
                     if (!progress.aborted()) {
                         // aborted 字段与 Stage.ABORTED 语义重复：以 stage 为准，只做一致性告警
                         log.warn("ABORTED 阶段的 aborted 标志为 false，按阶段处理: taskId={}", taskId);
                     }
-                    snapshot = markTerminal("aborted");
+                    snapshot = markTerminal(STATUS_ABORTED);
                 }
                 case CANCELLED -> snapshot = markTerminal(
-                        hardTimeoutTriggered ? "failed" : "cancelled");
+                        hardTimeoutTriggered ? STATUS_FAILED : STATUS_CANCELLED);
             }
         }
         savePersisted(snapshot);
@@ -361,7 +373,7 @@ final class ReindexTask implements ReindexListener {
             // 终态覆盖优先级：关停挂起后只有真正的 completed 可以覆盖 interrupted；
             // worker 因关停中断而 failed/aborted（或 cancelled）时，落盘仍是可续接的
             // interrupted 快照（含检查点里的已完成集合），重启后不会丢失续接能力。
-            boolean completedTerminal = terminal && "completed".equals(status);
+            boolean completedTerminal = terminal && STATUS_COMPLETED.equals(status);
             ReindexTaskView view = suspendedForRestart && !completedTerminal
                     ? interruptedSnapshot()
                     : snapshot();
@@ -389,7 +401,7 @@ final class ReindexTask implements ReindexListener {
             if (workers.hasLiveWorker()) {
                 return null;
             }
-            status = "queued";
+            status = STATUS_QUEUED;
             finishedAt = null;
             error = null;
             stalled = false;
@@ -470,7 +482,7 @@ final class ReindexTask implements ReindexListener {
             if (terminal) {
                 return;
             }
-            snapshot = markTerminal(hardTimeoutTriggered ? "failed" : "completed");
+            snapshot = markTerminal(hardTimeoutTriggered ? STATUS_FAILED : STATUS_COMPLETED);
         }
         savePersisted(snapshot);
     }
@@ -484,7 +496,7 @@ final class ReindexTask implements ReindexListener {
             if (error == null) {
                 error = rootMessage(throwable);
             }
-            snapshot = markTerminal("failed");
+            snapshot = markTerminal(STATUS_FAILED);
         }
         savePersisted(snapshot);
     }
@@ -501,7 +513,7 @@ final class ReindexTask implements ReindexListener {
             if (error == null) {
                 error = "重建任务已撤销写权限";
             }
-            snapshot = markTerminal("failed");
+            snapshot = markTerminal(STATUS_FAILED);
         }
         savePersisted(snapshot);
     }
@@ -522,7 +534,7 @@ final class ReindexTask implements ReindexListener {
                 return false;
             }
             cancelRequested = true;
-            snapshot = markTerminal("cancelled");
+            snapshot = markTerminal(STATUS_CANCELLED);
         }
         savePersisted(snapshot);
         return true;
@@ -590,7 +602,7 @@ final class ReindexTask implements ReindexListener {
                 : Instant.ofEpochMilli(lockReleaseAtMillis).toString();
         return new ReindexTaskView(taskId, mode, status, total, processed, succeeded, failed,
                 percent, currentDocumentId, Instant.ofEpochMilli(lastProgressAtMillis).toString(),
-                stalled, cancelRequested, startedAt, finishedAt, "aborted".equals(status), error,
+                stalled, cancelRequested, startedAt, finishedAt, STATUS_ABORTED.equals(status), error,
                 revoked, releaseAt);
     }
 

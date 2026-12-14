@@ -5,6 +5,9 @@ import com.smallrag.ragmcp.rag.metadata.TagService;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
+import java.util.Map;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -49,9 +52,20 @@ class TagMcpToolsTest {
 
     @Test
     void listTagsDelegates() {
-        when(tagService.listTags()).thenReturn(java.util.Map.of("tags", java.util.List.of()));
+        when(tagService.listTags()).thenReturn(Map.of("tags", List.of()));
 
         assertThat(tools.ragListTags()).contains("\"tags\":[]");
+    }
+
+    @Test
+    void blankDocumentIdIsRejectedBeforeService() {
+        assertThat(tools.ragSetTags(null, "架构", null))
+                .contains("\"error\"")
+                .contains("documentId 不能为空");
+        assertThat(tools.ragSetTags("  ", "架构", null))
+                .contains("\"error\"")
+                .contains("documentId 不能为空");
+        verifyNoInteractions(tagService);
     }
 
     @Test

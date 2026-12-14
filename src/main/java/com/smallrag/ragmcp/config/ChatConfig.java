@@ -29,14 +29,18 @@ import org.springframework.context.annotation.Configuration;
 public class ChatConfig {
 
     /**
-     * 构建独立的 Chat 模型（不参与 Embedding 端点、密钥与超时的回退）。
+     * 构建独立的 Chat 客户端（不参与 Embedding 端点、密钥与超时的回退）。
+     *
+     * <p>注册为独立 Bean 并声明 {@code destroyMethod = "close"}：{@link OpenAIClient}
+     * 持有 OkHttp 连接池与调度线程，而 {@link ChatModel} 不实现 {@code Closeable}，
+     * Spring 无法从模型 Bean 推断出关闭方法。
      *
      * @param properties RAG 配置（含 rag.chat.*）
-     * @return ChatModel Bean
+     * @return OpenAIClient Bean，应用关闭时自动 close
      */
-    @Bean
+    @Bean(destroyMethod = "close")
     @ConditionalOnProperty(name = "rag.chat.enabled", havingValue = "true")
-    public ChatModel chatModel(RagProperties properties) {
+    public OpenAIClient openAiClient(RagProperties properties) {
         RagProperties.Chat chat = properties.getChat();
         chat.validate();
 
@@ -49,7 +53,21 @@ public class ChatConfig {
                 .apiKey(chat.getApiKey())
                 .httpClient(httpClientBuilder.build())
                 .build();
-        OpenAIClient client = new OpenAIClientImpl(clientOptions);
+        return new OpenAIClientImpl(clientOptions);
+    }
+
+    /**
+     * 构建独立的 Chat 模型（复用已装配并受生命周期管理的 {@link OpenAIClient}）。
+     *
+     * @param client     Chat 客户端
+     * @param properties RAG 配置（含 rag.chat.*）
+     * @return ChatModel Bean
+     */
+    @Bean
+    @ConditionalOnProperty(name = "rag.chat.enabled", havingValue = "true")
+    public ChatModel chatModel(OpenAIClient client, RagProperties properties) {
+        RagProperties.Chat chat = properties.getChat();
+        chat.validate();
 
         return OpenAiChatModel.builder()
                 .openAiClient(client)

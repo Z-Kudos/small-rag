@@ -466,6 +466,77 @@ class SqliteVectorStoreTest {
     }
 
     @Test
+    void deleteByFilterFallbackRollsBackWholeTransactionOnFailure() throws Exception {
+        EmbeddingModel model = TestEmbeddingModels.fixed(new float[] {1f, 0f, 0f});
+        SqliteVectorStore store = new SqliteVectorStore(properties(3), model);
+        store.ensureReady();
+        List<Document> documents = new java.util.ArrayList<>();
+        for (int i = 0; i < 501; i++) {
+            documents.add(document("d" + i, "child", "p", "文本" + i));
+        }
+        store.add(documents);
+        List<String> ids = documents.stream().map(Document::getId).toList();
+        // 触发器让第二批（第 501 个 id）删除失败：没有事务时第一批 500 条已提交
+        try (Connection connection = SqliteSupport.open(dbPath);
+             Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TRIGGER fail_filter_delete BEFORE DELETE ON small_rag_chunks"
+                    + " WHEN OLD.id = '" + ids.get(500) + "'"
+                    + " BEGIN SELECT RAISE(ABORT, 'boom'); END");
+        }
+        // 顶层 OR 不可下推：必须走 Java 兜底分支，且匹配全部 501 条
+        Filter.Expression filter = new Filter.Expression(Filter.ExpressionType.OR,
+                new Filter.Expression(Filter.ExpressionType.EQ,
+                        new Filter.Key("chunk_type"), new Filter.Value("child")),
+                new Filter.Expression(Filter.ExpressionType.EQ,
+                        new Filter.Key("chunk_type"), new Filter.Value("parent")));
+
+        assertThatThrownBy(() -> store.delete(filter)).isInstanceOf(IllegalStateException.class);
+
+        assertThat(store.countChunks()).isEqualTo(501);
+    }
+
+    @Test
+    void searchRejectsQueryVectorWithUnexpectedDimension() {
+        SqliteVectorStore store = new SqliteVectorStore(properties(32), TestEmbeddingModels.hashing(32));
+        store.ensureReady();
+        store.add(List.of(document("d1", "child", "p1", "向量检索")));
+        // 同一数据库、不同维度的查询模型：不能让维度错误伪装成“空结果”
+        SqliteVectorStore mismatched =
+                new SqliteVectorStore(properties(32), TestEmbeddingModels.hashing(8));
+
+        assertThatThrownBy(() -> mismatched.similaritySearch(SearchRequest.builder()
+                .query("向量检索").topK(5).similarityThreshold(0.0).build()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("查询 Embedding 维度")
+                .hasMessageContaining("期望=32")
+                .hasMessageContaining("实际=8");
+    }
+
+    @Test
+    void addRejectsNullEmbeddingVectorWithContext() {
+        EmbeddingModel model = org.mockito.Mockito.mock(EmbeddingModel.class);
+        org.mockito.Mockito.when(model.embed(org.mockito.ArgumentMatchers.<List<String>>any()))
+                .thenReturn(java.util.Arrays.asList((float[]) null));
+        SqliteVectorStore store = new SqliteVectorStore(properties(3), model);
+        Document document = document("d1", "child", "p1", "文本");
+
+        assertThatThrownBy(() -> store.add(List.of(document)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("空向量")
+                .hasMessageContaining(document.getId());
+        assertThat(store.countChunks()).isZero();
+    }
+
+    @Test
+    void sqliteDocumentPointsPortFallsBackWhenDatabaseUnreadable() {
+        // 路径指向目录：打开数据库必然失败，端口必须按契约回退而不是抛异常
+        SqliteDocumentPointsPort port = new SqliteDocumentPointsPort(tempDir.toString());
+
+        assertThat(port.findPointIds("doc-1")).isEmpty();
+        assertThat(port.fetchParents(Set.of("doc-1#p0"))).isEmpty();
+    }
+
+    @Test
     void sqliteDocumentPointsPortRejectsNonUuidPointIds() {
         SqliteDocumentPointsPort port = new SqliteDocumentPointsPort(dbPath);
 

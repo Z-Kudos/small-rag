@@ -45,6 +45,10 @@ public class ChunkingReindexRunner implements ApplicationRunner {
     private final IndexActivityGuard activity;
     private final ReindexTaskService reindexTaskService;
 
+    /** 预检结果：当前切分签名与归档文档摘要。 */
+    private record Precheck(String signature, List<ArchivedDocumentSummary> documents) {
+    }
+
     @Override
     public void run(ApplicationArguments args) {
         if (!properties.getChunking().isAutoRechunk()) {
@@ -60,20 +64,13 @@ public class ChunkingReindexRunner implements ApplicationRunner {
             return;
         }
 
-        String signature;
-        List<ArchivedDocumentSummary> documents;
-        try {
-            signature = ChunkingSignature.of(properties, IndexNamespaces.of(properties, qdrantProperties));
-            documents = documentArchive.listSummaries();
-        } catch (Exception e) {
-            // 预检（签名计算 / 归档索引）失败同样不能阻断启动：留给下次启动重试
-            log.warn("启动自动重切预检失败，跳过本次，不阻断启动: {}", e.toString());
+        Precheck precheck = precheck();
+        if (precheck == null) {
             return;
         }
-        List<ArchivedDocumentSummary> pending = outdatedDocuments(documents, signature);
-
+        List<ArchivedDocumentSummary> pending = outdatedDocuments(precheck.documents(), precheck.signature());
         if (pending.isEmpty()) {
-            log.debug("切分配置未变化，无需自动重切（已归档 {} 篇）", documents.size());
+            log.debug("切分配置未变化，无需自动重切（已归档 {} 篇）", precheck.documents().size());
             return;
         }
 
@@ -87,59 +84,99 @@ public class ChunkingReindexRunner implements ApplicationRunner {
         try {
             // 预检与取锁之间归档可能被目录同步/其他 runner 改变：锁内重新列表，
             // 避免漏切新增文档、把已删除文档误计为失败
-            try {
-                documents = documentArchive.listSummaries();
-            } catch (Exception e) {
-                log.warn("取锁后读取归档索引失败，跳过本次自动重切: {}", e.toString());
+            List<ArchivedDocumentSummary> current = reloadUnderLease();
+            if (current == null) {
                 return;
             }
-            pending = outdatedDocuments(documents, signature);
+            pending = outdatedDocuments(current, precheck.signature());
             if (pending.isEmpty()) {
-                log.debug("取锁后切分配置已无待处理文档（已归档 {} 篇）", documents.size());
+                log.debug("取锁后切分配置已无待处理文档（已归档 {} 篇）", current.size());
                 return;
             }
             log.info("检测到切分配置变化，开始自动重切: {} 篇（当前策略 {}）",
                     pending.size(), properties.getChunking().getStrategy());
-            int succeeded = 0;
-            int failed = 0;
-            int consecutiveFailures = 0;
-            for (ArchivedDocumentSummary summary : pending) {
-                if (Thread.currentThread().isInterrupted()) {
-                    log.warn("启动自动重切被中断，剩余文档留到下次启动");
-                    break;
-                }
-                if (!activity.isHeldBy(label)) {
-                    log.error("索引活动锁已丢失，停止启动自动重切，剩余文档留到下次启动");
-                    break;
-                }
-                try {
-                    Optional<ArchivedDocument> found = documentArchive.find(summary.documentId());
-                    if (found.isEmpty()) {
-                        // 预检后文档被删除：跳过而不是计为失败，避免连续失败提前终止整轮
-                        log.debug("归档文档已删除，跳过自动重切: docId={}", summary.documentId());
-                        continue;
-                    }
-                    ArchivedDocument document = found.get();
-                    ragService.reindex(document.documentId(), document.text(), document.metadata());
-                    documentArchive.markIndexed(document.documentId(), signature);
-                    succeeded++;
-                    consecutiveFailures = 0;
-                } catch (Exception e) {
-                    failed++;
-                    consecutiveFailures++;
-                    log.warn("自动重切失败，将在下次启动重试: docId={}, 原因={}",
-                            summary.documentId(), e.toString());
-                    if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-                        log.error("连续 {} 篇重切失败，停止本次自动重切（可能是 Qdrant 或 Embedding 服务不可用）",
-                                consecutiveFailures);
-                        break;
-                    }
-                }
-            }
-            log.info("自动重切完成: 成功={}, 失败={}", succeeded, failed);
+            reindexPending(label, pending, precheck.signature());
         } finally {
             activity.release(lease.get());
         }
+    }
+
+    /**
+     * 计算签名并读取归档摘要；任一失败只告警（下次启动重试），不阻断启动。
+     *
+     * @return 预检结果；失败时为 null
+     */
+    private Precheck precheck() {
+        try {
+            String signature = ChunkingSignature.of(properties,
+                    IndexNamespaces.of(properties, qdrantProperties));
+            return new Precheck(signature, documentArchive.listSummaries());
+        } catch (Exception e) {
+            // 预检（签名计算 / 归档索引）失败同样不能阻断启动：留给下次启动重试
+            log.warn("启动自动重切预检失败，跳过本次，不阻断启动: {}", e.toString());
+            return null;
+        }
+    }
+
+    /**
+     * 持锁后重新读取归档摘要：预检之后归档可能已变化。
+     *
+     * @return 最新摘要；读取失败时为 null
+     */
+    private List<ArchivedDocumentSummary> reloadUnderLease() {
+        try {
+            return documentArchive.listSummaries();
+        } catch (Exception e) {
+            log.warn("取锁后读取归档索引失败，跳过本次自动重切: {}", e.toString());
+            return null;
+        }
+    }
+
+    /**
+     * 逐篇重切待处理文档；连续失败达到上限时停止本轮。
+     *
+     * @param label     活动锁标签，用于每篇开始前确认锁仍被本线程持有
+     * @param pending   待重切文档
+     * @param signature 当前切分签名，成功后写回归档摘要
+     */
+    private void reindexPending(String label, List<ArchivedDocumentSummary> pending, String signature) {
+        int succeeded = 0;
+        int failed = 0;
+        int consecutiveFailures = 0;
+        for (ArchivedDocumentSummary summary : pending) {
+            if (Thread.currentThread().isInterrupted()) {
+                log.warn("启动自动重切被中断，剩余文档留到下次启动");
+                break;
+            }
+            if (!activity.isHeldBy(label)) {
+                log.error("索引活动锁已丢失，停止启动自动重切，剩余文档留到下次启动");
+                break;
+            }
+            try {
+                Optional<ArchivedDocument> found = documentArchive.find(summary.documentId());
+                if (found.isEmpty()) {
+                    // 预检后文档被删除：跳过而不是计为失败，避免连续失败提前终止整轮
+                    log.debug("归档文档已删除，跳过自动重切: docId={}", summary.documentId());
+                    continue;
+                }
+                ArchivedDocument document = found.get();
+                ragService.reindex(document.documentId(), document.text(), document.metadata());
+                documentArchive.markIndexed(document.documentId(), signature);
+                succeeded++;
+                consecutiveFailures = 0;
+            } catch (Exception e) {
+                failed++;
+                consecutiveFailures++;
+                log.warn("自动重切失败，将在下次启动重试: docId={}, 原因={}",
+                        summary.documentId(), e.toString());
+                if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                    log.error("连续 {} 篇重切失败，停止本次自动重切（可能是 Qdrant 或 Embedding 服务不可用）",
+                            consecutiveFailures);
+                    break;
+                }
+            }
+        }
+        log.info("自动重切完成: 成功={}, 失败={}", succeeded, failed);
     }
 
     private static List<ArchivedDocumentSummary> outdatedDocuments(

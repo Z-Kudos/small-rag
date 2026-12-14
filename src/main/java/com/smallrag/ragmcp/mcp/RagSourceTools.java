@@ -59,6 +59,10 @@ public class RagSourceTools {
             @McpToolParam(description = "新的完整文本", required = true) String text,
             @McpToolParam(description = "新元数据；不传则保留原元数据", required = false) Map<String, String> metadata) {
         log.debug("MCP rag_update 调用，documentId={}, textLength={}", documentId, text == null ? 0 : text.length());
+        String invalidDocumentId = McpToolSupport.requireNonBlank(objectMapper, "documentId", documentId);
+        if (invalidDocumentId != null) {
+            return invalidDocumentId;
+        }
         return McpToolSupport.call(objectMapper, "更新",
                 () -> McpToolSupport.ingestResult(objectMapper, ragService.update(documentId, text, metadata)));
     }
@@ -70,6 +74,10 @@ public class RagSourceTools {
      * 回执中的 {@code deleted} 仅在归档删除成功（或无需删除）时为 true。
      * 墓碑清理失败不影响删除结果，只以 {@code tombstoneCleaned=false} 告警。
      *
+     * <p>不设 {@code confirm} 门：documentId 是精确且不可猜测的 UUID，重复删除幂等
+     * （{@code documentExisted=false}），新增必填参数还会破坏已发布的工具契约；
+     * 需要二次确认的客户端可先用 rag_list 核对。
+     *
      * @param documentId 文档 id（UUID）
      * @return 删除回执：documentId、deleted、documentExisted、archiveStatus、tombstoneCleaned
      */
@@ -77,6 +85,10 @@ public class RagSourceTools {
     public String ragDelete(
             @McpToolParam(description = "文档 id（UUID）", required = true) String documentId) {
         log.debug("MCP rag_delete 调用，documentId={}", documentId);
+        String invalidDocumentId = McpToolSupport.requireNonBlank(objectMapper, "documentId", documentId);
+        if (invalidDocumentId != null) {
+            return invalidDocumentId;
+        }
         return McpToolSupport.call(objectMapper, "删除", () -> {
             RagService.DeleteResult result = ragService.delete(documentId);
             Map<String, Object> data = new LinkedHashMap<>();

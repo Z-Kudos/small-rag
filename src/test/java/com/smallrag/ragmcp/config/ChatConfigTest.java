@@ -1,5 +1,6 @@
 package com.smallrag.ragmcp.config;
 
+import com.openai.client.OpenAIClient;
 import com.openai.core.Timeout;
 import com.smallrag.ragmcp.mcp.RagChatMcpTools;
 import com.smallrag.ragmcp.rag.RagService;
@@ -57,30 +58,30 @@ class ChatConfigTest {
 
     @Test
     void missingChatConfigFailsFast() {
-        assertThatThrownBy(() -> config.chatModel(properties("", "test-key", "test-model")))
+        assertThatThrownBy(() -> config.openAiClient(properties("", "test-key", "test-model")))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("CHAT_BASE_URL");
-        assertThatThrownBy(() -> config.chatModel(properties("http://localhost:9/v1", " ", "test-model")))
+        assertThatThrownBy(() -> config.openAiClient(properties("http://localhost:9/v1", " ", "test-model")))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("CHAT_API_KEY");
-        assertThatThrownBy(() -> config.chatModel(properties("http://localhost:9/v1", "test-key", "")))
+        assertThatThrownBy(() -> config.openAiClient(properties("http://localhost:9/v1", "test-key", "")))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("CHAT_MODEL");
     }
 
     @Test
     void chatBaseUrlMustContainV1() {
-        assertThatThrownBy(() -> config.chatModel(
+        assertThatThrownBy(() -> config.openAiClient(
                 properties("http://localhost:9", "test-key", "test-model")))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("CHAT_BASE_URL")
                 .hasMessageContaining("/v1");
         // 路径段判定：/v10 与 /v1beta 不是 /v1
-        assertThatThrownBy(() -> config.chatModel(
+        assertThatThrownBy(() -> config.openAiClient(
                 properties("http://localhost:9/v10", "test-key", "test-model")))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("/v1");
-        assertThatThrownBy(() -> config.chatModel(
+        assertThatThrownBy(() -> config.openAiClient(
                 properties("http://localhost:9/v1beta", "test-key", "test-model")))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("/v1");
@@ -88,7 +89,7 @@ class ChatConfigTest {
 
     @Test
     void chatBaseUrlWithoutSchemeGetsSpecificError() {
-        assertThatThrownBy(() -> config.chatModel(
+        assertThatThrownBy(() -> config.openAiClient(
                 properties("localhost:11434/v1", "test-key", "test-model")))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("CHAT_BASE_URL")
@@ -97,7 +98,7 @@ class ChatConfigTest {
 
     @Test
     void missingNamesAreListedTogether() {
-        assertThatThrownBy(() -> config.chatModel(properties("", "", "")))
+        assertThatThrownBy(() -> config.openAiClient(properties("", "", "")))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("CHAT_BASE_URL")
                 .hasMessageContaining("CHAT_API_KEY")
@@ -107,8 +108,8 @@ class ChatConfigTest {
     @Test
     void completeConfigBuildsChatModel() {
         // 假 base-url：只验证客户端与模型可构建，不发起任何网络调用
-        ChatModel chatModel = config.chatModel(
-                properties("http://localhost:9/v1", "test-key", "test-model"));
+        RagProperties properties = properties("http://localhost:9/v1", "test-key", "test-model");
+        ChatModel chatModel = config.chatModel(config.openAiClient(properties), properties);
 
         assertThat(chatModel).isInstanceOf(OpenAiChatModel.class);
         ChatOptions options = ((OpenAiChatModel) chatModel).getDefaultOptions();
@@ -160,6 +161,21 @@ class ChatConfigTest {
                 .run(context -> assertThat(context)
                         .hasSingleBean(ChatModel.class)
                         .hasSingleBean(ChatService.class));
+    }
+
+    @Test
+    void openAiClientBeanClosesOnContextShutdown() {
+        runner.withPropertyValues(
+                        "rag.chat.enabled=true",
+                        "rag.chat.base-url=http://localhost:9/v1",
+                        "rag.chat.api-key=test-key",
+                        "rag.chat.model=test-model")
+                .run(context -> {
+                    assertThat(context).hasSingleBean(OpenAIClient.class);
+                    // ChatModel 不实现 Closeable：关闭钩子必须挂在客户端 Bean 上
+                    assertThat(context.getBeanFactory().getBeanDefinition("openAiClient")
+                            .getDestroyMethodName()).isEqualTo("close");
+                });
     }
 
     @Test

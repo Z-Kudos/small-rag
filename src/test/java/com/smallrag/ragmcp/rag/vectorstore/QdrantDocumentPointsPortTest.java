@@ -21,6 +21,9 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -28,6 +31,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -191,7 +195,7 @@ class QdrantDocumentPointsPortTest {
 
         @SuppressWarnings({"unchecked", "rawtypes"})
         ArgumentCaptor<List<PointId>> batches = ArgumentCaptor.forClass((Class) List.class);
-        verify(client, org.mockito.Mockito.times(2)).retrieveAsync(
+        verify(client, times(2)).retrieveAsync(
                 eq(properties.getCollectionName()), batches.capture(), eq(true), eq(true), isNull());
         // 501 个父块按端口批量上限 500 分两批，不得一次请求全部
         assertThat(batches.getAllValues()).extracting(List::size).containsExactly(500, 1);
@@ -223,7 +227,7 @@ class QdrantDocumentPointsPortTest {
         assertThat(result).contains(Set.of(first.toString(), second.toString()));
         ArgumentCaptor<Points.ScrollPoints> requests =
                 ArgumentCaptor.forClass(Points.ScrollPoints.class);
-        verify(client, org.mockito.Mockito.times(2)).scrollAsync(requests.capture());
+        verify(client, times(2)).scrollAsync(requests.capture());
         assertThat(requests.getAllValues().get(1).getOffset()).isEqualTo(pageOffset);
     }
 
@@ -232,15 +236,15 @@ class QdrantDocumentPointsPortTest {
         QdrantClient client = mock(QdrantClient.class);
         QdrantDocumentPointsPort port = new QdrantDocumentPointsPort(client, new QdrantProperties());
 
-        org.assertj.core.api.Assertions.assertThatCode(() -> port.deletePoints(null))
+        assertThatCode(() -> port.deletePoints(null))
                 .doesNotThrowAnyException();
-        org.assertj.core.api.Assertions.assertThatCode(() -> port.deletePoints(Set.of()))
+        assertThatCode(() -> port.deletePoints(Set.of()))
                 .doesNotThrowAnyException();
         // 契约：非法元素是调用方错误（IllegalArgumentException），与 SQLite 实现一致
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> port.deletePoints(Set.of("not-a-uuid")))
+        assertThatThrownBy(() -> port.deletePoints(Set.of("not-a-uuid")))
                 .isInstanceOf(IllegalArgumentException.class);
         // JDK 宽松解析会接受 "1-1-1-1-1"：非规范形式同样必须拒绝
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> port.deletePoints(Set.of("1-1-1-1-1")))
+        assertThatThrownBy(() -> port.deletePoints(Set.of("1-1-1-1-1")))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -258,7 +262,7 @@ class QdrantDocumentPointsPortTest {
                         .build()));
         QdrantDocumentPointsPort port = new QdrantDocumentPointsPort(client, properties);
 
-        Optional<Set<String>> result = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+        Optional<Set<String>> result = assertTimeoutPreemptively(
                 java.time.Duration.ofSeconds(5), () -> port.findPointIds("doc-1"));
 
         // 重复 offset 中止枚举并回退空集（先删后写），不得在截断集上继续
@@ -278,7 +282,7 @@ class QdrantDocumentPointsPortTest {
 
         try {
             // 中断必须恢复标志并包装抛出，不能被当作普通删除失败吞掉
-            org.assertj.core.api.Assertions.assertThatThrownBy(
+            assertThatThrownBy(
                             () -> port.deletePoints(Set.of(UUID.randomUUID().toString())))
                     .isInstanceOf(IllegalStateException.class);
             assertThat(Thread.currentThread().isInterrupted()).isTrue();
@@ -310,7 +314,7 @@ class QdrantDocumentPointsPortTest {
         });
         QdrantDocumentPointsPort port = new QdrantDocumentPointsPort(client, properties);
 
-        Optional<Set<String>> result = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+        Optional<Set<String>> result = assertTimeoutPreemptively(
                 java.time.Duration.ofSeconds(5), () -> port.findPointIds("doc-1"));
 
         assertThat(result).isEmpty();
@@ -345,7 +349,7 @@ class QdrantDocumentPointsPortTest {
         @SuppressWarnings({"unchecked", "rawtypes"})
         ArgumentCaptor<List<PointId>> batches = ArgumentCaptor.forClass((Class) List.class);
         // 与 deletePoints / fetchParents 相同：单条 gRPC 消息最多 500 个 id
-        verify(client, org.mockito.Mockito.times(2))
+        verify(client, times(2))
                 .deleteAsync(eq(properties.getCollectionName()), batches.capture());
         assertThat(batches.getAllValues()).extracting(List::size).containsExactly(500, 1);
     }
@@ -365,7 +369,7 @@ class QdrantDocumentPointsPortTest {
         QdrantDocumentPointsPort port = new QdrantDocumentPointsPort(client, properties);
 
         // 截断扫描不得驱动删除判定（防误删存活父块）：重复 offset 直接中止清理
-        org.assertj.core.api.Assertions.assertThatThrownBy(port::cleanupOrphans)
+        assertThatThrownBy(port::cleanupOrphans)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("中止孤儿清理");
     }

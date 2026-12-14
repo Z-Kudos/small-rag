@@ -68,14 +68,17 @@ public class QdrantProperties {
                     "rag.qdrant.dimension 必须大于 0（EMBEDDING_DIMENSION），当前值: " + dimension);
         }
         if (port <= 0 || port > 65535) {
-            throw new IllegalStateException("rag.qdrant.port 必须在 1..65535，当前值: " + port);
+            throw new IllegalStateException(
+                    "rag.qdrant.port 必须在 1..65535（QDRANT_PORT），当前值: " + port);
         }
         if (initTimeoutMs <= 0) {
-            throw new IllegalStateException("rag.qdrant.init-timeout-ms 必须大于 0，当前值: " + initTimeoutMs);
+            throw new IllegalStateException(
+                    "rag.qdrant.init-timeout-ms 必须大于 0（QDRANT_INIT_TIMEOUT_MS），当前值: " + initTimeoutMs);
         }
         if (requestTimeoutMs <= 0) {
             throw new IllegalStateException(
-                    "rag.qdrant.request-timeout-ms 必须大于 0，当前值: " + requestTimeoutMs);
+                    "rag.qdrant.request-timeout-ms 必须大于 0（QDRANT_REQUEST_TIMEOUT_MS），当前值: "
+                            + requestTimeoutMs);
         }
     }
 }

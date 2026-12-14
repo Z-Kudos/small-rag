@@ -2,7 +2,10 @@ package com.smallrag.ragmcp.config;
 
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * @author zjk
@@ -85,5 +88,55 @@ class RagPropertiesTest {
         assertThat(breaker.effectivePermittedCalls()).isEqualTo(1);
         breaker.setPermittedNumberOfCallsInHalfOpenState(4);
         assertThat(breaker.effectivePermittedCalls()).isEqualTo(4);
+    }
+
+    @Test
+    void queryBreakerEffectiveThresholdsAndDurationsAreLegal() {
+        RagProperties.QueryBreaker breaker = new RagProperties.QueryBreaker();
+        assertThat(breaker.effectiveFailureRateThreshold()).isEqualTo(50f);
+        assertThat(breaker.effectiveSlowCallRateThreshold()).isEqualTo(100f);
+        assertThat(breaker.effectiveWaitDurationInOpenState()).isEqualTo(Duration.ofSeconds(30));
+        assertThat(breaker.effectiveSlowCallDurationThreshold()).isEqualTo(Duration.ofSeconds(10));
+
+        // Resilience4j 要求百分比阈值在 1..100：越界钳制而不是让框架抛无字段名的异常
+        breaker.setFailureRateThreshold(0f);
+        breaker.setSlowCallRateThreshold(-5f);
+        assertThat(breaker.effectiveFailureRateThreshold()).isEqualTo(1f);
+        assertThat(breaker.effectiveSlowCallRateThreshold()).isEqualTo(1f);
+        breaker.setFailureRateThreshold(150f);
+        breaker.setSlowCallRateThreshold(101f);
+        assertThat(breaker.effectiveFailureRateThreshold()).isEqualTo(100f);
+        assertThat(breaker.effectiveSlowCallRateThreshold()).isEqualTo(100f);
+
+        // 时长必须为正：null / 0 / 负数回退默认值
+        breaker.setWaitDurationInOpenState(null);
+        breaker.setSlowCallDurationThreshold(Duration.ZERO);
+        assertThat(breaker.effectiveWaitDurationInOpenState()).isEqualTo(Duration.ofSeconds(30));
+        assertThat(breaker.effectiveSlowCallDurationThreshold()).isEqualTo(Duration.ofSeconds(10));
+        breaker.setWaitDurationInOpenState(Duration.ofSeconds(5));
+        breaker.setSlowCallDurationThreshold(Duration.ofMillis(500));
+        assertThat(breaker.effectiveWaitDurationInOpenState()).isEqualTo(Duration.ofSeconds(5));
+        assertThat(breaker.effectiveSlowCallDurationThreshold()).isEqualTo(Duration.ofMillis(500));
+    }
+
+    @Test
+    void qdrantValidationMessagesNameTheEnvironmentVariable() {
+        QdrantProperties properties = new QdrantProperties();
+        properties.setPort(0);
+        assertThatThrownBy(properties::validate)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("QDRANT_PORT");
+
+        properties = new QdrantProperties();
+        properties.setInitTimeoutMs(0);
+        assertThatThrownBy(properties::validate)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("QDRANT_INIT_TIMEOUT_MS");
+
+        properties = new QdrantProperties();
+        properties.setRequestTimeoutMs(0);
+        assertThatThrownBy(properties::validate)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("QDRANT_REQUEST_TIMEOUT_MS");
     }
 }

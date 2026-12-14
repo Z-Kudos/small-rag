@@ -66,6 +66,12 @@ public class ReindexTaskService {
      */
     static final long STATE_RELOAD_INTERVAL_SECONDS = 30;
 
+    /**
+     * 关停时等待 worker 退出的上限（毫秒）：恰好在中断后给 worker 一个收尾窗口，
+     * 与 join-timeout-seconds 的“硬超时后等待”语义不同，后者由配置控制。
+     */
+    static final long SHUTDOWN_WAIT_MS = 2_000L;
+
     private final RagService ragService;
     private final DocumentArchive documentArchive;
     private final RagProperties properties;
@@ -351,7 +357,7 @@ public class ReindexTaskService {
                 }
             }
             task.savePersisted(resumed);
-            boolean clearFirst = "rebuild".equals(task.mode) && !task.isCleared();
+            boolean clearFirst = ReindexTask.MODE_REBUILD.equals(task.mode) && !task.isCleared();
             log.info("续接重建任务: taskId={}, mode={}, 跳过已完成 {} 篇, clearFirst={}",
                     task.taskId, task.mode, task.completedCount(), clearFirst);
             startWorker(task, clearFirst);
@@ -523,7 +529,7 @@ public class ReindexTaskService {
             try {
                 RagService.RebuildResult result =
                         ragService.reindexArchived(clearFirst, task, task.completedDocumentIds());
-                if ("rebuild".equals(task.mode) && !result.aborted() && !task.isCancelled()
+                if (ReindexTask.MODE_REBUILD.equals(task.mode) && !result.aborted() && !task.isCancelled()
                         && task.isWritable()) {
                     cleanupOrphans(task);
                 }
@@ -717,7 +723,7 @@ public class ReindexTaskService {
             if (task.workerThread() != null) {
                 // 无 worker 的 interrupted 任务（重启恢复后尚未续接）等待终态必然超时
                 try {
-                    task.awaitTerminal(TimeUnit.SECONDS.toMillis(2));
+                    task.awaitTerminal(SHUTDOWN_WAIT_MS);
                 } catch (Exception e) {
                     log.debug("等待重建线程退出失败: taskId={}, 原因={}", task.taskId, e.toString());
                 }
@@ -727,7 +733,7 @@ public class ReindexTaskService {
             if (task.persistInterruptedIfNotTerminal()) {
                 log.warn("服务关闭：重建任务已保存为 interrupted，重启后自动续接: taskId={}",
                         task.taskId);
-            } else if (task.isSuspendedForRestart() && !"completed".equals(task.snapshot().status())) {
+            } else if (task.isSuspendedForRestart() && !ReindexTask.STATUS_COMPLETED.equals(task.snapshot().status())) {
                 log.warn("服务关闭：worker 因中断进入 {} 终态，已保留可续接的 interrupted 快照: taskId={}",
                         task.snapshot().status(), task.taskId);
             } else {

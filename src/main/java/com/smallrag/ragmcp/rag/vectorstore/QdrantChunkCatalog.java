@@ -23,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -32,8 +33,6 @@ import java.util.concurrent.TimeUnit;
  */
 @Slf4j
 public class QdrantChunkCatalog implements ChunkCatalog {
-
-    private static final int PAGE_SIZE = 256;
 
     private final QdrantClient client;
     private final QdrantProperties properties;
@@ -55,7 +54,7 @@ public class QdrantChunkCatalog implements ChunkCatalog {
         }
         // 本项目的 point id 恒为规范 UUID 字符串；宽松解析（"1-1-1-1-1"）直接视为未命中，
         // 避免把非规范 id 发给 Qdrant（服务端会以错误响应终止查询）。
-        Optional<java.util.UUID> uuid = PointIds.tryParsePointId(pointId);
+        Optional<UUID> uuid = PointIds.tryParsePointId(pointId);
         if (uuid.isEmpty()) {
             return Optional.empty();
         }
@@ -92,7 +91,7 @@ public class QdrantChunkCatalog implements ChunkCatalog {
         if (headingPath == null || headingPath.isBlank()) {
             return List.of();
         }
-        Map<String, String> conditions = new java.util.LinkedHashMap<>();
+        Map<String, String> conditions = new LinkedHashMap<>();
         conditions.put("heading_path", headingPath);
         if (docId != null && !docId.isBlank()) {
             conditions.put("doc_id", docId);
@@ -118,7 +117,7 @@ public class QdrantChunkCatalog implements ChunkCatalog {
         Map<String, ChunkSummary> result = new LinkedHashMap<>();
         ScrollPoints.Builder base = ScrollPoints.newBuilder()
                 .setCollectionName(properties.getCollectionName())
-                .setLimit(PAGE_SIZE)
+                .setLimit(QdrantScrolls.DEFAULT_PAGE_SIZE)
                 .setWithPayload(WithPayloadSelector.newBuilder().setEnable(true).build());
         if (filter != null) {
             base.setFilter(filter);

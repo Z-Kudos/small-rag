@@ -1,20 +1,22 @@
 package com.smallrag.ragmcp.rag.vectorstore;
 
 import com.smallrag.ragmcp.config.QdrantProperties;
+import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.chunking.ChunkingService;
 import io.qdrant.client.PointIdFactory;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.grpc.Common.Condition;
 import io.qdrant.client.grpc.Common.FieldCondition;
 import io.qdrant.client.grpc.Common.Filter;
+import io.qdrant.client.grpc.Common.IsEmptyCondition;
 import io.qdrant.client.grpc.Common.Match;
 import io.qdrant.client.grpc.Common.PointId;
 import io.qdrant.client.grpc.JsonWithInt.Value;
+import io.qdrant.client.grpc.Points.PayloadIncludeSelector;
 import io.qdrant.client.grpc.Points.RetrievedPoint;
 import io.qdrant.client.grpc.Points.ScrollPoints;
 import io.qdrant.client.grpc.Points.VectorsOutput;
 import io.qdrant.client.grpc.Points.WithPayloadSelector;
-import com.smallrag.ragmcp.rag.RagService;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
@@ -43,9 +45,6 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
     /** 单次 gRPC 请求的 id 数上限：与 SQLite 实现的批大小对齐，避免超大文档超过消息上限。 */
     private static final int BATCH_SIZE = 500;
 
-    /** scroll 单页条数：分页 helper 逐页消费，页大小只影响请求次数。 */
-    private static final int PAGE_SIZE = 256;
-
     private final QdrantClient qdrantClient;
     private final QdrantProperties properties;
 
@@ -73,7 +72,7 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                                                     .setKey("doc_id")
                                                     .setMatch(Match.newBuilder().setKeyword(docId))))
                                     .build())
-                            .setLimit(PAGE_SIZE)
+                            .setLimit(QdrantScrolls.DEFAULT_PAGE_SIZE)
                             .setWithPayload(WithPayloadSelector.newBuilder().setEnable(false).build())
                             .build(),
                     request -> qdrantClient.scrollAsync(request).get(timeout, TimeUnit.MILLISECONDS),
@@ -135,10 +134,10 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
         // 旧版本片段：有 doc_id 但没有 chunk_type，无法被 rag_rebuild 的类型过滤命中
         Filter legacy = Filter.newBuilder()
                 .addMust(Condition.newBuilder().setIsEmpty(
-                        io.qdrant.client.grpc.Common.IsEmptyCondition.newBuilder()
+                        IsEmptyCondition.newBuilder()
                                 .setKey(ChunkingService.FIELD_CHUNK_TYPE)))
                 .addMustNot(Condition.newBuilder().setIsEmpty(
-                        io.qdrant.client.grpc.Common.IsEmptyCondition.newBuilder()
+                        IsEmptyCondition.newBuilder()
                                 .setKey("doc_id")))
                 .build();
         int legacyPoints = countPoints(collection, legacy, timeout);
@@ -165,7 +164,7 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                         .setMatch(Match.newBuilder().setKeyword(ChunkingService.CHUNK_TYPE_CHUNK))))
                 .build();
         WithPayloadSelector include = WithPayloadSelector.newBuilder()
-                .setInclude(io.qdrant.client.grpc.Points.PayloadIncludeSelector.newBuilder()
+                .setInclude(PayloadIncludeSelector.newBuilder()
                         .addFields(ChunkingService.FIELD_CHUNK_TYPE)
                         .addFields(ChunkingService.FIELD_PARENT_ID))
                 .build();
@@ -175,7 +174,7 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                     ScrollPoints.newBuilder()
                             .setCollectionName(collection)
                             .setFilter(typed)
-                            .setLimit(PAGE_SIZE)
+                            .setLimit(QdrantScrolls.DEFAULT_PAGE_SIZE)
                             .setWithPayload(include)
                             .build(),
                     request -> qdrantClient.scrollAsync(request).get(timeout, TimeUnit.MILLISECONDS),
@@ -302,7 +301,7 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                     ScrollPoints.newBuilder()
                             .setCollectionName(collection)
                             .setFilter(filter)
-                            .setLimit(PAGE_SIZE)
+                            .setLimit(QdrantScrolls.DEFAULT_PAGE_SIZE)
                             .setWithPayload(WithPayloadSelector.newBuilder().setEnable(false).build())
                             .build(),
                     request -> qdrantClient.scrollAsync(request).get(timeout, TimeUnit.MILLISECONDS),

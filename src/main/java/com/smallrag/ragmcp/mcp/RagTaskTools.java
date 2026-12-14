@@ -9,6 +9,7 @@ import org.springframework.ai.mcp.annotation.McpToolParam;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * 异步重建任务 MCP 工具：{@code rag_reindex}、{@code rag_rebuild}、
@@ -79,7 +80,7 @@ public class RagTaskTools {
             @McpToolParam(description = "任务 id；为空表示最近一次重建任务", required = false) String taskId) {
         log.debug("MCP rag_task_status 调用，taskId={}", taskId);
         return McpToolSupport.call(objectMapper, "查询任务", () -> {
-            var task = reindexTaskService.status(taskId);
+            Optional<ReindexTaskService.ReindexTaskView> task = reindexTaskService.status(taskId);
             if (task.isPresent()) {
                 return objectMapper.writeValueAsString(task.get());
             }

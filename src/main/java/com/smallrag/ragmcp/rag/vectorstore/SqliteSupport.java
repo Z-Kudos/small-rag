@@ -30,8 +30,23 @@ public final class SqliteSupport {
 
     static final String META_KEY_DIMENSION = "dimension";
 
-    /** 单条 IN 删除语句的 id 数上限：避免超长列表触达 SQLite 变量上限。 */
-    static final int DELETE_BATCH_SIZE = 500;
+    /** 单条 IN 语句（删除 / 按 id 查询）的 id 数上限：避免超长列表触达 SQLite 变量上限。 */
+    static final int SQL_IN_BATCH_SIZE = 500;
+
+    /**
+     * 孤儿父块判定（表别名必须为 {@code p}）：父块自身没有可用 parent_id，
+     * 或 parent_id 已无存活的子块引用。
+     *
+     * <p>计数（诊断）与清理共用同一条件，避免两处 SQL 分叉后给出矛盾结论。
+     */
+    static final String ORPHAN_PARENT_PREDICATE = """
+            p.chunk_type = 'parent'
+              AND (p.parent_id IS NULL OR TRIM(p.parent_id) = ''
+                OR p.parent_id NOT IN (
+                    SELECT DISTINCT c.parent_id FROM small_rag_chunks c
+                    WHERE c.chunk_type IN ('child', 'chunk')
+                      AND c.parent_id IS NOT NULL AND TRIM(c.parent_id) <> ''))
+            """;
 
     /**
      * 本进程内已建好 schema 的数据库路径（规范化绝对路径）。
@@ -223,8 +238,8 @@ public final class SqliteSupport {
      */
     static int deleteChunksByIds(Connection connection, List<String> ids) throws SQLException {
         int deleted = 0;
-        for (int from = 0; from < ids.size(); from += DELETE_BATCH_SIZE) {
-            List<String> batch = ids.subList(from, Math.min(ids.size(), from + DELETE_BATCH_SIZE));
+        for (int from = 0; from < ids.size(); from += SQL_IN_BATCH_SIZE) {
+            List<String> batch = ids.subList(from, Math.min(ids.size(), from + SQL_IN_BATCH_SIZE));
             String placeholders = String.join(",", batch.stream().map(id -> "?").toList());
             try (PreparedStatement delete = connection.prepareStatement(
                     "DELETE FROM small_rag_chunks WHERE id IN (" + placeholders + ")")) {
@@ -248,6 +263,15 @@ public final class SqliteSupport {
         }
     }
 
+    /**
+     * 解码 little-endian float32 BLOB 为向量。
+     *
+     * <p>读侧容错：null、长度不是 4 的倍数（损坏 BLOB）都返回空数组而不是抛异常，
+     * 由调用方决定空向量是跳过还是回退。
+     *
+     * @param blob 编码后的字节，可为 null
+     * @return 解码后的向量；输入不可读时为空数组（永不返回 null）
+     */
     public static float[] decodeVector(byte[] blob) {
         if (blob == null || blob.length % Float.BYTES != 0) {
             return new float[0];
@@ -260,6 +284,17 @@ public final class SqliteSupport {
         return vector;
     }
 
+    /**
+     * 余弦相似度。
+     *
+     * <p>约定：任一参数为 null、长度不等或为空数组时返回
+     * {@link Double#NEGATIVE_INFINITY}（调用方据此跳过，永不进入结果）；
+     * 零向量或 NaN/∞ 输入同样返回 {@code -Infinity}，而不是 NaN。
+     *
+     * @param a 向量 a
+     * @param b 向量 b，必须与 a 等长
+     * @return [-1, 1] 内的相似度，或 {@code -Infinity} 表示不可比较
+     */
     public static double cosineSimilarity(float[] a, float[] b) {
         if (a == null || b == null || a.length != b.length || a.length == 0) {
             return Double.NEGATIVE_INFINITY;

@@ -12,6 +12,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -140,6 +141,17 @@ class RagSourceToolsTest {
 
         assertThat(tools.ragUpdate("doc-1", "text", null))
                 .isEqualTo("{\"error\":\"归档文档不存在: doc-1\"}");
+    }
+
+    @Test
+    void blankDocumentIdIsRejectedBeforeServices() {
+        assertThat(tools.ragUpdate(null, "text", null))
+                .contains("\"error\"")
+                .contains("documentId 不能为空");
+        assertThat(tools.ragDelete("  "))
+                .contains("\"error\"")
+                .contains("documentId 不能为空");
+        verifyNoInteractions(ragService, sourceSyncService);
     }
 
     @Test

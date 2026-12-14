@@ -21,6 +21,9 @@ import java.util.function.Supplier;
  * {@code RagChatMcpTools}）都以 {@code {"error": "..."}} JSON 收敛运行期故障，
  * 此处的实现保持原有输出格式不变；{@link #call} 统一了各工具的日志与收敛策略。
  *
+ * <p>例外：{@code rag_query} 保持纯文本契约（{@code 查询失败: ...}），不走 {@link #call}，
+ * 因为该工具的既有客户端按纯文本解析。
+ *
  * @author zjk
  */
 final class McpToolSupport {
@@ -67,6 +70,7 @@ final class McpToolSupport {
             data.put("error", message == null ? "未知错误" : message);
             return objectMapper.writeValueAsString(data);
         } catch (Exception e) {
+            log.warn("错误 JSON 序列化失败: 原因={}", e.toString());
             return "{\"error\":\"未知错误\"}";
         }
     }
@@ -123,8 +127,9 @@ final class McpToolSupport {
      * <p>语义与边界统一由 {@link TextTruncation#snippet} 维护，此处只保留 MCP 的调用入口。
      *
      * @param text     原文，可为 null
-     * @param maxChars 摘要最大长度
-     * @return 摘要
+     * @param maxChars 截断前的最大长度（UTF-16 单元）；{@code <= 0} 返回空串
+     * @return 摘要；发生截断时长度为 {@code maxChars + 1}（含省略号），
+     *         因此按“结果不超过 maxChars”做预算的调用方需自行留余量
      */
     static String snippet(String text, int maxChars) {
         return TextTruncation.snippet(text, maxChars);

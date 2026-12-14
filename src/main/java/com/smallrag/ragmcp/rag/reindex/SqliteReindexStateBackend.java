@@ -10,6 +10,7 @@ import java.sql.ResultSet;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 把重建任务状态写入 SQLite 的 {@code reindex_state} 表（与向量数据同一数据库文件）。
@@ -24,13 +25,13 @@ public final class SqliteReindexStateBackend implements ReindexStateBackend {
 
     private final ObjectMapper objectMapper;
     private final String path;
-    private final java.util.concurrent.locks.ReentrantLock writeLock;
+    private final ReentrantLock writeLock;
 
     /**
      * 独立使用（测试 / 单组件）时自带私有写锁。
      */
     public SqliteReindexStateBackend(ObjectMapper objectMapper, String path) {
-        this(objectMapper, path, new java.util.concurrent.locks.ReentrantLock());
+        this(objectMapper, path, new ReentrantLock());
     }
 
     /**
@@ -40,7 +41,7 @@ public final class SqliteReindexStateBackend implements ReindexStateBackend {
      *                  同一 SQLite 文件的进程内写操作全部串行化，不只依赖 busy_timeout
      */
     public SqliteReindexStateBackend(ObjectMapper objectMapper, String path,
-            java.util.concurrent.locks.ReentrantLock writeLock) {
+            ReentrantLock writeLock) {
         this.objectMapper = objectMapper;
         this.path = path;
         this.writeLock = writeLock;
@@ -122,8 +123,7 @@ public final class SqliteReindexStateBackend implements ReindexStateBackend {
                     objectMapper.readValue(payload, ReindexStateStore.PersistedTask.class);
             if (task.view() == null || task.view().taskId() == null) {
                 // 完整 payload 可能含数万条已完成 id：只记长度，避免一条坏记录占满日志
-                log.warn("跳过不完整的重建任务状态: payloadLength={}",
-                        payload == null ? 0 : payload.length());
+                log.warn("跳过不完整的重建任务状态: payloadLength={}", payload.length());
                 return null;
             }
             return task;

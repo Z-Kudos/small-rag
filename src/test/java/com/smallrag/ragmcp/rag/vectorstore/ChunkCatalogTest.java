@@ -118,6 +118,20 @@ class ChunkCatalogTest {
     }
 
     @Test
+    void sqliteFindByPointIdNormalizesUppercaseUuid() {
+        EmbeddingModel model = TestEmbeddingModels.hashing(8);
+        SqliteVectorStore store = new SqliteVectorStore(properties(8), model);
+        store.ensureReady();
+        // 真实 UUID 含十六进制字母：大写拼写必须命中同一条记录（与 Qdrant 路径一致）
+        String pointId = UUID.randomUUID().toString();
+        store.add(List.of(document(pointId, "doc-1", "child", "doc-1#p0", "指南 > 安装")));
+        SqliteChunkCatalog catalog = new SqliteChunkCatalog(dbPath);
+
+        assertThat(catalog.findByPointId(pointId.toUpperCase()))
+                .get().extracting(ChunkSummary::pointId).isEqualTo(pointId);
+    }
+
+    @Test
     void sqliteHeadingQueryToleratesMalformedMetadata() throws Exception {
         try (Connection connection = SqliteSupport.open(dbPath)) {
             try (PreparedStatement insert = connection.prepareStatement(

@@ -42,6 +42,13 @@ class QdrantCollectionManager implements AutoCloseable {
     static final long RETRY_INTERVAL_MS = 30_000L;
 
     /**
+     * 在 {@code rag.qdrant.init-timeout-ms} 之上追加的余量：同一超时同时用于
+     * {@code Future.get} 等待与 payload 索引 RPC 的 gRPC deadline，留出回调/调度开销，
+     * 避免 RPC 刚返回、等待方却已先超时。
+     */
+    static final long INIT_TIMEOUT_MARGIN_MS = 1_000L;
+
+    /**
      * 过滤 / 图查询依赖的 payload 字段：统一建 keyword 索引。
      *
      * <p>{@code tags} 是数组字段：Qdrant 的 keyword 索引会为数组的每个元素建索引，
@@ -112,7 +119,7 @@ class QdrantCollectionManager implements AutoCloseable {
      */
     void ensure() {
         String collection = properties.getCollectionName();
-        long timeout = properties.getInitTimeoutMs() + 1000L;
+        long timeout = properties.getInitTimeoutMs() + INIT_TIMEOUT_MARGIN_MS;
         try {
             boolean exists = Boolean.TRUE.equals(client.collectionExistsAsync(collection)
                     .get(timeout, TimeUnit.MILLISECONDS));
@@ -144,7 +151,8 @@ class QdrantCollectionManager implements AutoCloseable {
     private void validateDimension(String collection, long timeout)
             throws InterruptedException, ExecutionException, TimeoutException {
         Integer actual = readVectorSize(collection, timeout);
-        log.info("Qdrant 集合已存在: {}, 配置维度={}, 集合维度={}",
+        // 与 createCollection 的成功日志区分：此处只表示“已读到集合信息并校验维度”
+        log.info("Qdrant 集合维度校验: collection={}, 配置维度={}, 集合维度={}",
                 collection, properties.getDimension(), actual);
         if (actual == null) {
             // 集合已证明存在，此处仅维度不可读：按 fail-fast 处理，不得带病放行

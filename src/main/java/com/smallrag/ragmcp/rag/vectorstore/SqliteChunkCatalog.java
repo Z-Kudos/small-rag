@@ -1,6 +1,5 @@
 package com.smallrag.ragmcp.rag.vectorstore;
 
-import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.ObjectMapper;
 
 import java.sql.Connection;
@@ -9,15 +8,14 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * SQLite 实现的 {@link ChunkCatalog}：直接查询 {@code small_rag_chunks} 表。
  *
  * @author zjk
  */
-@Slf4j
 public class SqliteChunkCatalog implements ChunkCatalog {
 
     private final String path;
@@ -42,8 +40,13 @@ public class SqliteChunkCatalog implements ChunkCatalog {
         if (pointId == null || pointId.isBlank()) {
             return Optional.empty();
         }
+        // 与 Qdrant 路径一致：先严格解析再以小写规范形式查询；否则大写 UUID 在 Qdrant 命中、SQLite 未命中
+        Optional<UUID> uuid = PointIds.tryParsePointId(pointId);
+        if (uuid.isEmpty()) {
+            return Optional.empty();
+        }
         String sql = "SELECT id, content, metadata FROM small_rag_chunks WHERE id = ? LIMIT 1";
-        List<ChunkSummary> hits = query(sql, statement -> statement.setString(1, pointId));
+        List<ChunkSummary> hits = query(sql, statement -> statement.setString(1, uuid.get().toString()));
         return hits.stream().findFirst();
     }
 

@@ -2,9 +2,11 @@ package com.smallrag.ragmcp.rag.vectorstore;
 
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * {@link PointIds} 的黄金值测试：point id 是跨重启、跨版本的数据寻址契约，
@@ -58,7 +60,7 @@ class PointIdsTest {
         assertThat(PointIds.tryParsePointId(null)).isEmpty();
         // 大写是同一 UUID 的另一种拼写：允许解析，调用方负责规范化
         assertThat(PointIds.parsePointId(canonical.toString().toUpperCase())).isEqualTo(canonical);
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> PointIds.parsePointId("1-1-1-1-1"))
+        assertThatThrownBy(() -> PointIds.parsePointId("1-1-1-1-1"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("规范 UUID");
     }
@@ -67,8 +69,8 @@ class PointIdsTest {
     void parentAndChunkNamespacesDoNotCollide() {
         // 区分度：去掉前缀时两条 UUID 与无前缀输入完全相同
         assertThat(PointIds.parentPointUuid("x")).isNotEqualTo(
-                UUID.nameUUIDFromBytes("x".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                UUID.nameUUIDFromBytes("x".getBytes(StandardCharsets.UTF_8)));
         assertThat(PointIds.chunkPointUuid("x", "", 0)).isNotEqualTo(
-                UUID.nameUUIDFromBytes("x::0".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                UUID.nameUUIDFromBytes("x::0".getBytes(StandardCharsets.UTF_8)));
     }
 }

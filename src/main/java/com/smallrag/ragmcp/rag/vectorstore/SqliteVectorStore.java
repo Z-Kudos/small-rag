@@ -18,7 +18,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
@@ -108,6 +107,19 @@ public class SqliteVectorStore implements VectorStore {
                     "Embedding 返回数量与文档数不一致: expected=" + documents.size()
                             + ", actual=" + (vectors == null ? -1 : vectors.size()));
         }
+        // 打开连接前先校验：维度错误 / null 向量不应进入事务，也不该以无上下文的 NPE 出现
+        for (int i = 0; i < documents.size(); i++) {
+            float[] vector = vectors.get(i);
+            if (vector == null) {
+                throw new IllegalStateException("Embedding 返回空向量: 文档序号=" + i
+                        + ", documentId=" + documents.get(i).getId());
+            }
+            if (vector.length != dimension) {
+                throw new IllegalStateException(
+                        "Embedding 维度与配置不一致: 期望=" + dimension + ", 实际=" + vector.length
+                                + "。请让 rag.vector-store.sqlite.dimension 与 Embedding 模型一致。");
+            }
+        }
         writeLock.lock();
         try (Connection connection = SqliteSupport.open(path)) {
             connection.setAutoCommit(false);
@@ -119,11 +131,6 @@ public class SqliteVectorStore implements VectorStore {
                 for (int i = 0; i < documents.size(); i++) {
                     Document document = documents.get(i);
                     float[] vector = vectors.get(i);
-                    if (vector.length != dimension) {
-                        throw new IllegalStateException(
-                                "Embedding 维度与配置不一致: 期望=" + dimension + ", 实际=" + vector.length
-                                        + "。请让 rag.vector-store.sqlite.dimension 与 Embedding 模型一致。");
-                    }
                     Map<String, Object> metadata = document.getMetadata() == null
                             ? Map.of() : document.getMetadata();
                     insert.setString(1, document.getId());
@@ -139,9 +146,20 @@ public class SqliteVectorStore implements VectorStore {
                 }
                 insert.executeBatch();
                 connection.commit();
-            } catch (SQLException e) {
-                connection.rollback();
-                throw new IllegalStateException("SQLite 写入失败: " + path + "，原因=" + e.getMessage(), e);
+            } catch (Exception e) {
+                // 不只 SQLException：JSON 序列化失败等运行时异常同样必须显式回滚，
+                // 不能依赖“关闭连接时由驱动回滚”的实现细节
+                try {
+                    connection.rollback();
+                } catch (Exception ignored) {
+                    // 回滚失败不掩盖原始失败
+                }
+                if (e instanceof SQLException sql) {
+                    throw new IllegalStateException(
+                            "SQLite 写入失败: " + path + "，原因=" + sql.getMessage(), sql);
+                }
+                throw e instanceof RuntimeException runtime ? runtime
+                        : new IllegalStateException("SQLite 写入失败: " + path, e);
             }
         } catch (SQLException e) {
             throw new IllegalStateException("SQLite 写入失败: " + path + "，原因=" + e.getMessage(), e);
@@ -195,19 +213,36 @@ public class SqliteVectorStore implements VectorStore {
                 }
                 return;
             }
-            // 表达式形态无法下推：全量扫描后用 Java 层语义计算待删 id
-            List<String> doomed = new ArrayList<>();
-            try (PreparedStatement select = connection.prepareStatement(
-                    "SELECT id, metadata FROM small_rag_chunks");
-                 ResultSet rows = select.executeQuery()) {
-                while (rows.next()) {
-                    Map<String, Object> metadata = parseMetadata(rows.getString("metadata"));
-                    if (SqliteFilters.matches(filterExpression, metadata)) {
-                        doomed.add(rows.getString("id"));
+            // 表达式形态无法下推：全量扫描后用 Java 层语义计算待删 id。
+            // 与 delete(List) 一致：多批删除包在同一事务里，中途失败整体回滚。
+            connection.setAutoCommit(false);
+            try {
+                List<String> doomed = new ArrayList<>();
+                try (PreparedStatement select = connection.prepareStatement(
+                        "SELECT id, metadata FROM small_rag_chunks");
+                     ResultSet rows = select.executeQuery()) {
+                    while (rows.next()) {
+                        Map<String, Object> metadata = parseMetadata(rows.getString("metadata"));
+                        if (SqliteFilters.matches(filterExpression, metadata)) {
+                            doomed.add(rows.getString("id"));
+                        }
                     }
                 }
+                SqliteSupport.deleteChunksByIds(connection, doomed);
+                connection.commit();
+            } catch (Exception e) {
+                try {
+                    connection.rollback();
+                } catch (Exception ignored) {
+                    // 回滚失败不掩盖原始失败
+                }
+                if (e instanceof SQLException sql) {
+                    throw new IllegalStateException(
+                            "SQLite 删除失败: " + path + "，原因=" + sql.getMessage(), sql);
+                }
+                throw e instanceof RuntimeException runtime ? runtime
+                        : new IllegalStateException("SQLite 删除失败: " + path, e);
             }
-            SqliteSupport.deleteChunksByIds(connection, doomed);
         } catch (SQLException e) {
             throw new IllegalStateException("SQLite 删除失败: " + path + "，原因=" + e.getMessage(), e);
         } finally {
@@ -229,6 +264,13 @@ public class SqliteVectorStore implements VectorStore {
             throw new IllegalStateException("Embedding 返回空向量");
         }
         float[] queryVector = embedded.get(0);
+        if (queryVector == null || queryVector.length != dimension) {
+            // 不能让维度错误伪装成“空结果”：cosineSimilarity 对长度不等返回 -Infinity 并被跳过
+            throw new IllegalStateException(
+                    "查询 Embedding 维度与配置不一致: 期望=" + dimension
+                            + ", 实际=" + (queryVector == null ? "null" : queryVector.length)
+                            + "。请让 rag.vector-store.sqlite.dimension 与 Embedding 模型一致。");
+        }
         int topK = request.getTopK() > 0 ? request.getTopK() : SearchRequest.DEFAULT_TOP_K;
         double threshold = request.getSimilarityThreshold();
         Filter.Expression filter = request.hasFilterExpression() ? request.getFilterExpression() : null;
@@ -303,13 +345,6 @@ public class SqliteVectorStore implements VectorStore {
     private record ScoredDocument(Document document, double score, long sequence) {
     }
 
-    /**
-     * @return 存储路径（用于诊断 / 日志）
-     */
-    public String location() {
-        return "sqlite:" + path;
-    }
-
     private void verifyDimension(Connection connection) throws SQLException {
         try (PreparedStatement select = connection.prepareStatement(
                 "SELECT value FROM backend_meta WHERE key = ?")) {
@@ -377,15 +412,9 @@ public class SqliteVectorStore implements VectorStore {
     public long countOrphanParents() {
         try (Connection connection = SqliteSupport.open(path)) {
             try (Statement statement = connection.createStatement();
-                 ResultSet rows = statement.executeQuery("""
-                         SELECT COUNT(*) FROM small_rag_chunks p
-                         WHERE p.chunk_type = 'parent'
-                           AND (p.parent_id IS NULL OR TRIM(p.parent_id) = ''
-                             OR p.parent_id NOT IN (
-                                 SELECT DISTINCT c.parent_id FROM small_rag_chunks c
-                                 WHERE c.chunk_type IN ('child', 'chunk')
-                                   AND c.parent_id IS NOT NULL AND TRIM(c.parent_id) <> ''))
-                         """)) {
+                 ResultSet rows = statement.executeQuery(
+                         "SELECT COUNT(*) FROM small_rag_chunks p WHERE "
+                                 + SqliteSupport.ORPHAN_PARENT_PREDICATE)) {
                 return rows.next() ? rows.getLong(1) : 0L;
             }
         } catch (SQLException e) {

@@ -4,9 +4,12 @@ import org.springframework.ai.vectorstore.filter.Filter;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.function.IntPredicate;
 
 /**
  * SQLite 向量库的过滤器工具：
@@ -68,9 +71,9 @@ final class SqliteFilters {
             return true;
         }
         if (type == Filter.ExpressionType.AND) {
+            // right() 的静态类型已是 Operand：与 left 一样直接转换
             Filter.Expression left = toExpression(expression.left());
-            Filter.Expression right = expression.right() instanceof Filter.Operand operand
-                    ? toExpression(operand) : null;
+            Filter.Expression right = toExpression(expression.right());
             return left != null && right != null && collect(left, out) && collect(right, out);
         }
         return false;
@@ -120,18 +123,20 @@ final class SqliteFilters {
             case IN, NIN -> {
                 Object raw = rightValue(expression.right());
                 String key = keyOf(expression.left());
-                java.util.List<Object> candidates = raw instanceof Collection<?> collection
+                List<Object> candidates = raw instanceof Collection<?> collection
                         ? new ArrayList<>(collection)
-                        : raw instanceof Object[] array ? java.util.Arrays.asList(array)
+                        : raw instanceof Object[] array ? Arrays.asList(array)
                         : raw == null ? List.of() : List.of(raw);
                 boolean found = candidates.stream().anyMatch(item -> equalsValue(metadata, key, item));
-                yield type == Filter.ExpressionType.IN == found;
+                // 显式分支，避免 type == IN == found 的左结合写法
+                yield type == Filter.ExpressionType.IN ? found : !found;
             }
             case AND -> operandValue(expression.left(), metadata) && operandValue(expression.right(), metadata);
             case OR -> operandValue(expression.left(), metadata) || operandValue(expression.right(), metadata);
             case NOT -> !operandValue(expression.left(), metadata);
             case ISNULL -> isNull(metadata, keyOf(expression.left()));
             case ISNOTNULL -> !isNull(metadata, keyOf(expression.left()));
+            default -> throw new IllegalArgumentException("SQLite 后端不支持的过滤类型: " + type);
         };
     }
 
@@ -193,7 +198,7 @@ final class SqliteFilters {
      * 数组字段任一元素满足即匹配。
      */
     private static boolean rangeMatches(Map<String, Object> metadata, String key, Object expected,
-            java.util.function.IntPredicate test) {
+            IntPredicate test) {
         if (expected == null) {
             // 范围比较没有有意义的 null 语义：不命中，避免 GT(null) 命中任意非空值
             return false;
@@ -203,11 +208,11 @@ final class SqliteFilters {
             return false;
         }
         if (actual instanceof Collection<?> collection) {
-            return collection.stream().filter(java.util.Objects::nonNull)
+            return collection.stream().filter(Objects::nonNull)
                     .anyMatch(item -> test.test(compareValues(item, expected)));
         }
         if (actual instanceof Object[] array) {
-            return java.util.Arrays.stream(array).filter(java.util.Objects::nonNull)
+            return Arrays.stream(array).filter(Objects::nonNull)
                     .anyMatch(item -> test.test(compareValues(item, expected)));
         }
         return test.test(compareValues(actual, expected));

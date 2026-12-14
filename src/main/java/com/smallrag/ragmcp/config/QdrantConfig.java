@@ -19,6 +19,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
@@ -114,7 +115,7 @@ public class QdrantConfig {
      * 重建任务状态后端：任务状态跟随 Qdrant 持久化。
      */
     @Bean
-    public ReindexStateBackend reindexStateBackend(tools.jackson.databind.ObjectMapper objectMapper,
+    public ReindexStateBackend reindexStateBackend(ObjectMapper objectMapper,
             QdrantProperties properties, QdrantClient client) {
         return new QdrantReindexStateBackend(objectMapper, properties, client);
     }

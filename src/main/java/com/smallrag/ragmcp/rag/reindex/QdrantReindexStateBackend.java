@@ -46,8 +46,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p><b>规模限制（已接受）</b>：一个任务的全部已完成文档 id 与快照一起序列化进单个
  * point 的 payload 字符串。gRPC 默认入站消息上限为 4 MiB，已完成 id 集合随成功文档数
  * 单调增长，达到数万到十余万篇后 {@code loadAll} 的 scroll 响应会超限失败，该任务在本
- * 进程内不可恢复（数据不丢，重启后可由 SQLite 后端或人工处理）。当前项目规模远低于
- * 该上限；不做分片存储，SQLite 后端没有此限制。
+ * 进程内不可恢复（数据不丢）：需人工从状态集合清理或导出该任务记录后重新提交，
+ * 切换到 SQLite 后端并不能读回存在 Qdrant 里的旧状态（只对之后新建的任务生效）。
+ * 当前项目规模远低于该上限；不做分片存储，SQLite 后端没有此限制。
  *
  * <p>读写失败直接抛出运行时异常，由 {@link ReindexStateStore} 决定是否降级；
  * 集合按需创建，Qdrant 暂时不可用不会永久禁用本次进程，后续调用会重试。
@@ -64,6 +65,12 @@ public final class QdrantReindexStateBackend implements ReindexStateBackend {
     private static final String TASK_ID_PREFIX = "small-rag-reindex-task:";
     private static final int PAGE_SIZE = 128;
 
+    /**
+     * 状态读写超时的下限（毫秒）：状态集合的初始化/读写不应因主配置过小而立刻失败，
+     * 但也不应无限等待。
+     */
+    private static final long MIN_TIMEOUT_MS = 2_000L;
+
     private final QdrantClient client;
     private final ObjectMapper objectMapper;
     private final String collection;
@@ -76,8 +83,8 @@ public final class QdrantReindexStateBackend implements ReindexStateBackend {
         this.objectMapper = objectMapper;
         this.client = client;
         this.collection = properties.getCollectionName() + COLLECTION_SUFFIX;
-        this.initTimeoutMs = Math.max(2_000L, properties.getInitTimeoutMs());
-        this.requestTimeoutMs = Math.max(2_000L, properties.getRequestTimeoutMs());
+        this.initTimeoutMs = Math.max(MIN_TIMEOUT_MS, properties.getInitTimeoutMs());
+        this.requestTimeoutMs = Math.max(MIN_TIMEOUT_MS, properties.getRequestTimeoutMs());
     }
 
     @Override

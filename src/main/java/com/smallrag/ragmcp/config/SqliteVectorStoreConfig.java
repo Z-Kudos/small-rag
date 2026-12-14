@@ -92,6 +92,11 @@ public class SqliteVectorStoreConfig {
             try {
                 return sqliteVectorStore.countChunks() == 0L;
             } catch (Exception e) {
+                if (Thread.currentThread().isInterrupted()) {
+                    // 与 Qdrant 探活一致：中断是取消信号，不能降级成“继续检索”
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("SQLite 探活被中断", e);
+                }
                 // SQLite 不可用：不短路，交给真实检索去暴露错误
                 log.debug("SQLite 探活失败，继续走检索: {}", e.toString());
                 return false;

@@ -21,6 +21,12 @@ import java.util.function.Consumer;
  */
 public final class QdrantScrolls {
 
+    /**
+     * scroll 单页条数：分页 helper 逐页消费，页大小只影响请求次数，
+     * 所有 Qdrant 调用方共用同一取值。
+     */
+    public static final int DEFAULT_PAGE_SIZE = 256;
+
     /** 执行单页请求；调用方决定超时、取消与异常包装。 */
     @FunctionalInterface
     public interface PageFetcher {

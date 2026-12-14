@@ -44,11 +44,11 @@ public class ResilientCallBreaker {
         CircuitBreakerConfig config = CircuitBreakerConfig.custom()
                 .slidingWindowSize(properties.effectiveSlidingWindowSize())
                 .minimumNumberOfCalls(properties.effectiveMinimumNumberOfCalls())
-                .failureRateThreshold(properties.getFailureRateThreshold())
-                .waitDurationInOpenState(properties.getWaitDurationInOpenState())
+                .failureRateThreshold(properties.effectiveFailureRateThreshold())
+                .waitDurationInOpenState(properties.effectiveWaitDurationInOpenState())
                 .permittedNumberOfCallsInHalfOpenState(properties.effectivePermittedCalls())
-                .slowCallDurationThreshold(properties.getSlowCallDurationThreshold())
-                .slowCallRateThreshold(properties.getSlowCallRateThreshold())
+                .slowCallDurationThreshold(properties.effectiveSlowCallDurationThreshold())
+                .slowCallRateThreshold(properties.effectiveSlowCallRateThreshold())
                 .automaticTransitionFromOpenToHalfOpenEnabled(true)
                 .build();
         this.breaker = CircuitBreaker.of(name, config);

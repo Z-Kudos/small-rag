@@ -1,6 +1,7 @@
 package com.smallrag.ragmcp.config;
 
 import com.smallrag.ragmcp.rag.chunking.ChunkingStrategy;
+import jakarta.annotation.PostConstruct;
 import lombok.Data;
 import lombok.ToString;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -30,7 +31,7 @@ public class RagProperties {
      * 依赖 Bean 以缺失 Bean 的无关错误失败；在此快速失败并指出 env 与合法值。
      * 必须在绑定后立即运行（@PostConstruct），依赖构造之前才能生效。
      */
-    @jakarta.annotation.PostConstruct
+    @PostConstruct
     void validateVectorStoreType() {
         String type = getVectorStore().getType();
         if (type == null || !(type.equalsIgnoreCase("qdrant") || type.equalsIgnoreCase("sqlite"))) {
@@ -422,6 +423,50 @@ public class RagProperties {
          */
         public int effectivePermittedCalls() {
             return Math.max(1, permittedNumberOfCallsInHalfOpenState);
+        }
+
+        /**
+         * 实际失败率阈值：Resilience4j 只接受 1..100。
+         *
+         * @return 钳制后的失败率阈值（百分比）
+         */
+        public float effectiveFailureRateThreshold() {
+            return clampPercent(failureRateThreshold);
+        }
+
+        /**
+         * 实际慢调用率阈值：Resilience4j 只接受 1..100。
+         *
+         * @return 钳制后的慢调用率阈值（百分比）
+         */
+        public float effectiveSlowCallRateThreshold() {
+            return clampPercent(slowCallRateThreshold);
+        }
+
+        /**
+         * 实际熔断打开等待时长：null / 非正数回退默认 30 秒。
+         *
+         * @return 合法的等待时长
+         */
+        public Duration effectiveWaitDurationInOpenState() {
+            return waitDurationInOpenState == null || waitDurationInOpenState.isNegative()
+                    || waitDurationInOpenState.isZero()
+                            ? Duration.ofSeconds(30) : waitDurationInOpenState;
+        }
+
+        /**
+         * 实际慢调用判定阈值：null / 非正数回退默认 10 秒。
+         *
+         * @return 合法的慢调用阈值
+         */
+        public Duration effectiveSlowCallDurationThreshold() {
+            return slowCallDurationThreshold == null || slowCallDurationThreshold.isNegative()
+                    || slowCallDurationThreshold.isZero()
+                            ? Duration.ofSeconds(10) : slowCallDurationThreshold;
+        }
+
+        private static float clampPercent(float value) {
+            return Math.max(1f, Math.min(100f, value));
         }
     }
 

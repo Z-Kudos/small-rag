@@ -38,14 +38,18 @@ public final class CancellationScope implements AutoCloseable {
     /**
      * 在当前线程打开作用域；必须用 try-with-resources 关闭。
      *
+     * <p>嵌套语义：同线程重复 open 时，外层作用域会被取消（它已不再是最内层，
+     * 无法再保证其登记的在途调用会被关闭流程回收）；内层关闭后恢复外层绑定，
+     * 但外层保持已取消状态。调用方不应在同线程合法嵌套两个都需要继续工作的作用域。
+     *
      * @return 新作用域
      */
     public static CancellationScope open() {
         CancellationScope previous = CURRENT.get();
         CancellationScope scope = new CancellationScope(previous);
         CURRENT.set(scope);
-        if (previous != null && previous != scope) {
-            // 同线程嵌套 open：旧作用域先取消，避免其在途调用失管
+        if (previous != null) {
+            // 泄漏防护：旧作用域先取消，避免其在途调用失管
             previous.cancel();
         }
         return scope;
