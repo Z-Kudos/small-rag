@@ -590,6 +590,36 @@ class SourceSyncServiceTest {
     }
 
     @Test
+    void removeFromStateSkipsStateStoreWhenSourcesDisabledAndStillTombstonesWhenEnabled()
+            throws Exception {
+        properties.getSources().setEnabled(false);
+        SourceStateStore store =
+                org.mockito.Mockito.spy(new SourceStateStore(objectMapper, properties));
+        SourceSyncService local = new SourceSyncService(ragService,
+                new DocumentArchive(objectMapper, properties), properties, store, guard);
+        try {
+            // 目录导入未启用：既没有源状态也没有源文件，不得读状态、不得写墓碑
+            local.removeFromState(java.util.UUID.randomUUID().toString());
+
+            verify(store, never()).load();
+            verify(store, never()).save(any());
+            assertThat(store.path()).doesNotExist();
+
+            // 启用后行为不变：手动删除仍写墓碑，源文件内容不变时不再重导
+            properties.getSources().setEnabled(true);
+            write(notes, "a.md", "AAA");
+            local.sync(false);
+            String documentId = SourceSyncService.documentIdFor("notes", "a.md");
+
+            local.removeFromState(documentId);
+
+            assertThat(store.load().state().ignored()).containsKey("notes::a.md");
+        } finally {
+            local.shutdown();
+        }
+    }
+
+    @Test
     void watcherFailureClosesWatchService() throws Exception {
         properties.getSources().setDirectories("dup=" + notes + ",dup=" + wiki);
         WatchService watchService = mock(WatchService.class);

@@ -238,11 +238,17 @@ public class SourceSyncService {
      * 从增量状态中移除指定文档并留下墓碑：源文件内容不变时不再自动重新导入。
      *
      * <p>MCP 手动删除导入文档后调用；文件内容变化后墓碑失效，会重新导入。
+     * 目录导入未启用（无源目录）时直接返回：普通删除的文档没有源状态，也不需要墓碑。
      *
      * @param documentId 文档 id
      */
     public void removeFromState(String documentId) {
         if (documentId == null || documentId.isBlank()) {
+            return;
+        }
+        if (!isEnabled()) {
+            // 未配置目录导入时不存在源状态/源文件，普通删除无需墓碑
+            log.debug("目录导入未启用，跳过墓碑记录: docId={}", documentId);
             return;
         }
         try {
