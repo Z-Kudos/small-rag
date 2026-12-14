@@ -1,6 +1,7 @@
 package com.smallrag.ragmcp.mcp;
 
 import com.smallrag.ragmcp.rag.chat.ChatService;
+import com.smallrag.ragmcp.rag.chat.ChatUnavailableException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.mcp.annotation.McpTool;
@@ -15,7 +16,8 @@ import java.util.Map;
  * 可选的多轮对话 MCP 工具（仅在 {@code rag.chat.enabled=true} 时注册）。
  *
  * <p>回答由独立的 Chat 模型基于知识库检索结果生成；异常一律收敛为
- * {@code {"error": "..."}}，且只透出根因信息，不包含密钥。
+ * {@code {"error": "..."}}，且不包含密钥。熔断打开时保留
+ * {@link ChatUnavailableException} 的中文提示，不透出底层熔断器的英文根因。
  *
  * @author zjk
  */
@@ -46,12 +48,18 @@ public class RagChatMcpTools {
         log.debug("MCP rag_chat 调用，sessionId={}, question={}, topK={}, tags={}, category={}",
                 sessionId, question, topK, tags, category);
         return McpToolSupport.call(objectMapper, "对话", () -> {
-            ChatService.ChatResult result = chatService.chat(sessionId, question, topK, tags, category);
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("answer", result.answer());
-            data.put("sessionId", result.sessionId());
-            data.put("sources", result.sources());
-            return objectMapper.writeValueAsString(data);
+            try {
+                ChatService.ChatResult result = chatService.chat(sessionId, question, topK, tags, category);
+                Map<String, Object> data = new LinkedHashMap<>();
+                data.put("answer", result.answer());
+                data.put("sessionId", result.sessionId());
+                data.put("sources", result.sources());
+                return objectMapper.writeValueAsString(data);
+            } catch (ChatUnavailableException e) {
+                // 熔断打开：保留中文友好提示，不下钻到 Resilience4j 的英文根因
+                log.warn("MCP rag_chat 不可用: 原因={}", e.getMessage());
+                return McpToolSupport.error(objectMapper, e.getMessage());
+            }
         });
     }
 }

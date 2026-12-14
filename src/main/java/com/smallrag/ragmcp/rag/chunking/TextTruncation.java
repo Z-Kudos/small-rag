@@ -43,7 +43,8 @@ public final class TextTruncation {
      *
      * @param text     原文，可为 null
      * @param maxChars 摘要最大长度（UTF-16 单元）；{@code <= 0} 返回空串
-     * @return 摘要；发生截断时长度为 {@code maxChars + 1}（含省略号）
+     * @return 摘要；发生截断时长度不超过 {@code maxChars + 1}（含省略号）；
+     *         截断点落在代理对中间时回退一位，因此可能更短
      */
     public static String snippet(String text, int maxChars) {
         if (text == null || maxChars <= 0) {

@@ -13,6 +13,10 @@ import tools.jackson.databind.ObjectMapper;
  * <p>由 {@code McpServerConfig} 显式注册（与其他 MCP 工具类相同）；
  * 所有异常收敛为 {@code {"error": "..."}}，避免客户端收到协议层异常。
  *
+ * <p>标签参数形态与其他工具不同：{@code rag_set_tags} 接收逗号分隔字符串
+ * （一次设置/清空），而 {@code rag_search}/{@code rag_query}/{@code rag_chat} 的过滤参数
+ * 接收 {@code List<String>}（命中任一）。两者都是既有的 MCP 参数契约，保持不变。
+ *
  * @author zjk
  */
 @RequiredArgsConstructor

@@ -20,7 +20,8 @@ import java.util.Set;
  * 切片图查询 MCP 工具：{@code rag_graph}（子图展开）与
  * {@code rag_graph_export}（全库导出）。
  *
- * <p>图构建与扩展委托给 {@link ChunkGraph}；本类负责参数钳制（depth/limit）、
+ * <p>图构建与扩展委托给 {@link ChunkGraph}；depth 上限由 {@link ChunkGraph#MAX_DEPTH}
+ * 单一来源定义（本类与 ChunkGraph 内部钳制共用），本类另负责 limit 钳制、
  * 空库提示与 JSON 输出。运行期故障收敛为 {@code {"error": "..."}} JSON。
  *
  * @author zjk
@@ -32,8 +33,8 @@ public class RagGraphTools {
     /** 子图默认扩展步数。 */
     static final int DEFAULT_GRAPH_DEPTH = 1;
 
-    /** 子图最大扩展步数（与 ChunkGraph 的内部上限一致）。 */
-    static final int MAX_GRAPH_DEPTH = 2;
+    /** 子图最大扩展步数（单一来源：{@link ChunkGraph#MAX_DEPTH}）。 */
+    static final int MAX_GRAPH_DEPTH = ChunkGraph.MAX_DEPTH;
 
     /** 子图默认节点数上限。 */
     static final int DEFAULT_GRAPH_LIMIT = 500;

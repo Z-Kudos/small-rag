@@ -107,8 +107,9 @@ final class McpToolSupport {
      *
      * @param text     原文，可为 null
      * @param maxChars 截断前的最大长度（UTF-16 单元）；{@code <= 0} 返回空串
-     * @return 摘要；发生截断时长度为 {@code maxChars + 1}（含省略号），
-     *         因此按“结果不超过 maxChars”做预算的调用方需自行留余量
+     * @return 摘要；发生截断时长度不超过 {@code maxChars + 1}（含省略号），
+     *         代理对边界回退时为 {@code maxChars}，因此按“结果不超过 maxChars”
+     *         做预算的调用方需自行留余量
      */
     static String snippet(String text, int maxChars) {
         return TextTruncation.snippet(text, maxChars);

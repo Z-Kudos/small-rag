@@ -49,6 +49,10 @@ public final class ChunkGraph {
     }
 
     private static final int MAX_LABEL = 80;
+
+    /** 子图最大扩展步数：MCP 层钳制与内部展开共用同一来源。 */
+    public static final int MAX_DEPTH = 2;
+
     /** 节点 / 边 / 告警文本的格式常量：只在建图时拼一次，filterWarnings 复用同一标记。 */
     private static final String DOCUMENT_PREFIX = "document:";
     private static final String SECTION_PREFIX = "section|";
@@ -209,7 +213,7 @@ public final class ChunkGraph {
      * @return 子图；seed 找不到时返回 empty
      */
     public static Optional<BuildResult> expand(BuildResult full, String seed, int depth, int maxNodes) {
-        int effectiveDepth = Math.max(0, Math.min(2, depth));
+        int effectiveDepth = Math.max(0, Math.min(MAX_DEPTH, depth));
         List<GraphNode> fullNodes = full.nodes();
         Map<String, GraphNode> byId = new LinkedHashMap<>();
         for (GraphNode node : fullNodes) {
@@ -290,7 +294,7 @@ public final class ChunkGraph {
      */
     public static Optional<BuildResult> expandFromCatalog(ChunkCatalog catalog, String seed,
             int depth, int limit) {
-        int effectiveDepth = Math.max(0, Math.min(2, depth));
+        int effectiveDepth = Math.max(0, Math.min(MAX_DEPTH, depth));
         int maxNodes = Math.max(1, limit);
         String trimmed = seed == null ? "" : seed.strip();
         if (trimmed.isEmpty()) {

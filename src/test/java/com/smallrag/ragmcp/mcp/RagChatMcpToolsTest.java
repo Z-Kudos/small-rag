@@ -1,6 +1,7 @@
 package com.smallrag.ragmcp.mcp;
 
 import com.smallrag.ragmcp.rag.chat.ChatService;
+import com.smallrag.ragmcp.rag.chat.ChatUnavailableException;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
@@ -47,5 +48,22 @@ class RagChatMcpToolsTest {
         // 收敛到根因文案，而不是只证明“有 error 且没泄漏密钥”
         assertThat(json).contains("\"error\"").contains("模型调用超时")
                 .doesNotContain("sk-fake-secret");
+    }
+
+    @Test
+    void chatBreakerOpenKeepsFriendlyMessageAndHidesRootCause() {
+        ChatService chatService = mock(ChatService.class);
+        when(chatService.chat(isNull(), eq("问题"), isNull(), isNull(), isNull())).thenThrow(
+                new ChatUnavailableException("对话模型暂时不可用（熔断已打开，请稍后重试）",
+                        new RuntimeException("CircuitBreaker 'ragChat' is OPEN and does not permit further calls")));
+        RagChatMcpTools tools = new RagChatMcpTools(chatService, objectMapper);
+
+        String json = tools.ragChat(null, "问题", null, null, null);
+
+        // 熔断打开是 rag_chat 最典型的失败路径：必须保留中文友好提示，而不是下钻到英文根因
+        assertThat(json).contains("\"error\"")
+                .contains("对话模型暂时不可用（熔断已打开，请稍后重试）")
+                .doesNotContain("CircuitBreaker")
+                .doesNotContain("OPEN");
     }
 }
