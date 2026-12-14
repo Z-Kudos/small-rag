@@ -5,7 +5,7 @@ import java.util.List;
 
 /**
  * 滑窗分块。长度按 {@link TextWeights} 全宽字符当量计量；
- * 拉丁文本的硬切点自动回退到最近的空白/连字符边界，避免把英文单词切断。
+ * 拉丁文本的硬切点自动回退到最近的空白/连字符/斜杠边界，避免把英文单词或路径切断。
  *
  * @author zjk
  */
@@ -13,6 +13,9 @@ public final class TextChunker {
 
     /** 单词边界回退的最大搜索字符数，避免 URL 等超长 token 导致块过小。 */
     private static final int MAX_WORD_BACKOFF = 32;
+
+    /** 词边界字符：硬切点落在 ASCII 单词中间时回退到这些字符之后。 */
+    private static final String WORD_BOUNDARIES = " \t\n-/";
 
     private TextChunker() {
     }
@@ -54,7 +57,7 @@ public final class TextChunker {
     }
 
     /**
-     * 切点落在 ASCII 单词中间时，回退到最近的空白/连字符边界；
+     * 切点落在 ASCII 单词中间时，回退到最近的空白/连字符/斜杠边界；
      * 中文等无空格文本不受影响。
      */
     private static int snapToWordBoundary(String text, int from, int to) {
@@ -67,7 +70,7 @@ public final class TextChunker {
         int limit = Math.max(from + 1, to - MAX_WORD_BACKOFF);
         for (int i = to - 1; i >= limit; i--) {
             char value = text.charAt(i);
-            if (value == ' ' || value == '\t' || value == '\n' || value == '-' || value == '/') {
+            if (WORD_BOUNDARIES.indexOf(value) >= 0) {
                 return i + 1;
             }
             if (!TextWeights.isAsciiWordChar(value)) {

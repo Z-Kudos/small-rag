@@ -68,6 +68,8 @@ class RecursiveTextChunkerTest {
         assertThat(chunks).hasSizeGreaterThan(1);
         // 区分度：旧实现丢弃纯空白片段，拼接后只剩一个空行
         assertThat(String.join("", chunks)).isEqualTo(text);
+        assertThat(chunks).allSatisfy(chunk ->
+                assertThat(TextWeights.weight(chunk)).isLessThanOrEqualTo(2));
     }
 
     @Test
@@ -78,6 +80,9 @@ class RecursiveTextChunkerTest {
 
         // 区分度：旧实现 merge 直接丢弃独立空白片段，join 变成 ab。cdef
         assertThat(String.join("", chunks)).isEqualTo(text);
+        // 空白并入也必须受 size 约束：旧实现会产出 "。\n\n"（权重 1.5 > 1）
+        assertThat(chunks).allSatisfy(chunk ->
+                assertThat(TextWeights.weight(chunk)).isLessThanOrEqualTo(1));
     }
 
     @Test
@@ -90,6 +95,8 @@ class RecursiveTextChunkerTest {
 
         assertThat(chunks).noneMatch(String::isBlank);
         assertThat(chunks).anyMatch(chunk -> chunk.contains("\n\n"));
+        assertThat(chunks).allSatisfy(chunk ->
+                assertThat(TextWeights.weight(chunk)).isLessThanOrEqualTo(1));
     }
 
     @Test

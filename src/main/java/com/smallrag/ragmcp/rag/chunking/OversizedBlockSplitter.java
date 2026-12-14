@@ -1,11 +1,11 @@
 package com.smallrag.ragmcp.rag.chunking;
 
+import com.smallrag.ragmcp.rag.chunking.MarkdownDocumentParser.Block;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.regex.Matcher;
-
-import com.smallrag.ragmcp.rag.chunking.MarkdownDocumentParser.Block;
 
 import static com.smallrag.ragmcp.rag.chunking.MarkdownDocumentParser.FENCE_START;
 import static com.smallrag.ragmcp.rag.chunking.MarkdownDocumentParser.isFenceClose;
@@ -26,6 +26,9 @@ final class OversizedBlockSplitter {
     private static final List<String> TEXT_SEPARATORS = List.of(
             "\n\n", "\n", "。", "！", "？", "；", "…",
             ". ", "! ", "? ", "; ", "，", ", ", " ");
+
+    /** 换行在全宽当量下的权重：拼接行/围栏时预留空间统一用它计算。 */
+    private static final double NEWLINE_COST = TextWeights.NARROW;
 
     private OversizedBlockSplitter() {
     }
@@ -58,10 +61,7 @@ final class OversizedBlockSplitter {
             return splitLines(text, maxChars);
         }
         String header = lines[0] + "\n" + lines[1];
-        double budget = maxChars - TextWeights.weight(header) - 1;
-        if (budget <= 0) {
-            return splitLines(text, maxChars);
-        }
+        double budget = maxChars - TextWeights.weight(header) - NEWLINE_COST;
         if (budget < 1) {
             // 预算不足 1 个当量时硬切必然超出小数预算：改用完整上限按行切分
             return splitLines(text, maxChars);
@@ -91,10 +91,9 @@ final class OversizedBlockSplitter {
         }
         String fence = open.group(1);
         String opening = fence + open.group(2);
-        double budget = maxChars - TextWeights.weight(opening) - TextWeights.weight(fence) - 0.5;
-        if (budget <= 0) {
-            return splitLines(text, maxChars);
-        }
+        // 片段 = opening + 换行 + 内容 + 换行 + fence：预留两处换行
+        double budget = maxChars - TextWeights.weight(opening) - TextWeights.weight(fence)
+                - 2 * NEWLINE_COST;
         if (budget < 1) {
             // 预算不足 1 个当量时硬切必然超出小数预算：改用完整上限按行切分
             return splitLines(text, maxChars);
@@ -122,10 +121,8 @@ final class OversizedBlockSplitter {
                 || !"$$".equals(lines[lines.length - 1].strip())) {
             return splitLines(text, maxChars);
         }
-        double budget = maxChars - 1.5;
-        if (budget <= 0) {
-            return splitLines(text, maxChars);
-        }
+        // 片段 = "$$\n" + 内容 + "\n$$"：按两侧围栏的真实权重预留
+        double budget = maxChars - TextWeights.weight("$$\n") - TextWeights.weight("\n$$");
         if (budget < 1) {
             // 预算不足 1 个当量时硬切必然超出小数预算：改用完整上限按行切分
             return splitLines(text, maxChars);
@@ -166,7 +163,7 @@ final class OversizedBlockSplitter {
                     currentWeight = 0d;
                     hasLine = false;
                 }
-                groups.addAll(TextChunker.chunk(line, Math.max(1, (int) budget), 0));
+                groups.addAll(hardSplitLine(line, budget));
                 continue;
             }
             if (hasLine && currentWeight + TextWeights.NARROW + lineWeight > budget) {
@@ -187,5 +184,26 @@ final class OversizedBlockSplitter {
             groups.add(current.toString());
         }
         return groups;
+    }
+
+    /**
+     * 按预算硬切单行，保留原行全部字符（含前导缩进）。
+     *
+     * <p>不能用 {@link TextChunker#chunk}：它会 strip 首尾空白，
+     * 缩进代码/表格行的结构语义会被破坏。
+     */
+    private static List<String> hardSplitLine(String line, double budget) {
+        List<String> pieces = new ArrayList<>();
+        int from = 0;
+        while (from < line.length()) {
+            int take = TextWeights.fitChars(line, from, budget);
+            if (take <= 0) {
+                // 预算不足一个码点（入口已保证 budget >= 1）：至少前进一个码点，避免死循环
+                take = Character.charCount(line.codePointAt(from));
+            }
+            pieces.add(line.substring(from, from + take));
+            from += take;
+        }
+        return pieces;
     }
 }

@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * 按配置选择切分策略，把纯文本转成待入库的片段。
@@ -27,13 +28,26 @@ import java.util.Map;
 @Slf4j
 public class ChunkingService {
 
+    // ---- metadata 键与取值：字段名与 chunk_type 取值分组，跨类引用只走常量 ----
+
+    /** 片段类型字段。 */
     public static final String FIELD_CHUNK_TYPE = "chunk_type";
-    public static final String CHUNK_TYPE_CHUNK = "chunk";
-    public static final String FIELD_LINKS = "links";
-    public static final String CHUNK_TYPE_CHILD = "child";
+    /** 父块 id 字段（子块与父块 point 共用）。 */
     public static final String FIELD_PARENT_ID = "parent_id";
+    /** 父块序号字段。 */
     public static final String FIELD_PARENT_INDEX = "parent_index";
+    /** 片段内 Markdown 链接目标（JSON array）。 */
+    public static final String FIELD_LINKS = "links";
+
+    /** 普通片段。 */
+    public static final String CHUNK_TYPE_CHUNK = "chunk";
+    /** Parent-Child 子块。 */
+    public static final String CHUNK_TYPE_CHILD = "child";
+    /** Parent-Child 父块（独立 point）。 */
     public static final String CHUNK_TYPE_PARENT = "parent";
+
+    /** Markdown 标题行：前置 heading_path 时用来判断首行是否已是标题。 */
+    private static final Pattern HEADING_LINE = Pattern.compile("^#{1,6}\\s.*");
 
     private final RagProperties properties;
     private final EmbeddingModel embeddingModel;
@@ -241,8 +255,8 @@ public class ChunkingService {
             childBase.remove(MarkdownChunker.FIELD_HEADING);
             childBase.remove(MarkdownChunker.FIELD_HEADING_LEVEL);
             childBase.remove(MarkdownChunker.FIELD_HEADING_PATH);
-            childBase.remove("wikilinks");
-            childBase.remove("oversized_block");
+            childBase.remove(MarkdownChunker.FIELD_WIKILINKS);
+            childBase.remove(MarkdownChunker.FIELD_OVERSIZED_BLOCK);
             List<TextChunk> children = MarkdownChunker.chunk(
                     parentText,
                     childWindow.size(),
@@ -323,7 +337,7 @@ public class ChunkingService {
         String text = chunk.text();
         int lineEnd = text.indexOf('\n');
         String firstLine = lineEnd < 0 ? text : text.substring(0, lineEnd);
-        if (firstLine.matches("^#{1,6}\\s.*")) {
+        if (HEADING_LINE.matcher(firstLine).matches()) {
             // 片段以标题行开头，标题已在正文中，不重复前置；#include / #tag 不是标题
             return chunk;
         }

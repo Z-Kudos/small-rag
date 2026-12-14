@@ -1,5 +1,6 @@
 package com.smallrag.ragmcp.rag.reindex;
 
+import com.smallrag.ragmcp.rag.Exceptions;
 import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.reindex.ReindexTaskService.ReindexTaskView;
 import lombok.extern.slf4j.Slf4j;
@@ -494,7 +495,7 @@ final class ReindexTask implements ReindexListener {
                 return;
             }
             if (error == null) {
-                error = rootMessage(throwable);
+                error = Exceptions.rootMessage(throwable);
             }
             snapshot = markTerminal(STATUS_FAILED);
         }
@@ -697,12 +698,4 @@ final class ReindexTask implements ReindexListener {
         }
     }
 
-    private static String rootMessage(Throwable throwable) {
-        Throwable cause = throwable;
-        while (cause.getCause() != null && cause.getCause() != cause) {
-            cause = cause.getCause();
-        }
-        String message = cause.getMessage();
-        return (message == null || message.isBlank()) ? cause.getClass().getSimpleName() : message;
-    }
 }

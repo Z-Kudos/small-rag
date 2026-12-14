@@ -91,6 +91,14 @@ class TextWeightsTest {
     }
 
     @Test
+    void fitCharsBeforeNullTextReturnsZeroLikeFitChars() {
+        // 没有文本就没有可返回的下标：与 fitChars(null, ...) 一致返回 0，
+        // 而不是把调用方的 endIndex 原样返回成看似有效的下标
+        assertThat(TextWeights.fitCharsBefore(null, 100, 1.0)).isZero();
+        assertThat(TextWeights.fitCharsBefore(null, 100, 0d)).isZero();
+    }
+
+    @Test
     void fitCharsFromMidSurrogateMatchesSubstring() {
         String text = "😀abc"; // emoji 0.5 + 三个窄字符
 

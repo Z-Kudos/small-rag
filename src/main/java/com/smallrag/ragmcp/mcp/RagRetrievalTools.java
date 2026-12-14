@@ -1,5 +1,6 @@
 package com.smallrag.ragmcp.mcp;
 
+import com.smallrag.ragmcp.rag.Exceptions;
 import com.smallrag.ragmcp.rag.QueryUnavailableException;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.edit.ChunkEditService;
@@ -70,7 +71,7 @@ public class RagRetrievalTools {
             return "查询失败: " + e.getMessage();
         } catch (Exception e) {
             log.warn("MCP rag_query 失败: 原因={}", e.toString());
-            return "查询失败: " + McpToolSupport.rootMessage(e);
+            return "查询失败: " + Exceptions.rootMessage(e);
         }
     }
 

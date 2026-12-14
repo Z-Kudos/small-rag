@@ -15,6 +15,11 @@ package com.smallrag.ragmcp.rag.chunking;
  */
 public final class ChunkWindow {
 
+    /**
+     * overlap 不小于 size 时的回退除数：回落到 size/10，避免步进为 0。
+     */
+    private static final int FALLBACK_OVERLAP_DIVISOR = 10;
+
     private ChunkWindow() {
     }
 
@@ -39,7 +44,8 @@ public final class ChunkWindow {
      * 归一化重叠并应用调用方上限。
      *
      * <p>上限在“不小于 size 回落”判断之前生效，因此上限小于 size 时
-     * （如 Markdown 的 size/2）不会触发 10% 回落。
+     * （如 Markdown 的 size/2）不会触发 10% 回落（见类文档与
+     * {@link #FALLBACK_OVERLAP_DIVISOR}）。
      *
      * @param size       请求的窗口大小
      * @param overlap    请求的重叠
@@ -50,7 +56,7 @@ public final class ChunkWindow {
         int effectiveSize = normalizeSize(size);
         int effectiveOverlap = Math.min(Math.max(0, overlap), Math.max(0, maxOverlap));
         if (effectiveOverlap >= effectiveSize) {
-            effectiveOverlap = effectiveSize / 10;
+            effectiveOverlap = effectiveSize / FALLBACK_OVERLAP_DIVISOR;
         }
         return effectiveOverlap;
     }

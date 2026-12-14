@@ -71,7 +71,7 @@ class DocumentReindexer {
      * @param text       原始全文
      * @param metadata   入库时的业务元数据
      * @param progress   进度 / 写权限回调
-     * @return 重切后的片段数
+     * @return 重切结果（文档 id、子块数、父块数）
      */
     RagService.IngestResult reindex(String documentId, String text, Map<String, String> metadata,
             ReindexListener progress) {
@@ -131,7 +131,7 @@ class DocumentReindexer {
             documentMetadata.put("chunk_index", i);
             documentMetadata.put("chunk_count", chunks.size());
             documents.add(Document.builder()
-                    .id(chunkPointUuid(documentId, signature, i).toString())
+                    .id(PointIds.chunkPointUuid(documentId, signature, i).toString())
                     .text(chunk.text())
                     .metadata(documentMetadata)
                     .build());
@@ -211,7 +211,11 @@ class DocumentReindexer {
     }
 
     /**
-     * 校验文档 id 非空且为 UUID。
+     * 校验文档 id 非空且为规范形式的 UUID。
+     *
+     * <p>{@link UUID#fromString(String)} 是宽松解析（{@code 1-1-1-1-1} 也会成功），
+     * 与 {@link PointIds#parsePointId(String)} 的规范口径对齐：解析后必须能还原成
+     * 同一字符串，避免非规范 id 在 Qdrant 与 SQLite 后端表现不一致。
      *
      * @param documentId 文档 id
      */
@@ -219,10 +223,14 @@ class DocumentReindexer {
         if (documentId == null || documentId.isBlank()) {
             throw new IllegalArgumentException("documentId 不能为空");
         }
+        UUID uuid;
         try {
-            UUID.fromString(documentId);
+            uuid = UUID.fromString(documentId);
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("documentId 必须是 UUID", e);
+        }
+        if (!uuid.toString().equalsIgnoreCase(documentId)) {
+            throw new IllegalArgumentException("documentId 必须是规范的 UUID 形式: " + documentId);
         }
     }
 
@@ -235,9 +243,5 @@ class DocumentReindexer {
         if (text == null || text.isBlank()) {
             throw new IllegalArgumentException("text 不能为空");
         }
-    }
-
-    private static UUID chunkPointUuid(String documentId, String signature, int index) {
-        return PointIds.chunkPointUuid(documentId, signature, index);
     }
 }

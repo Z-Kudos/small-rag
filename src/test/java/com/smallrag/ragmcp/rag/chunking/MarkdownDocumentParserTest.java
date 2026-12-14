@@ -327,4 +327,55 @@ class MarkdownDocumentParserTest {
                 .singleElement()
                 .satisfies(block -> assertThat(block.text()).isEqualTo("    first\n      second"));
     }
+
+    @Test
+    void leadingIndentedCodeKeepsIndentationInsteadOfBecomingParagraph() {
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "    first\n      second\n\n正文。", " > ", Map.of());
+
+        // 文档级 strip 会把首行缩进吃掉：首块必须是缩进代码，而不是普通段落
+        assertThat(document.blocks().getFirst().type()).isEqualTo(BlockType.CODE);
+        assertThat(document.blocks().getFirst().text()).isEqualTo("    first\n      second");
+    }
+
+    @Test
+    void fourSpaceIndentedFenceAndRuleAreIndentedCode() {
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "    ```\n    code\n    ```\n\n    ---", " > ", Map.of());
+
+        // 4 空格缩进属于缩进代码：围栏与 --- 都不能被当成真实结构
+        assertThat(document.blocks()).noneMatch(block -> block.type() == BlockType.HR);
+        assertThat(document.blocks())
+                .filteredOn(block -> block.type() == BlockType.CODE)
+                .anySatisfy(block -> assertThat(block.text()).contains("    ```"));
+    }
+
+    @Test
+    void unclosedSingleLineMathStartCollectsFollowingLines() {
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "$$ E = mc^2\nmore math\n$$", " > ", Map.of());
+
+        // 行首 $$ 但未闭合：必须开启多行数学块直到闭合，而不是把首行单独收为 MATH
+        assertThat(document.blocks()).singleElement()
+                .satisfies(block -> {
+                    assertThat(block.type()).isEqualTo(BlockType.MATH);
+                    assertThat(block.text()).contains("more math");
+                });
+    }
+
+    @Test
+    void frontMatterFlowSequenceSplitsOnlyTopLevelCommas() {
+        String markdown = """
+                ---
+                tags: ["a,b", c]
+                ---
+                正文
+                """;
+
+        ParsedDocument document = MarkdownDocumentParser.parse(markdown, " > ", Map.of());
+
+        // 旧实现按裸逗号切分：得到 "\"a, b\", c"
+        assertThat(document.sections().getFirst().metadata())
+                .containsEntry("frontmatter_tags", "a,b, c");
+    }
 }

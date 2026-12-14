@@ -295,6 +295,34 @@ class SemanticTextChunkerTest {
     }
 
     @Test
+    void embedAllRejectsZeroLengthVectors() {
+        EmbeddingModel model = mock(EmbeddingModel.class);
+        when(model.embed(anyList())).thenReturn(List.of(new float[0]));
+
+        // 零长度向量不是 null：不拒绝会让 expectedDimension=0、cosine 恒为 0，整篇静默退化为逐句
+        assertThatThrownBy(() -> SemanticTextChunker.embedAll(model, List.of("a"), 64))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("零长度");
+    }
+
+    @Test
+    void cosineDoesNotOverflowForLargeComponents() {
+        float[] max = {Float.MAX_VALUE};
+
+        // float × float 会先溢出为 Infinity → Infinity/Infinity = NaN；
+        // double 乘法可表示 (MAX_VALUE)^2，结果必须是 1 而不是 NaN
+        assertThat(SemanticTextChunker.cosine(max, max)).isEqualTo(1d);
+    }
+
+    @Test
+    void needsSpaceTreatsSupplementaryWideCharAtEndAsWide() {
+        // 𠀀 是增补平面 CJK：块尾是它的低代理项时也必须按宽字符处理，与 BMP 的“甲”一致
+        assertThat(SemanticTextChunker.needsSpace("甲", "Hello")).isTrue();
+        assertThat(SemanticTextChunker.needsSpace("𠀀", "Hello")).isTrue();
+        assertThat(SemanticTextChunker.needsSpace("𠀀", "甲")).isFalse();
+    }
+
+    @Test
     void percentileInterpolatesAndHandlesBoundaries() {
         assertThat(SemanticTextChunker.percentile(null, 0.5)).isNaN();
         assertThat(SemanticTextChunker.percentile(List.of(), 0.5)).isNaN();

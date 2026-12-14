@@ -108,34 +108,10 @@ class RagRebuildRunner {
         }
 
         if (clearFirst) {
-            DocumentReindexer.requireWritable(progress, "清空向量库");
-            // 清空不可逆：先逐篇确认归档全文仍可读，损坏文档的向量被清掉后无法重建。
-            // 摘要索引会静默跳过损坏文件，因此先直接扫描文件校验，再核对摘要条目。
-            Set<String> unreadable = new HashSet<>(documentArchive.verifyAllReadable());
-            for (ArchivedDocumentSummary summary : documentArchive.listSummaries()) {
-                if (progress.isCancelled()) {
-                    progress.onProgress(new ReindexProgress(
-                            ReindexProgress.Stage.CANCELLED, 0, 0, 0, 0, null, false));
-                    return new RagService.RebuildResult(0, 0, 0, false);
-                }
-                if (!unreadable.contains(summary.documentId())
-                        && documentArchive.find(summary.documentId()).isEmpty()) {
-                    unreadable.add(summary.documentId());
-                }
+            if (!clearVectors(progress)) {
+                progress.onProgress(cancelledProgress(0, 0, 0, 0));
+                return new RagService.RebuildResult(0, 0, 0, false);
             }
-            if (!unreadable.isEmpty()) {
-                throw new IllegalStateException("归档文档不可读，拒绝清空向量库: " + unreadable);
-            }
-            progress.onProgress(new ReindexProgress(
-                    ReindexProgress.Stage.CLEARING, 0, 0, 0, 0, null, false));
-            vectorStore.delete(new FilterExpressionBuilder()
-                    .in(ChunkingService.FIELD_CHUNK_TYPE,
-                            ChunkingService.CHUNK_TYPE_CHUNK,
-                            ChunkingService.CHUNK_TYPE_CHILD,
-                            ChunkingService.CHUNK_TYPE_PARENT)
-                    .build());
-            progress.onCleared();
-            log.info("已清空当前集合中由 small-rag 写入的片段，开始全量重建");
         }
 
         List<ArchivedDocumentSummary> documents = documentArchive.listSummaries();
@@ -149,8 +125,60 @@ class RagRebuildRunner {
                     ReindexProgress.Stage.COMPLETED, 0, 0, 0, 0, null, false));
             return new RagService.RebuildResult(0, 0, 0, false);
         }
+        return reindexDocuments(documents, skip, signature.get(), progress);
+    }
 
-        String currentSignature = signature.get();
+    /**
+     * 清空向量库前的可读性预检与清空本身。
+     *
+     * <p>清空不可逆：先逐篇确认归档全文仍可读，损坏文档的向量被清掉后无法重建。
+     * 摘要索引会静默跳过损坏文件，因此先直接扫描文件校验，再核对摘要条目。
+     *
+     * @param progress 进度回调
+     * @return false 表示预检期间收到取消；true 表示已清空
+     */
+    private boolean clearVectors(ReindexListener progress) {
+        DocumentReindexer.requireWritable(progress, "清空向量库");
+        Set<String> unreadable = new HashSet<>(documentArchive.verifyAllReadable());
+        for (ArchivedDocumentSummary summary : documentArchive.listSummaries()) {
+            if (progress.isCancelled()) {
+                return false;
+            }
+            if (!unreadable.contains(summary.documentId())
+                    && documentArchive.find(summary.documentId()).isEmpty()) {
+                unreadable.add(summary.documentId());
+            }
+        }
+        if (!unreadable.isEmpty()) {
+            throw new IllegalStateException("归档文档不可读，拒绝清空向量库: " + unreadable);
+        }
+        progress.onProgress(new ReindexProgress(
+                ReindexProgress.Stage.CLEARING, 0, 0, 0, 0, null, false));
+        vectorStore.delete(new FilterExpressionBuilder()
+                .in(ChunkingService.FIELD_CHUNK_TYPE,
+                        ChunkingService.CHUNK_TYPE_CHUNK,
+                        ChunkingService.CHUNK_TYPE_CHILD,
+                        ChunkingService.CHUNK_TYPE_PARENT)
+                .build());
+        progress.onCleared();
+        log.info("已清空当前集合中由 small-rag 写入的片段，开始全量重建");
+        return true;
+    }
+
+    /**
+     * 逐篇重建：续接跳过、协作式取消、连续失败中止与进度上报。
+     *
+     * @param documents        待重建的归档摘要
+     * @param skip             上次已完成、本次跳过的文档 id
+     * @param currentSignature 本次重建使用的切分配置签名
+     * @param progress         进度回调
+     * @return 重建统计
+     */
+    private RagService.RebuildResult reindexDocuments(List<ArchivedDocumentSummary> documents,
+            Set<String> skip,
+            String currentSignature,
+            ReindexListener progress) {
+        int total = documents.size();
         int succeeded = 0;
         int failed = 0;
         int consecutiveFailures = 0;
@@ -160,8 +188,7 @@ class RagRebuildRunner {
         for (int index = 0; index < total; index++) {
             if (progress.isCancelled()) {
                 log.info("重建任务已取消: processed={}/{}", index, total);
-                progress.onProgress(new ReindexProgress(ReindexProgress.Stage.CANCELLED,
-                        total, index, succeeded, failed, null, false));
+                progress.onProgress(cancelledProgress(total, index, succeeded, failed));
                 return new RagService.RebuildResult(total, succeeded, failed, false);
             }
             ArchivedDocumentSummary summary = documents.get(index);
@@ -215,6 +242,11 @@ class RagRebuildRunner {
         progress.onProgress(new ReindexProgress(
                 ReindexProgress.Stage.COMPLETED, total, total, succeeded, failed, null, false));
         return new RagService.RebuildResult(total, succeeded, failed, false);
+    }
+
+    private static ReindexProgress cancelledProgress(int total, int processed, int succeeded, int failed) {
+        return new ReindexProgress(ReindexProgress.Stage.CANCELLED,
+                total, processed, succeeded, failed, null, false);
     }
 
     /**

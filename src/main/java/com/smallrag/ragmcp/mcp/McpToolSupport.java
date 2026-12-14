@@ -1,16 +1,14 @@
 package com.smallrag.ragmcp.mcp;
 
+import com.smallrag.ragmcp.rag.Exceptions;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.chunking.TextTruncation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -53,7 +51,7 @@ final class McpToolSupport {
             return error(objectMapper, e.getMessage());
         } catch (Exception e) {
             log.warn("MCP {} 失败: 原因={}", action, e.toString());
-            return error(objectMapper, action + "失败: " + rootMessage(e));
+            return error(objectMapper, action + "失败: " + Exceptions.rootMessage(e));
         }
     }
 
@@ -100,25 +98,6 @@ final class McpToolSupport {
         data.put("chunkCount", result.chunkCount());
         data.put("parentCount", result.parentCount());
         return objectMapper.writeValueAsString(data);
-    }
-
-    /**
-     * 取异常链最深层的原因信息。
-     *
-     * <p>按对象身份去重，成环的 cause 链（A→B→A）也能终止。
-     *
-     * @param throwable 异常
-     * @return 根因信息；为空时退回根因类型名
-     */
-    static String rootMessage(Throwable throwable) {
-        Throwable cause = throwable;
-        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-        seen.add(cause);
-        while (cause.getCause() != null && seen.add(cause.getCause())) {
-            cause = cause.getCause();
-        }
-        String message = cause.getMessage();
-        return (message == null || message.isBlank()) ? cause.getClass().getSimpleName() : message;
     }
 
     /**

@@ -27,10 +27,10 @@ final class MarkdownDocumentParser {
 
     private static final Pattern HEADING = Pattern.compile("^ {0,3}(#{1,6})\\s+(.*?)(?:\\s+#+)?\\s*$");
     private static final Pattern SETEXT_UNDERLINE = Pattern.compile("^\\s*(=+|-+)\\s*$");
-    static final Pattern FENCE_START = Pattern.compile("^\\s*(`{3,}|~{3,})(.*)$");
+    static final Pattern FENCE_START = Pattern.compile("^ {0,3}(`{3,}|~{3,})(.*)$");
     private static final Pattern LIST_ITEM = Pattern.compile("^(\\s*)([-*+]|\\d+[.)])\\s+(.*)$");
     private static final Pattern HORIZONTAL_RULE = Pattern.compile(
-            "^\\s*(?:(?:\\*\\s*){3,}|(?:-\\s*){3,}|(?:_\\s*){3,})$");
+            "^ {0,3}(?:(?:\\*\\s*){3,}|(?:-\\s*){3,}|(?:_\\s*){3,})$");
     private static final Pattern TABLE_SEPARATOR = Pattern.compile(
             "^\\s*\\|?\\s*:?-{3,}:?\\s*(?:\\|\\s*:?-{3,}:?\\s*)+\\|?\\s*$");
     private static final Pattern CALLOUT = Pattern.compile("^\\s*>\\s*\\[!.*");
@@ -47,11 +47,13 @@ final class MarkdownDocumentParser {
     static ParsedDocument parse(String markdown,
             String headingSeparator,
             Map<String, Object> inheritedMetadata) {
-        String normalized = markdown.replace("\r\n", "\n").replace('\r', '\n').strip();
+        String normalized = markdown.replace("\r\n", "\n").replace('\r', '\n');
+        // 只去掉前导空行与尾部空白：strip() 会吃掉首行缩进，开头的缩进代码块因此被误判为段落
+        normalized = normalized.replaceFirst("^(?:[ \t]*\n)+", "").stripTrailing();
         Parsed parsed = parseFrontMatter(normalized);
         List<Block> blocks = parseBlocks(parsed.body());
         List<Section> sections = buildSections(blocks, headingSeparator, inheritedMetadata, parsed.metadata());
-        return new ParsedDocument(blocks, sections, parsed.metadata());
+        return new ParsedDocument(blocks, sections);
     }
 
     /**
@@ -163,8 +165,9 @@ final class MarkdownDocumentParser {
         }
         String value = String.join(", ", values);
         if (value.startsWith("[") && value.endsWith("]")) {
-            // flow 序列逐元素去引号，使 ["a", "b"] 与 [a, b] 得到同样的标签
-            value = Arrays.stream(value.substring(1, value.length() - 1).split(","))
+            // flow 序列逐元素去引号，使 ["a", "b"] 与 [a, b] 得到同样的标签；
+            // 只按顶层逗号切分：引号或嵌套括号内的逗号属于元素本身
+            value = splitFlowSequence(value.substring(1, value.length() - 1)).stream()
                     .map(String::strip)
                     .filter(element -> !element.isEmpty())
                     .map(MarkdownDocumentParser::unquote)
@@ -179,6 +182,41 @@ final class MarkdownDocumentParser {
                 // 其它 frontmatter 字段暂不进入 payload
             }
         }
+    }
+
+    /**
+     * 按顶层逗号切分 YAML flow 序列内容：跟踪引号与方括号/花括号深度，
+     * {@code ["a,b", c]} 得到 {@code ["a,b", c]} 两个元素而不是三个。
+     */
+    private static List<String> splitFlowSequence(String value) {
+        List<String> elements = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        char quote = 0;
+        int depth = 0;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (quote != 0) {
+                current.append(c);
+                if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '[' || c == '{') {
+                depth++;
+            } else if ((c == ']' || c == '}') && depth > 0) {
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                elements.add(current.toString());
+                current.setLength(0);
+                continue;
+            }
+            current.append(c);
+        }
+        elements.add(current.toString());
+        return elements;
     }
 
     private static String unquote(String value) {
@@ -230,8 +268,8 @@ final class MarkdownDocumentParser {
                 List<String> content = new ArrayList<>();
                 content.add(line.stripTrailing());
                 i++;
-                if (!stripped.equals("$$")) {
-                    // 单行 $$...$$，不继续吞后续内容
+                if (!stripped.equals("$$") && stripped.endsWith("$$") && stripped.length() > 4) {
+                    // 单行 $$...$$，不继续吞后续内容；未闭合的 "$$ x" 必须按多行块收集
                     blocks.add(new Block(BlockType.MATH, content.get(0).strip(), 0, null));
                     continue;
                 }
@@ -556,7 +594,7 @@ final class MarkdownDocumentParser {
     record Section(Map<String, Object> metadata, List<Block> blocks) {
     }
 
-    record ParsedDocument(List<Block> blocks, List<Section> sections, Map<String, Object> metadata) {
+    record ParsedDocument(List<Block> blocks, List<Section> sections) {
     }
 
     private record Parsed(String body, Map<String, Object> metadata) {

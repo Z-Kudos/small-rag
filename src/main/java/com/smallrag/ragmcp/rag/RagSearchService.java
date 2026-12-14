@@ -155,7 +155,8 @@ class RagSearchService {
         if (mmr && documents.size() > requestedTopK) {
             return selectByMmrWithEmbedding(documents, requestedTopK);
         }
-        return documents.size() > requestedTopK ? documents.subList(0, requestedTopK) : documents;
+        // 统一返回不可变副本：subList 视图会持有整个检索结果并允许调用方改动底层列表
+        return documents.stream().limit(requestedTopK).toList();
     }
 
     /**
@@ -185,7 +186,7 @@ class RagSearchService {
         Set<String> realParentIds = bestByParent.keySet().stream()
                 .filter(key -> !key.startsWith("point:"))
                 .collect(Collectors.toSet());
-        Map<String, ParentPoint> parents = fetchParents(realParentIds);
+        Map<String, ParentPoint> parents = pointsPort.fetchParents(realParentIds);
 
         List<Candidate> candidates = new ArrayList<>(bestByParent.size());
         for (Map.Entry<String, Document> entry : bestByParent.entrySet()) {
@@ -197,7 +198,7 @@ class RagSearchService {
                 continue;
             }
             Map<String, Object> metadata = new LinkedHashMap<>(child.getMetadata());
-            metadata.put("matched_text", stripHeadingPrefix(child.getText(),
+            metadata.put(ContextAssembler.MATCHED_TEXT, stripHeadingPrefix(child.getText(),
                     metadata.get(MarkdownChunker.FIELD_HEADING_PATH)));
             Document parentDoc = Document.builder()
                     .id(parent.pointId())
@@ -208,10 +209,6 @@ class RagSearchService {
             candidates.add(new Candidate(parentDoc, parent.vector(), scoreOrZero(child)));
         }
         return selectTop(candidates, limit);
-    }
-
-    private Map<String, ParentPoint> fetchParents(Set<String> parentIds) {
-        return pointsPort.fetchParents(parentIds);
     }
 
     /**

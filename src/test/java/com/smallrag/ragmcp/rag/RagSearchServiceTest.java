@@ -367,6 +367,27 @@ class RagSearchServiceTest {
     }
 
     @Test
+    void plainTopKTruncationReturnsImmutableCopy() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = fixedProperties();
+        properties.setMmrLambda(1d);
+        List<Document> hits = new ArrayList<>(List.of(plainHit("甲", 0.9), plainHit("乙", 0.8)));
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(hits);
+        RagSearchService service = searchService(vectorStore, properties,
+                new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+
+        List<Document> results = service.search("问题", 1, true, null, null);
+
+        assertThat(results).extracting(Document::getText).containsExactly("甲");
+        // subList 视图与检索结果共享底层列表：清空后视图随之变空，add 还会写穿回去。
+        // 与 MMR 回退分支一样返回不可变副本后，这两个断言都成立。
+        hits.clear();
+        assertThat(results).extracting(Document::getText).containsExactly("甲");
+        assertThatThrownBy(() -> results.add(plainHit("丙", 0.1)))
+                .isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
     void mmrEmbeddingFailureFallsBackToRelevanceOrderAsImmutableCopy() {
         VectorStore vectorStore = mock(VectorStore.class);
         EmbeddingModel embeddingModel = mock(EmbeddingModel.class);

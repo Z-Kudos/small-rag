@@ -114,4 +114,18 @@ class OversizedBlockSplitterTest {
         assertThat(pieces).isNotEmpty().allSatisfy(piece ->
                 assertThat(TextWeights.weight(piece)).isLessThanOrEqualTo(2));
     }
+
+    @Test
+    void hardSplitLineKeepsLeadingIndentation() {
+        String line = "    " + "x".repeat(40);
+
+        List<String> pieces = OversizedBlockSplitter.split(
+                new Block(BlockType.CODE, line, 0, null), 5, 0);
+
+        // 旧实现经 TextChunker.chunk 的 strip 丢掉 4 个前导空格
+        assertThat(String.join("", pieces)).isEqualTo(line);
+        assertThat(pieces).allSatisfy(piece ->
+                assertThat(TextWeights.weight(piece)).isLessThanOrEqualTo(5));
+        assertThat(pieces.getFirst()).startsWith("    ");
+    }
 }

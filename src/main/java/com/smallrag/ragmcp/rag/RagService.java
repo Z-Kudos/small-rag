@@ -30,8 +30,9 @@ import java.util.function.Supplier;
 /**
  * RAG 检索服务：分块入库 + 向量检索 + 上下文拼装。
  *
- * <p>本项目只使用向量（Embedding）模型，不依赖 Chat / 生成模型。
- * {@code rag_query} 返回的是检索增强后的上下文，由调用方 Agent 自行生成回答。
+ * <p>检索路径只使用向量（Embedding）模型；可选的对话能力（{@code rag/chat}）需要
+ * 单独配置 Chat 模型。{@code rag_query} 返回的是检索增强后的上下文，由调用方 Agent
+ * 自行生成回答。
  *
  * <p>Parent-Child 存储：父块作为独立 point（id 由 parent_id 确定性生成，
  * {@code chunk_type=parent}）与子块同集合写入；子块只携带 {@code parent_id}，
@@ -52,15 +53,15 @@ public class RagService {
      */
     public static final String RETENTION_MARKER_PREFIX = "_retention_";
 
+    /** 空查询提示：与空知识库 / 预算不足提示区分，避免误报成“没有内容”。 */
+    private static final String EMPTY_QUERY_MESSAGE = "查询内容不能为空。";
+
     private final VectorStore vectorStore;
     private final RagProperties properties;
-    private final QueryCircuitBreaker queryBreaker;
-    private final QdrantProperties qdrantProperties;
     private final KnowledgeBaseProbe knowledgeBaseProbe;
     private final ChunkingService chunkingService;
     private final DocumentArchive documentArchive;
     private final DocumentPointsPort pointsPort;
-    private final EmbeddingModel embeddingModel;
     private final IndexActivityGuard activity;
     private final ContextAssembler contextAssembler;
     private final RagSearchService searchService;
@@ -79,13 +80,10 @@ public class RagService {
             IndexActivityGuard activity) {
         this.vectorStore = vectorStore;
         this.properties = properties;
-        this.queryBreaker = queryBreaker;
-        this.qdrantProperties = qdrantProperties;
         this.knowledgeBaseProbe = knowledgeBaseProbe;
         this.chunkingService = chunkingService;
         this.documentArchive = documentArchive;
         this.pointsPort = pointsPort;
-        this.embeddingModel = embeddingModel;
         this.activity = activity;
         this.contextAssembler = new ContextAssembler(properties);
         this.searchService = new RagSearchService(vectorStore, properties, queryBreaker,
@@ -119,7 +117,7 @@ public class RagService {
      */
     public String query(String query, Integer topK, List<String> tags, String category) {
         if (query == null || query.isBlank()) {
-            return "查询内容不能为空。";
+            return EMPTY_QUERY_MESSAGE;
         }
 
         List<Document> documents;
@@ -130,7 +128,7 @@ public class RagService {
             return e.getMessage();
         } catch (Exception e) {
             log.warn("知识库检索失败: query={}, 原因={}", query, e.toString());
-            return "知识库检索失败，请确认 Qdrant 与 Embedding 模型可用：" + rootMessage(e);
+            return "知识库检索失败，请确认向量库与 Embedding 模型可用：" + Exceptions.rootMessage(e);
         }
 
         if (documents.isEmpty()) {
@@ -274,7 +272,7 @@ public class RagService {
      * @param documentId 文档 id（UUID）
      * @param text       完整文本
      * @param metadata   新元数据；为 null 时沿用已有元数据
-     * @return 写入片段数与父块数
+     * @return 写入结果（文档 id、子块数、父块数）
      */
     public IngestResult upsert(String documentId, String text, Map<String, String> metadata) {
         // 廉价参数校验先于门控
@@ -307,7 +305,7 @@ public class RagService {
      * @param documentId 文档 id
      * @param text       新的完整文本
      * @param metadata   新元数据；为 null 时沿用原元数据
-     * @return 更新后的片段数
+     * @return 更新结果（文档 id、子块数、父块数）
      */
     public IngestResult update(String documentId, String text, Map<String, String> metadata) {
         // 廉价参数校验先于门控
@@ -475,12 +473,7 @@ public class RagService {
      * @return 重建统计
      */
     public RebuildResult reindexArchived(boolean clearFirst, ReindexListener listener) {
-        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("reindex-archived");
-        try {
-            return rebuildRunner.reindexArchived(clearFirst, listener);
-        } finally {
-            activity.releaseServiceWrite(lease);
-        }
+        return reindexArchived(clearFirst, listener, Set.of());
     }
 
     /**
@@ -586,15 +579,6 @@ public class RagService {
         return PointIds.parentPointUuid(parentId);
     }
 
-    private static String rootMessage(Throwable throwable) {
-        Throwable cause = throwable;
-        while (cause.getCause() != null && cause.getCause() != cause) {
-            cause = cause.getCause();
-        }
-        String message = cause.getMessage();
-        return (message == null || message.isBlank()) ? cause.getClass().getSimpleName() : message;
-    }
-
     /**
      * 入库结果。
      *
@@ -648,7 +632,7 @@ public class RagService {
      * 重建结果。
      *
      * @param total     已归档文档总数
-     * @param succeeded 成功重建数
+     * @param succeeded 成功数；重启续接时包含上次已完成而本次跳过的文档
      * @param failed    失败数
      * @param aborted   是否因连续失败而中止
      */

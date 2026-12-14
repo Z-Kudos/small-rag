@@ -99,31 +99,25 @@ public final class RecursiveTextChunker {
 
     /**
      * 把细碎片段合并到目标大小以内，并给相邻块保留 overlap（全宽当量）的重叠。
+     *
+     * <p>纯空白片段先并入相邻非空片段（见 {@link #attachBlankPieces(List)}）：
+     * 既不丢弃字符，也不会产出纯空白块或让空白无条件撑破 size。
      */
     private static List<String> merge(List<String> pieces, int size, int overlap) {
         List<String> merged = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         double currentWeight = 0d;
 
-        for (String rawPiece : pieces) {
-            String piece = rawPiece == null ? "" : rawPiece;
+        for (String piece : attachBlankPieces(pieces)) {
             double pieceWeight = TextWeights.weight(piece);
-            if (piece.isBlank()) {
-                // 递归拆分的首片段可能是纯空白：并入当前块而不是丢弃，保证拼接后可还原原文
-                if (!current.isEmpty()) {
-                    current.append(piece);
-                    currentWeight += pieceWeight;
-                }
-                continue;
-            }
             if (pieceWeight > size) {
-                // 理论上 splitHierarchical 已保证不超限，这里兜底避免单块越界
+                // 空白前缀 + 片段超过 size（或上游兜底失败）：保留全部字符地硬切
                 if (!current.isEmpty()) {
                     merged.add(current.toString());
                     current = new StringBuilder();
                     currentWeight = 0d;
                 }
-                merged.addAll(TextChunker.chunk(piece, size, overlap));
+                merged.addAll(hardSplitPreserving(piece, size));
                 continue;
             }
 
@@ -155,6 +149,54 @@ public final class RecursiveTextChunker {
             merged.add(current.toString());
         }
         return merged;
+    }
+
+    /**
+     * 把纯空白片段并入相邻非空片段：空白前置于下一个片段，尾部空白追加到最后一个。
+     *
+     * <p>拼接顺序与字符完全不变，但 merge 只需处理非空片段，空白不会单独成块，
+     * 也不会绕过大小检查。
+     */
+    private static List<String> attachBlankPieces(List<String> pieces) {
+        List<String> units = new ArrayList<>(pieces.size());
+        StringBuilder pendingBlank = new StringBuilder();
+        for (String rawPiece : pieces) {
+            String piece = rawPiece == null ? "" : rawPiece;
+            if (piece.isBlank()) {
+                pendingBlank.append(piece);
+                continue;
+            }
+            units.add(pendingBlank + piece);
+            pendingBlank.setLength(0);
+        }
+        if (!pendingBlank.isEmpty()) {
+            if (units.isEmpty()) {
+                units.add(pendingBlank.toString());
+            } else {
+                int last = units.size() - 1;
+                units.set(last, units.get(last) + pendingBlank);
+            }
+        }
+        return units;
+    }
+
+    /**
+     * 按 size 硬切并保留全部字符（含空白）：{@link TextChunker#chunk} 会 strip，
+     * 不能用于携带前导空白的片段。
+     */
+    private static List<String> hardSplitPreserving(String text, int size) {
+        List<String> parts = new ArrayList<>();
+        int from = 0;
+        while (from < text.length()) {
+            int take = TextWeights.fitChars(text, from, size);
+            if (take <= 0) {
+                // 预算不足一个码点（size 至少为 1）：至少前进一个码点，避免死循环
+                take = Character.charCount(text.codePointAt(from));
+            }
+            parts.add(text.substring(from, from + take));
+            from += take;
+        }
+        return parts;
     }
 
     /**

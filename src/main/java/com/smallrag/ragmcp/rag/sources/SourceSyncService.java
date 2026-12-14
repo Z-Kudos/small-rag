@@ -1,6 +1,7 @@
 package com.smallrag.ragmcp.rag.sources;
 
 import com.smallrag.ragmcp.config.RagProperties;
+import com.smallrag.ragmcp.rag.Exceptions;
 import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocumentSummary;
@@ -190,7 +191,7 @@ public class SourceSyncService {
             lastRun = summary;
             return summary;
         } catch (RuntimeException e) {
-            lastError = rootMessage(e);
+            lastError = Exceptions.rootMessage(e);
             throw e;
         } finally {
             running = false;
@@ -830,15 +831,6 @@ public class SourceSyncService {
             }
         }
         return HexFormat.of().formatHex(digest.digest());
-    }
-
-    private static String rootMessage(Throwable throwable) {
-        Throwable cause = throwable;
-        while (cause.getCause() != null && cause.getCause() != cause) {
-            cause = cause.getCause();
-        }
-        String message = cause.getMessage();
-        return (message == null || message.isBlank()) ? cause.getClass().getSimpleName() : message;
     }
 
     private void startWatcher(RagProperties.Sources sources) {

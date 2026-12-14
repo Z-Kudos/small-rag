@@ -206,7 +206,7 @@ class RagServiceTest {
     @Test
     void parentChildSearchFiltersChildrenAndExpandsParentText() {
         VectorStore vectorStore = mock(VectorStore.class);
-        FakeDocumentPointsPort qdrantClient = new FakeDocumentPointsPort();
+        FakeDocumentPointsPort pointsPort = new FakeDocumentPointsPort();
         RagProperties properties = new RagProperties();
         properties.getChunking().setStrategy(ChunkingStrategy.PARENT_CHILD);
 
@@ -221,9 +221,9 @@ class RagServiceTest {
                 .score(0.88)
                 .build();
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(child));
-        qdrantClient.parents = Map.ofEntries(parent("doc-1#p0", "父块正文包含完整上下文"));
+        pointsPort.parents = Map.ofEntries(parent("doc-1#p0", "父块正文包含完整上下文"));
 
-        RagService service = newService(vectorStore, properties).pointsPort(qdrantClient).build();
+        RagService service = newService(vectorStore, properties).pointsPort(pointsPort).build();
 
         ArgumentCaptor<SearchRequest> requestCaptor = ArgumentCaptor.forClass(SearchRequest.class);
         String context = service.query("上下文是什么？", 2);
@@ -242,7 +242,7 @@ class RagServiceTest {
     @Test
     void parentChildSearchDeduplicatesHitsFromSameParent() {
         VectorStore vectorStore = mock(VectorStore.class);
-        FakeDocumentPointsPort qdrantClient = new FakeDocumentPointsPort();
+        FakeDocumentPointsPort pointsPort = new FakeDocumentPointsPort();
         RagProperties properties = new RagProperties();
         properties.getChunking().setStrategy(ChunkingStrategy.PARENT_CHILD);
 
@@ -251,11 +251,11 @@ class RagServiceTest {
         Document third = childHit("doc-1#p1", "子块三", 0.7);
         when(vectorStore.similaritySearch(any(SearchRequest.class)))
                 .thenReturn(List.of(first, second, third));
-        qdrantClient.parents = Map.ofEntries(
+        pointsPort.parents = Map.ofEntries(
                 parent("doc-1#p0", "第一个父块的正文"),
                 parent("doc-1#p1", "第二个父块的正文"));
 
-        RagService service = newService(vectorStore, properties).pointsPort(qdrantClient).build();
+        RagService service = newService(vectorStore, properties).pointsPort(pointsPort).build();
 
         String context = service.query("问题", 2);
 
@@ -267,7 +267,7 @@ class RagServiceTest {
     @Test
     void contextTruncatesAroundMatchedChildInsteadOfHead() {
         VectorStore vectorStore = mock(VectorStore.class);
-        FakeDocumentPointsPort qdrantClient = new FakeDocumentPointsPort();
+        FakeDocumentPointsPort pointsPort = new FakeDocumentPointsPort();
         RagProperties properties = new RagProperties();
         properties.getChunking().setStrategy(ChunkingStrategy.PARENT_CHILD);
         properties.setMaxChunkChars(50);
@@ -275,9 +275,9 @@ class RagServiceTest {
         String parentText = "前导内容。".repeat(20) + "命中的关键内容。" + "后续内容。".repeat(20);
         when(vectorStore.similaritySearch(any(SearchRequest.class)))
                 .thenReturn(List.of(childHit("doc-1#p0", "命中的关键内容。", 0.9)));
-        qdrantClient.parents = Map.ofEntries(parent("doc-1#p0", parentText));
+        pointsPort.parents = Map.ofEntries(parent("doc-1#p0", parentText));
 
-        RagService service = newService(vectorStore, properties).pointsPort(qdrantClient).build();
+        RagService service = newService(vectorStore, properties).pointsPort(pointsPort).build();
 
         String context = service.query("问题", 1);
 
@@ -351,7 +351,7 @@ class RagServiceTest {
     @Test
     void parentFetchFailureFallsBackToChildHits() {
         VectorStore vectorStore = mock(VectorStore.class);
-        FakeDocumentPointsPort qdrantClient = new FakeDocumentPointsPort();
+        FakeDocumentPointsPort pointsPort = new FakeDocumentPointsPort();
         RagProperties properties = new RagProperties();
         properties.getChunking().setStrategy(ChunkingStrategy.PARENT_CHILD);
 
@@ -359,7 +359,7 @@ class RagServiceTest {
                 .thenReturn(List.of(childHit("doc-1#p0", "命中的子块", 0.9)));
         // 默认 parents 为空 map，即取回失败后的回退路径
 
-        RagService service = newService(vectorStore, properties).pointsPort(qdrantClient).build();
+        RagService service = newService(vectorStore, properties).pointsPort(pointsPort).build();
 
         String context = service.query("问题", 2);
 
@@ -834,6 +834,17 @@ class RagServiceTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("切分结果为空")
                 .hasMessageNotContaining("text 不能为空");
+    }
+
+    @Test
+    void nonCanonicalUuidIsRejectedLikePointIds() {
+        RagService service = newService(mock(VectorStore.class), new RagProperties()).build();
+
+        // UUID.fromString 是宽松解析（"1-1-1-1-1" 也会成功），但 point id 只接受规范形式；
+        // 入口若放行，Qdrant 宽松解析与 SQLite 字面量查询会得到不同结果
+        assertThatThrownBy(() -> service.delete("1-1-1-1-1"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("规范的 UUID");
     }
 
     @Test

@@ -22,7 +22,6 @@ import java.util.function.Supplier;
 @Slf4j
 public class ResilientCallBreaker {
 
-    private final boolean enabled;
     private final CircuitBreaker breaker;
     private final Function<CallNotPermittedException, RuntimeException> onRejected;
 
@@ -35,9 +34,9 @@ public class ResilientCallBreaker {
     public ResilientCallBreaker(RagProperties.QueryBreaker properties, String name,
                                 Function<CallNotPermittedException, RuntimeException> onRejected,
                                 boolean enabled) {
-        this.enabled = enabled;
         this.onRejected = onRejected;
         if (!enabled) {
+            // breaker 为 null 即“关闭”：不再保留一个必须与它同步的 enabled 字段
             this.breaker = null;
             return;
         }
@@ -69,7 +68,7 @@ public class ResilientCallBreaker {
      * @throws RuntimeException 熔断已打开时由 {@code onRejected} 翻译出的领域异常
      */
     public <T> T execute(Supplier<T> supplier) {
-        if (!enabled || breaker == null) {
+        if (breaker == null) {
             return supplier.get();
         }
         try {

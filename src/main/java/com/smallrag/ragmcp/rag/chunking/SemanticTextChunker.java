@@ -41,6 +41,29 @@ public final class SemanticTextChunker {
     private static final Pattern SENTENCE_BOUNDARY = Pattern.compile(
             "(?<=[。！？!?；;…])|(?<=\\.)(?=\\s)");
 
+    /**
+     * 句末闭合引号/括号：判断是否需要补空格时先跳过。
+     */
+    private static final String CLOSING = "\"')]}”’」』】》〉）］｝";
+
+    /**
+     * 句首开启引号/括号：判断是否需要补空格时先跳过。
+     */
+    private static final String OPENING = "\"'([{“‘「『【《〈（［｛";
+
+    /**
+     * 句末标点：ASCII 与 CJK（含全角形式）共用。
+     */
+    private static final String SENTENCE_END = ".!?;:。！？；：…，、";
+
+    /**
+     * 常见英文缩写：句子切分后以此结尾的片段不构成句界，回并与后句。
+     */
+    private static final List<String> ABBREVIATIONS = List.of(
+            "Dr.", "Mr.", "Mrs.", "Ms.", "Prof.", "Sr.", "Jr.", "St.",
+            "vs.", "etc.", "e.g.", "i.e.", "Fig.", "fig.", "No.", "no.",
+            "Vol.", "vol.", "approx.", "Approx.", "Inc.", "Ltd.", "Corp.");
+
     private SemanticTextChunker() {
     }
 
@@ -104,11 +127,6 @@ public final class SemanticTextChunker {
     /**
      * 常见英文缩写：句子切分后以此结尾的片段不构成句界，回并与后句。
      */
-    private static final List<String> ABBREVIATIONS = List.of(
-            "Dr.", "Mr.", "Mrs.", "Ms.", "Prof.", "Sr.", "Jr.", "St.",
-            "vs.", "etc.", "e.g.", "i.e.", "Fig.", "fig.", "No.", "no.",
-            "Vol.", "vol.", "approx.", "Approx.", "Inc.", "Ltd.", "Corp.");
-
     private static boolean endsWithAbbreviation(StringBuilder unit) {
         for (String abbreviation : ABBREVIATIONS) {
             if (endsWith(unit, abbreviation)) {
@@ -265,6 +283,10 @@ public final class SemanticTextChunker {
                 if (vector == null) {
                     throw new IllegalStateException("语义切分失败：Embedding 返回了空向量");
                 }
+                if (vector.length == 0) {
+                    // 零长度向量会让 expectedDimension=0 并让 cosine 恒为 0：整篇静默退化为逐句切块
+                    throw new IllegalStateException("语义切分失败：Embedding 返回了零长度向量");
+                }
                 if (expectedDimension < 0) {
                     expectedDimension = vector.length;
                 } else if (vector.length != expectedDimension) {
@@ -355,6 +377,8 @@ public final class SemanticTextChunker {
             return chunks;
         }
         String previous = chunks.get(chunks.size() - 2);
+        // 不变量：separators 与“已切出的块”一一对应，第 i 个元素是块 i 与块 i+1 的真实连接符；
+        // 因此最后一块的连接符就是 separators 的最后一个元素。
         String separator = separators.get(separators.size() - 1);
         if (TextWeights.weight(previous) + TextWeights.weight(separator) + TextWeights.weight(last) > maxChars) {
             return chunks;
@@ -403,9 +427,10 @@ public final class SemanticTextChunker {
         double leftNorm = 0d;
         double rightNorm = 0d;
         for (int i = 0; i < left.length; i++) {
-            dot += left[i] * right[i];
-            leftNorm += left[i] * left[i];
-            rightNorm += right[i] * right[i];
+            // 显式拓宽一个操作数：float × float 先按 float 舍入再累加，double 累加器就失去意义
+            dot += (double) left[i] * right[i];
+            leftNorm += (double) left[i] * left[i];
+            rightNorm += (double) right[i] * right[i];
         }
         if (leftNorm == 0d || rightNorm == 0d) {
             return 0d;
@@ -414,29 +439,17 @@ public final class SemanticTextChunker {
     }
 
     /**
-     * 句末闭合引号/括号：判断是否需要补空格时先跳过。
-     */
-    private static final String CLOSING = "\"')]}”’」』】》〉）］｝";
-
-    /**
-     * 句首开启引号/括号：判断是否需要补空格时先跳过。
-     */
-    private static final String OPENING = "\"'([{“‘「『【《〈（［｛";
-
-    /**
-     * 句末标点：ASCII 与 CJK（含全角形式）共用。
-     */
-    private static final String SENTENCE_END = ".!?;:。！？；：…，、";
-
-    /**
      * 中文句子直接拼接；英文句子之间补一个空格。
      *
      * <p>紧邻边界两侧都是 CJK 宽字符（含标点与引号）时不补空格；否则先跳过
      * 左端的闭引号/闭括号与右端的开引号/开括号再判断，因此
      * {@code He said "Hi."} 与下一句之间仍会补空格；中文标点后接英文
      * （{@code 你好。Hello}）同样补空格。
+     *
+     * <p>包级可见以便直接锁定代理对边界：通过 {@code chunk} 很难构造出“块尾恰为增补平面
+     * 宽字符、下一句为英文且仍有空间”的输入。
      */
-    private static boolean needsSpace(CharSequence current, String next) {
+    static boolean needsSpace(CharSequence current, String next) {
         if (current.isEmpty() || next.isEmpty()) {
             return false;
         }
@@ -458,7 +471,8 @@ public final class SemanticTextChunker {
         }
         char left = current.charAt(leftIndex);
         char right = next.charAt(rightIndex);
-        int leftCodePoint = Character.codePointAt(current, leftIndex);
+        // 左边界可能是增补平面字符的低代理项：按码点回退，否则孤立低代理项会被判成窄字符
+        int leftCodePoint = Character.codePointBefore(current, leftIndex + 1);
         int rightCodePoint = Character.codePointAt(next, rightIndex);
         if (TextWeights.isWide(leftCodePoint) && TextWeights.isWide(rightCodePoint)) {
             // 两个 CJK 字符之间不补空格

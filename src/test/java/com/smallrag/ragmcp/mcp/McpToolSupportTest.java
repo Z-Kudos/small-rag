@@ -3,10 +3,7 @@ package com.smallrag.ragmcp.mcp;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
-import java.time.Duration;
-
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 /**
  * @author zjk
@@ -42,18 +39,6 @@ class McpToolSupportTest {
         });
 
         assertThat(json).isEqualTo("{\"error\":\"入库失败: 连接超时\"}");
-    }
-
-    @Test
-    void rootMessageTerminatesOnCyclicCauseChain() {
-        RuntimeException first = new RuntimeException("first");
-        RuntimeException second = new RuntimeException("second", first);
-        first.initCause(second);
-
-        String message = assertTimeoutPreemptively(Duration.ofSeconds(1),
-                () -> McpToolSupport.rootMessage(first));
-
-        assertThat(message).isEqualTo("second");
     }
 
     @Test

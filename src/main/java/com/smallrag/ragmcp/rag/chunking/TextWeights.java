@@ -130,11 +130,12 @@ public final class TextWeights {
      *
      * <p>按 code point 回退；入口先把 endIndex 钳制到 {@code [0, text.length()]}，
      * 落在代理对中间时再回退到代理对起点，因此任何预算下都不会返回代理对中间的位置。
-     * 调用方无需自行对齐或裁剪。
+     * 调用方无需自行对齐或裁剪；text 为 null 时与 {@link #fitChars(String, double)}
+     * 一致返回 0。
      */
     public static int fitCharsBefore(String text, int endIndex, double maxWeight) {
         if (text == null) {
-            return Math.max(0, endIndex);
+            return 0;
         }
         int i = Math.max(0, Math.min(endIndex, text.length()));
         // 先钳制再判预算：maxWeight <= 0 时同样不得返回代理对中间的位置

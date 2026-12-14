@@ -39,6 +39,15 @@ public final class MarkdownChunker {
     public static final String FIELD_HEADING_LEVEL = MarkdownDocumentParser.FIELD_HEADING_LEVEL;
     public static final String FIELD_HEADING_PATH = MarkdownDocumentParser.FIELD_HEADING_PATH;
 
+    /** 片段正文格式标记。 */
+    public static final String FIELD_CONTENT_FORMAT = "content_format";
+    /** 片段包含的 Markdown 块类型（逗号分隔）。 */
+    public static final String FIELD_BLOCK_TYPES = "markdown_block_types";
+    /** 片段中的 wikilink 目标（逗号分隔）；无链接时不写入。 */
+    public static final String FIELD_WIKILINKS = "wikilinks";
+    /** 片段来自超长块的拆分。 */
+    public static final String FIELD_OVERSIZED_BLOCK = "oversized_block";
+
     private MarkdownChunker() {
     }
 
@@ -73,7 +82,6 @@ public final class MarkdownChunker {
         }
         return chunks;
     }
-
 
     /**
      * 语义感知的 Markdown 切分：标题分节 + 文本块级质心比较。
@@ -350,10 +358,7 @@ public final class MarkdownChunker {
      */
     private static List<TextChunk> chunkSection(Section section, int maxChars, int overlap) {
         List<TextChunk> chunks = new ArrayList<>();
-        List<Block> current = new ArrayList<>();
-        double currentWeight = 0d;
-        Block lastFlushedBlock = null;
-        String lastFlushedText = null;
+        BlockBuffer buffer = new BlockBuffer(section, chunks);
 
         for (Block block : section.blocks()) {
             if (block.text().isBlank()) {
@@ -362,42 +367,27 @@ public final class MarkdownChunker {
 
             double blockLength = TextWeights.weight(block.text());
             if (blockLength > maxChars) {
-                if (!current.isEmpty()) {
-                    String text = joinBlocks(current);
-                    chunks.add(toChunk(text, section, current, false));
-                    lastFlushedText = text;
-                    lastFlushedBlock = current.get(current.size() - 1);
-                    current = new ArrayList<>();
-                    currentWeight = 0d;
-                }
+                buffer.flush();
                 List<String> pieces = OversizedBlockSplitter.split(block, maxChars, overlap);
                 for (String piece : pieces) {
                     chunks.add(toChunk(piece, section, List.of(block), true));
                 }
                 if (!pieces.isEmpty()) {
-                    lastFlushedText = pieces.get(pieces.size() - 1);
-                    lastFlushedBlock = block;
+                    buffer.markFlushed(pieces.get(pieces.size() - 1), block);
                 }
                 continue;
             }
 
-            if (!current.isEmpty()
-                    && currentWeight + TextWeights.weight(separator(current.get(current.size() - 1), block))
-                            + blockLength > maxChars) {
-                String text = joinBlocks(current);
-                chunks.add(toChunk(text, section, current, false));
-                lastFlushedText = text;
-                lastFlushedBlock = current.get(current.size() - 1);
-                current = new ArrayList<>();
-                currentWeight = 0d;
+            if (!buffer.isEmpty() && buffer.wouldOverflow(block, blockLength, maxChars)) {
+                buffer.flush();
             }
 
-            if (current.isEmpty()
-                    && lastFlushedText != null
+            if (buffer.isEmpty()
+                    && buffer.lastFlushedText() != null
                     && overlap > 0
-                    && isTextLike(lastFlushedBlock)
+                    && isTextLike(buffer.lastFlushedBlock())
                     && isTextLike(block)) {
-                String tail = overlapTail(lastFlushedText, overlap);
+                String tail = overlapTail(buffer.lastFlushedText(), overlap);
                 Block syntheticTail = new Block(BlockType.PARAGRAPH, tail, 0, null);
                 double allowed = maxChars - blockLength - TextWeights.weight(separator(syntheticTail, block));
                 if (allowed <= 0) {
@@ -406,22 +396,87 @@ public final class MarkdownChunker {
                     tail = tail.substring(TextWeights.fitCharsBefore(tail, tail.length(), allowed));
                 }
                 if (!tail.isBlank()) {
-                    current.add(new Block(BlockType.PARAGRAPH, tail, 0, null));
-                    currentWeight = TextWeights.weight(tail);
+                    buffer.addTail(new Block(BlockType.PARAGRAPH, tail, 0, null));
                 }
             }
 
+            buffer.add(block);
+        }
+
+        buffer.flush();
+        return chunks;
+    }
+
+    /**
+     * 非语义合并的块缓冲：当前块、运行权重与最近一次冲刷的文本/末块。
+     *
+     * <p>“超长块前冲刷”和“容量不足时冲刷”是同一动作，统一由此处维护，
+     * 调整 overlap 记录方式时只需改一处。
+     */
+    private static final class BlockBuffer {
+
+        private final Section section;
+        private final List<TextChunk> chunks;
+        private final List<Block> current = new ArrayList<>();
+        private double currentWeight;
+        private String lastFlushedText;
+        private Block lastFlushedBlock;
+
+        BlockBuffer(Section section, List<TextChunk> chunks) {
+            this.section = section;
+            this.chunks = chunks;
+        }
+
+        boolean isEmpty() {
+            return current.isEmpty();
+        }
+
+        boolean wouldOverflow(Block block, double blockLength, int maxChars) {
+            return currentWeight
+                    + TextWeights.weight(separator(current.get(current.size() - 1), block))
+                    + blockLength > maxChars;
+        }
+
+        void add(Block block) {
             if (!current.isEmpty()) {
                 currentWeight += TextWeights.weight(separator(current.get(current.size() - 1), block));
             }
             current.add(block);
-            currentWeight += blockLength;
+            currentWeight += TextWeights.weight(block.text());
         }
 
-        if (!current.isEmpty()) {
-            chunks.add(toChunk(joinBlocks(current), section, current, false));
+        /** 在空缓冲上加入 overlap 尾部合成块。 */
+        void addTail(Block block) {
+            current.add(block);
+            currentWeight = TextWeights.weight(block.text());
         }
-        return chunks;
+
+        /** 冲刷当前块；为空时不做任何事。 */
+        void flush() {
+            if (current.isEmpty()) {
+                return;
+            }
+            String text = joinBlocks(current);
+            chunks.add(toChunk(text, section, current, false));
+            lastFlushedText = text;
+            lastFlushedBlock = current.get(current.size() - 1);
+            current.clear();
+            currentWeight = 0d;
+        }
+
+        /** 记录超长块拆分出的最后一片，后续块仍可与它做 overlap。 */
+        void markFlushed(String text, Block block) {
+            lastFlushedText = text;
+            lastFlushedBlock = block;
+        }
+
+        String lastFlushedText() {
+            return lastFlushedText;
+        }
+
+        Block lastFlushedBlock() {
+            return lastFlushedBlock;
+        }
     }
 
     private static TextChunk toChunk(String text,
@@ -429,17 +484,17 @@ public final class MarkdownChunker {
             List<Block> blocks,
             boolean oversized) {
         Map<String, Object> metadata = new LinkedHashMap<>(section.metadata());
-        metadata.put("content_format", "markdown");
-        metadata.put("markdown_block_types", blocks.stream()
+        metadata.put(FIELD_CONTENT_FORMAT, "markdown");
+        metadata.put(FIELD_BLOCK_TYPES, blocks.stream()
                 .map(block -> block.type().name().toLowerCase(Locale.ROOT))
                 .distinct()
                 .collect(Collectors.joining(",")));
         String wikilinks = String.join(",", LinkExtractor.extractWikilinks(text));
         if (!wikilinks.isEmpty()) {
-            metadata.put("wikilinks", wikilinks);
+            metadata.put(FIELD_WIKILINKS, wikilinks);
         }
         if (oversized) {
-            metadata.put("oversized_block", true);
+            metadata.put(FIELD_OVERSIZED_BLOCK, true);
         }
         // 只去尾部空白：代码块首行的缩进属于内容
         return new TextChunk(text.stripTrailing(), metadata);

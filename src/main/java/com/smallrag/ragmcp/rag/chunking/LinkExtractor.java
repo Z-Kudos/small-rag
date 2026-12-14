@@ -3,11 +3,11 @@ package com.smallrag.ragmcp.rag.chunking;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.Locale;
 
 /**
  * 从 Markdown 文本中提取链接目标（保留原文，仅作为 metadata 输出）。
@@ -101,8 +101,11 @@ public final class LinkExtractor {
     /**
      * 去掉围栏代码块与行内代码：代码示例里的链接不是文档的真实链接。
      *
+     * <p>围栏代码块（含围栏行与块内行）整体移除，行结构因此会改变；行内代码替换为空格，
+     * 其余行原样保留（追加换行）。不能按行号对齐原文。
+     *
      * @param text 片段正文
-     * @return 仅保留正文的文本（行结构不变）
+     * @return 去掉代码后的正文
      */
     private static String withoutCode(String text) {
         StringBuilder prose = new StringBuilder(text.length());

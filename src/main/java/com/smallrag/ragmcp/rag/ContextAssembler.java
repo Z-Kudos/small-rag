@@ -18,6 +18,24 @@ import java.util.Locale;
  */
 class ContextAssembler {
 
+    /** 命中子块原文的元数据键：由 {@link RagSearchService} 写入，本类用于锚点截断。 */
+    static final String MATCHED_TEXT = "matched_text";
+
+    /** 省略号：截断标记，同样计入字符预算。 */
+    private static final String ELLIPSIS = "…";
+
+    /** 锚点窗口最多保留两个省略号（前后各一个）。 */
+    private static final int MAX_ELLIPSES = 2;
+
+    /**
+     * 锚点截断预留的省略号预算：前后各一个，保守按全宽当量预留
+     * （省略号实际是窄字符，这里的余量保证任何度量下都不超限）。
+     */
+    private static final double ELLIPSIS_RESERVE = MAX_ELLIPSES * TextWeights.WIDE;
+
+    /** 完整锚点匹配失败时，用锚点头部多少字符退化定位。 */
+    private static final int ANCHOR_FALLBACK_PREFIX = 64;
+
     /**
      * 有命中但全部装不进上下文预算时的提示：与“没有检索到内容”区分开，
      * 避免把预算不足误导成需要重新入库。
@@ -56,7 +74,7 @@ class ContextAssembler {
                 continue;
             }
             text = truncateAroundAnchor(text,
-                    document.getMetadata().get("matched_text"), maxChunkChars);
+                    document.getMetadata().get(MATCHED_TEXT), maxChunkChars);
             double textWeight = TextWeights.weight(text);
 
             // 先渲染 header 并整体计权：编号/来源/标题/分数/换行同样占用下游上下文预算
@@ -107,17 +125,17 @@ class ContextAssembler {
         int[] located = locateAnchor(text, anchor);
         if (located == null) {
             // 头部截断：省略号同样计权，极小预算下宁可不放正文也不能超限
-            double ellipsis = TextWeights.weight("…");
+            double ellipsis = TextWeights.weight(ELLIPSIS);
             int keep = TextWeights.fitChars(text, Math.max(0d, maxChars - ellipsis));
             if (keep == 0) {
                 return text.substring(0, TextWeights.fitChars(text, maxChars));
             }
-            return text.substring(0, keep) + "…";
+            return text.substring(0, keep) + ELLIPSIS;
         }
         int anchorIndex = located[0];
 
         // 内容预算扣掉可能出现的省略号，保证结果不超过 maxChars（全宽字符当量）
-        double budget = Math.max(0d, maxChars - 2);
+        double budget = Math.max(0d, maxChars - ELLIPSIS_RESERVE);
         if (budget <= 0d) {
             // 预算连省略号都放不下时，优先保留锚点内容本身
             return anchor.substring(0, TextWeights.fitChars(anchor, maxChars));
@@ -141,11 +159,11 @@ class ContextAssembler {
 
         StringBuilder result = new StringBuilder();
         if (from > 0) {
-            result.append('…');
+            result.append(ELLIPSIS);
         }
         result.append(text, from, to);
         if (to < text.length()) {
-            result.append('…');
+            result.append(ELLIPSIS);
         }
         return result.toString();
     }
@@ -164,7 +182,7 @@ class ContextAssembler {
         if (index >= 0) {
             return new int[] {index, anchor.length()};
         }
-        String head = anchor.substring(0, Math.min(64, anchor.length()));
+        String head = anchor.substring(0, Math.min(ANCHOR_FALLBACK_PREFIX, anchor.length()));
         int headIndex = text.indexOf(head);
         return headIndex < 0 ? null : new int[] {headIndex, head.length()};
     }
