@@ -40,9 +40,13 @@ public final class ChunkingSignature {
      * null/空列表等价；Qdrant 命名空间纳入 host:port）
      * →v0.0.6-r6（Markdown 解析边界收紧；semantic 合并消歧；overlap 进度守卫与
      * 下一块起点按 code point 前进；半角符号 0xFFE8–0xFFEE 计入半角宽度）。
+     * →v0.0.6-r7（连续标题的祖先标题文本进入向量；needsSpace 左边界按码点回退；
+     * 空白片段参与大小检查；超长单行硬切保留前导缩进；Markdown 解析边界收紧
+     * （首行缩进、缩进围栏/水平线、未闭合数学块、frontmatter flow 序列）；
+     * 表格/围栏/数学拆分预算按真实围栏权重统一）。
      * 版本号变化时旧归档会自动重切。
      */
-    private static final String VERSION = "v0.0.6-r6";
+    private static final String VERSION = "v0.0.6-r7";
 
     private ChunkingSignature() {
     }

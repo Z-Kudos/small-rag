@@ -12,7 +12,7 @@
 | Resilience4j | 2.4.0 |
 
 - **解析现状（2026-11 验证）**：Boot GA 未发布，实际使用 `4.2.0-RC1`，依赖 `https://repo.spring.io/milestone`（pom 已配置）。**禁止降级到 Boot 3.x 来"修复"解析失败**。
-- 项目版本 `0.0.6`；`ChunkingSignature` 签名版本与项目版本同步，同版本内算法变更追加修订后缀（当前 `v0.0.6-r6`）。
+- 项目版本 `0.0.6`；`ChunkingSignature` 签名版本与项目版本同步，同版本内算法变更追加修订后缀（当前 `v0.0.6-r7`）。
 - **不引入 Spring Cloud**（Gateway / Config Server / Consul / CircuitBreaker 包装 / LoadBalancer 均无）。
 
 ## 依赖与构建
