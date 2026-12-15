@@ -310,7 +310,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 1. 首次提问：`rag_chat(question="Qdrant 的 gRPC 端口是多少？")` → 返回 `{"answer": "... 6334 ...", "sessionId": "a1b2c3...", "sources": ["doc-id"]}`。
 2. 追问时带上一步返回的 `sessionId`：`rag_chat(sessionId="a1b2c3...", question="那 REST 端口呢？")` → 模型沿用该会话历史继续回答。
 
-会话历史仅保存在内存：每会话保留最近 10 轮，最多 100 个会话（LRU 淘汰），**进程重启即丢失**；`sources` 是本轮命中的文档 id（去重），便于溯源。知识库为空或检索无命中时直接返回提示，不调用 Chat 模型。
+会话历史每会话保留最近 10 轮、最多 100 个会话（LRU 淘汰）；归档目录可用时会话持久化到 `<archive-dir>/.chat/sessions.json`（每轮问答后原子写、启动时加载），归档禁用 / 不可写时仅保存在内存、**进程重启即丢失**；`sources` 是本轮命中的文档 id（去重），便于溯源。知识库为空或检索无命中时直接返回提示，不调用 Chat 模型。
 
 ## CI/CD 与镜像标签
 
@@ -354,7 +354,7 @@ npx @modelcontextprotocol/inspector
 mvn test
 ```
 
-单测不依赖 Qdrant / 模型密钥；当前 908 个测试。
+单测不依赖 Qdrant / 模型密钥；当前 921 个测试。
 
 - 容器 E2E（需要 Docker / Podman）：`mvn verify -Pcontainer-it`。Testcontainers 启动真实 Qdrant，覆盖入库、检索、幂等 upsert 与孤儿清理。
 - E2E 默认镜像按 digest 钉版（见 `RagQdrantContainerIT`），可用 `-Dsmallrag.qdrant.image=...` 或 `SMALL_RAG_QDRANT_IMAGE` 覆盖（例如本地缓存的 `qdrant/qdrant:latest`）。

@@ -310,7 +310,7 @@ Usage example (follow-up in the same session):
 1. First question: `rag_chat(question="What is Qdrant's gRPC port?")` → returns `{"answer": "... 6334 ...", "sessionId": "a1b2c3...", "sources": ["doc-id"]}`.
 2. Follow up with the returned `sessionId`: `rag_chat(sessionId="a1b2c3...", question="And the REST port?")` → the model continues from that session's history.
 
-Session history lives in memory only: the latest 10 turns per session, at most 100 sessions (LRU eviction), **lost on restart**; `sources` lists the document ids matched in this turn (deduplicated) for traceability. An empty knowledge base or a miss returns a hint without calling the chat model.
+Session history keeps the latest 10 turns per session and at most 100 sessions (LRU eviction); when the archive directory is available, sessions are persisted to `<archive-dir>/.chat/sessions.json` (atomic write after each turn, loaded at startup), while with the archive disabled or unwritable they live in memory only and are **lost on restart**; `sources` lists the document ids matched in this turn (deduplicated) for traceability. An empty knowledge base or a miss returns a hint without calling the chat model.
 
 ## CI/CD and image tags
 
@@ -354,7 +354,7 @@ Changing strategy or sizes changes `ChunkingSignature`, so archived documents ar
 mvn test
 ```
 
-Unit tests do not require Qdrant or model credentials; there are currently 908 tests.
+Unit tests do not require Qdrant or model credentials; there are currently 921 tests.
 
 - Container E2E (requires Docker / Podman): `mvn verify -Pcontainer-it`. Testcontainers starts a real Qdrant and covers ingestion, retrieval, idempotent upserts, and orphan cleanup.
 - The E2E image is digest-pinned by default (see `RagQdrantContainerIT`); override with `-Dsmallrag.qdrant.image=...` or `SMALL_RAG_QDRANT_IMAGE` (for example a locally cached `qdrant/qdrant:latest`).

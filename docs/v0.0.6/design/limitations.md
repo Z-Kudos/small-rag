@@ -48,7 +48,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 | --- | --- | --- | --- | --- |
 | R1 | 归档 `updatedAt` 在 `markIndexed` 时刷新 | 重新索引旧文 | 语义是“最后入库时间”而非“创建时间” | 需要创建时间语义时另加字段并升索引版本 |
 | R2 | 清理期间重建 / 目录导入被跳过 | 活动锁被占用 | 当轮不清理 | 下轮自动重试 |
-| R3 | `delete-archive=false` 时过期文档会重复进入统计 | 只删向量留归档 | 无标记时每轮重复触发删除调用并占用 `max-documents-per-run` 配额，按 docId 排序靠前的过期文档可长期饿死后续文档；归档禁用 / 归档文件缺失时标记写入是 no-op，仍会重复计数 | 已由 `_retention_vectors_deleted_at` 标记缓解：归档 `updatedAt` ≤ 标记时间时跳过（`deleteArchive=true` 时忽略标记），写不进标记时只告警；仍建议调大 TTL 或开启删除归档 |
+| R3 | `delete-archive=false` 时过期文档可能重复进入统计 | 只删向量留归档 | 标记缺失时同一文档每轮重复触发删除调用并占用 `max-documents-per-run` 配额 | 已由 `_retention_vectors_deleted_at` 标记缓解：归档 `updatedAt` ≤ 标记时间时跳过（`deleteArchive=true` 时忽略标记）；归档文件缺失时 `markMetadata` 移除陈旧摘要并告警，TTL 不再每轮重复计数；写不进标记时只告警，仍建议调大 TTL 或开启删除归档 |
 | R4 | 无归档文档（归档目录不可写）无法 TTL | 归档降级关闭 | 向量不会被清理 | 保证归档目录可写 |
 | R5 | 归档运行期写入失败后标志降为禁用并保留到进程重启 | 运行中目录权限变化 / 磁盘故障 | 自动重切与 TTL 清理不可用，后续归档写入静默跳过 | 恢复目录可写后重启进程 |
 
@@ -73,7 +73,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 
 | # | 限制 | 触发条件 | 影响 | 缓解 |
 | --- | --- | --- | --- | --- |
-| CH1 | 会话历史仅保存在内存（每会话 10 轮、累计 ≤ `rag.chat.max-history-chars` 字符、最多 100 会话；单条先截断 4000 字符） | 进程重启 / 多实例 | 历史丢失，无法续接旧会话 | 重要上下文由调用方在问题中重述；不支持多副本 |
+| CH1 | 归档目录可用时会话历史持久化到 `<archive-dir>/.chat/sessions.json`（每轮问答后原子写、启动时加载、同样上限）；归档禁用 / 不可写时仅保存在内存（每会话 10 轮、累计 ≤ `rag.chat.max-history-chars` 字符、最多 100 会话；单条先截断 4000 字符） | 归档不可用时的进程重启；多实例 | 归档不可用时历史丢失，无法续接旧会话 | 保证归档目录可写；重要上下文由调用方在问题中重述；不支持多副本 |
 | CH2 | Chat 端点与模型名不参与切分签名 | 切换 Chat 服务 | 只影响回答风格，不影响向量与检索 | 改 `CHAT_MODEL` / `CHAT_BASE_URL` 后重启即可，无需重切 |
 | CH3 | `rag_chat` 依赖外部生成模型；模型调用经 `ChatCallBreaker` 熔断（`rag.chat.breaker.*`，慢调用阈值默认 10s，与检索熔断同值） | Chat 服务不可用 / 超时 | 熔断打开时工具快速失败（`对话模型暂时不可用`），否则返回错误 JSON | 修复 Chat 端点；`rag_search` / `rag_query` 不受影响 |
 | CH4 | Chat 配置无回退；`CHAT_BASE_URL` 必须含 `/v1`（启动校验） | 开启但缺少 `CHAT_*` 三项或 base-url 不含 `/v1` | 启动失败 | 显式提供 `CHAT_BASE_URL` / `CHAT_API_KEY` / `CHAT_MODEL`，或保持关闭 |
