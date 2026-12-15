@@ -2,7 +2,7 @@
 title: v0.0.6 设计优化第八轮：崩溃安全、切分契约与结构收口
 status: draft
 version: 0.0.6
-updated: 2026-12-15
+updated: 2026-12-16
 owners: [zjk]
 template: docs/templates/design.md
 related: [docs/v0.0.6/design/design-optimization-7.md, docs/v0.0.6/plan.md, DEV-MEMORY.md, docs/v0.0.6/design/limitations.md]
@@ -87,6 +87,7 @@ WP1 崩溃/并发安全（Important）→ WP2 切分契约（Important）→ WP3
 6. 同一目录配置两个 label 被拒绝（之前第二个 label 的文档会被 delete-missing 删除）。
 7. 关停后不再接受新重建任务（并发窗口关闭）。
 8. 切分修正 → 签名 r9，一次全量重切。
+9. chunk 元数据 `wikilinks` 从逗号拼接字符串改为字符串数组（与 `links` 一致，数组才是正确形状）：`rag_search` 的 `hit.metadata` 原样返回该字段，客户端必须接受数组；它不参与切分签名，存量片段在下次重切前仍可能是旧字符串形态。
 
 ## 4. 影响面
 

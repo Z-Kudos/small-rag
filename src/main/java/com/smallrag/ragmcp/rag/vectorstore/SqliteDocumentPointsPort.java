@@ -144,7 +144,7 @@ public class SqliteDocumentPointsPort implements DocumentPointsPort {
                      ResultSet rows = countParents.executeQuery()) {
                     parentCount = rows.next() ? rows.getInt(1) : 0;
                 }
-                // 与 countOrphanParents 共用同一判定条件（SqliteSupport.ORPHAN_PARENT_PREDICATE）
+                // 孤儿判定集中在 SqliteSupport.ORPHAN_PARENT_PREDICATE，与清理选择同一条件
                 List<String> orphans = new ArrayList<>();
                 try (PreparedStatement selectOrphans = connection.prepareStatement(
                         "SELECT p.id FROM small_rag_chunks p WHERE "

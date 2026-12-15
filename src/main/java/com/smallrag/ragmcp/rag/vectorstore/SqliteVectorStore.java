@@ -513,19 +513,4 @@ public class SqliteVectorStore implements VectorStore {
         }
     }
 
-    /**
-     * @return 无对应子块父块的数量（管理 / 诊断用途）；统计失败抛异常
-     */
-    public long countOrphanParents() {
-        try (Connection connection = SqliteSupport.open(path)) {
-            try (Statement statement = connection.createStatement();
-                 ResultSet rows = statement.executeQuery(
-                         "SELECT COUNT(*) FROM small_rag_chunks p WHERE "
-                                 + SqliteSupport.ORPHAN_PARENT_PREDICATE)) {
-                return rows.next() ? rows.getLong(1) : 0L;
-            }
-        } catch (SQLException e) {
-            throw new IllegalStateException("SQLite 统计孤儿父块数失败: " + path, e);
-        }
-    }
 }

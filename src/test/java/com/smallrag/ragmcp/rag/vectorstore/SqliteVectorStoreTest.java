@@ -352,7 +352,12 @@ class SqliteVectorStoreTest {
         assertThat(result.parentPoints()).isEqualTo(2);
         assertThat(result.orphanParents()).isEqualTo(1);
         assertThat(result.legacyPoints()).isEqualTo(1);
-        assertThat(store.countOrphanParents()).isZero();
+        // 直接断言清理后的真实数据：孤儿父块与 legacy 片段都已删除，活父块与子块保留
+        assertThat(port.findPointIds("d1").orElseThrow())
+                .contains(PointIds.parentPointUuid("live").toString(),
+                        PointIds.chunkPointUuid("d1", "sig", 0).toString())
+                .doesNotContain(PointIds.parentPointUuid("orphan").toString(),
+                        PointIds.chunkPointUuid("d1", "sig", 1).toString());
     }
 
     @Test
