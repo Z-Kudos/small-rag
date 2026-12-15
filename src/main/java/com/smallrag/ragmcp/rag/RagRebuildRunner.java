@@ -232,8 +232,10 @@ class RagRebuildRunner {
                 consecutiveFailures = 0;
                 progress.onDocumentFinished(documentId, true);
             } catch (ReindexRevokedException e) {
-                // 写权限已被撤销：立即停止，不能把后续文档算作失败
+                // 写权限已被撤销：立即停止，不能把后续文档算作失败；但当前文档可能已删旧片段
+                // 或只写了一半，与普通失败一样复位签名，重启后由启动自愈重切
                 log.warn("重建任务写权限已撤销，停止重建: docId={}", documentId);
+                resetSignatureQuietly(documentId, document);
                 throw e;
             } catch (Exception e) {
                 failed++;

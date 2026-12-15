@@ -233,7 +233,9 @@ class RagRebuildRunnerTest {
 
     @Test
     void rebuildStopsWritingWhenRevoked() {
-        stubArchive(archive, archived("第一篇文章", "a"), archived("第二篇文章", "b"));
+        ArchivedDocument first = archived("第一篇文章", "a");
+        ArchivedDocument second = archived("第二篇文章", "b");
+        stubArchive(archive, first, second);
         AtomicBoolean revoked = new AtomicBoolean();
         ReindexListener listener = new ReindexListener() {
             @Override
@@ -255,6 +257,8 @@ class RagRebuildRunnerTest {
         // 第一篇已写入；撤销后第二篇不得再触发 add
         verify(vectorStore, times(1)).add(anyList());
         verify(vectorStore, times(1)).delete(any(Filter.Expression.class));
+        // 被撤销的文档可能已删旧片段或写了一半：签名必须复位，重启后由启动自愈重切
+        verify(archive).save(second.documentId(), second.text(), second.metadata(), null);
     }
 
     @Test

@@ -342,9 +342,12 @@ public class RagService {
     /**
      * 删除文档的全部向量与原文归档。
      *
-     * <p>归档删除失败时（{@link ArchiveStatus#FAILED}）保留归档并把切分签名复位为
-     * {@code null}：下次启动自动重切会按原文重新入库，避免停留在“归档在、向量无”
-     * 的半删除态。复位本身失败只记 error，不影响返回的删除状态。
+     * <p>归档启用且文档存在时，先把归档的切分签名预复位为 {@code null}，再删除向量，
+     * 最后删除归档：任何一步失败或进程崩溃后，启动自动重切都会按原文重新入库，
+     * 不会停留在“归档在、向量无”且签名仍是最新的永久半删除态。
+     *
+     * <p>预复位失败时中止删除（不删向量、不删归档），返回 {@link ArchiveStatus#FAILED}
+     * 让调用方重试；归档删除失败时同样返回 FAILED（文档保留，签名已为 {@code null}）。
      *
      * @param documentId 文档 id
      * @return 删除结果：归档中是否存在该文档，以及归档删除状态
@@ -354,11 +357,23 @@ public class RagService {
         DocumentReindexer.requireDocumentId(documentId);
         IndexActivityGuard.Lease lease = activity.acquireServiceWrite("delete");
         try {
-            vectorStore.delete(new FilterExpressionBuilder().eq("doc_id", documentId).build());
             boolean archiveEnabled = documentArchive.isEnabled();
             Optional<ArchivedDocument> archived =
                     archiveEnabled ? documentArchive.find(documentId) : Optional.empty();
             boolean documentExisted = archived.isPresent();
+            if (documentExisted) {
+                // 崩溃安全的删除顺序：先失效签名，再删向量，最后删归档。
+                // 预复位失败必须中止：向量还在，文档仍可正常检索与重试
+                try {
+                    ArchivedDocument document = archived.get();
+                    documentArchive.save(documentId, document.text(), document.metadata(), null);
+                } catch (RuntimeException e) {
+                    log.error("删除文档前复位切分签名失败，已中止删除（向量与归档保持不变）: docId={}, 原因={}",
+                            documentId, e.toString());
+                    return new DeleteResult(true, ArchiveStatus.FAILED);
+                }
+            }
+            vectorStore.delete(new FilterExpressionBuilder().eq("doc_id", documentId).build());
             ArchiveStatus archiveStatus;
             if (!archiveEnabled) {
                 archiveStatus = ArchiveStatus.DISABLED;
@@ -366,8 +381,7 @@ public class RagService {
                 archiveStatus = documentExisted ? ArchiveStatus.DELETED : ArchiveStatus.NOT_FOUND;
             } else {
                 archiveStatus = ArchiveStatus.FAILED;
-                log.error("删除文档时归档删除失败，将复位切分签名以便下次启动重新入库: docId={}", documentId);
-                archived.ifPresent(this::resetSignatureQuietly);
+                log.error("删除文档时归档删除失败，签名已复位，下次启动将重新入库: docId={}", documentId);
             }
             if (archiveStatus == ArchiveStatus.FAILED) {
                 log.warn("文档删除未完成（向量已删、归档保留）: docId={}", documentId);

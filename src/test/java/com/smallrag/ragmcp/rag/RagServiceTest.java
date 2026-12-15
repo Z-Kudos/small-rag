@@ -13,6 +13,7 @@ import com.smallrag.ragmcp.rag.chunking.ChunkingStrategy;
 import com.smallrag.ragmcp.config.RagProperties;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.vectorstore.SearchRequest;
@@ -708,6 +709,50 @@ class RagServiceTest {
         assertThat(result.archiveStatus()).isEqualTo(RagService.ArchiveStatus.FAILED);
         // 签名复位为 null：下次启动自动重切会选中该文档并恢复向量
         verify(archive).save(documentId, "待恢复的原文", Map.of("source", "handbook"), null);
+    }
+
+    @Test
+    void deletePreResetsSignatureBeforeDeletingVectorsWhenArchiveDeleteThrows() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        String documentId = "55555555-5555-4555-8555-555555555555";
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.find(documentId)).thenReturn(Optional.of(new ArchivedDocument(
+                documentId, "待恢复的原文", Map.of("source", "handbook"), "old-signature", "t1")));
+        when(archive.delete(documentId)).thenThrow(new IllegalStateException("索引枚举失败"));
+        RagService service = newService(vectorStore, properties).archive(archive).build();
+
+        assertThatThrownBy(() -> service.delete(documentId))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("索引枚举失败");
+
+        // 向量已删、归档仍在：签名必须已在删向量之前预复位，启动自愈才会重切恢复
+        InOrder ordered = inOrder(archive, vectorStore);
+        ordered.verify(archive).save(documentId, "待恢复的原文", Map.of("source", "handbook"), null);
+        ordered.verify(vectorStore).delete(any(Filter.Expression.class));
+    }
+
+    @Test
+    void deleteAbortsBeforeVectorDeleteWhenSignaturePreResetFails() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        String documentId = "66666666-6666-4666-8666-666666666666";
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.find(documentId)).thenReturn(Optional.of(new ArchivedDocument(
+                documentId, "保留的原文", Map.of(), "old-signature", "t1")));
+        doThrow(new IllegalStateException("归档不可写"))
+                .when(archive).save(documentId, "保留的原文", Map.of(), null);
+        RagService service = newService(vectorStore, properties).archive(archive).build();
+
+        RagService.DeleteResult result = service.delete(documentId);
+
+        // 预复位失败必须中止：向量与归档原样保留，可重试；MCP 层据 FAILED 输出 deleted=false
+        assertThat(result.documentExisted()).isTrue();
+        assertThat(result.archiveStatus()).isEqualTo(RagService.ArchiveStatus.FAILED);
+        verify(vectorStore, never()).delete(any(Filter.Expression.class));
+        verify(archive, never()).delete(anyString());
     }
 
     @Test
