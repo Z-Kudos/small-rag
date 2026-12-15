@@ -108,7 +108,7 @@ public class ReindexTaskService {
      */
     private final Object lifecycleMonitor = new Object();
 
-    /** 已进入关停流程：由 {@link #lifecycleMonitor} 保护，之后拒绝续接。 */
+    /** 已进入关停流程：由 {@link #lifecycleMonitor} 保护，之后拒绝提交 / 续接 / 取消。 */
     private boolean shuttingDown;
 
     public ReindexTaskService(RagService ragService, DocumentArchive documentArchive,
@@ -273,7 +273,6 @@ public class ReindexTaskService {
      */
     public ReindexTaskView submit(String mode, boolean clearFirst) {
         ensureStateReadable();
-        ensureNotShuttingDown("提交重建任务");
         if (!documentArchive.isEnabled()) {
             throw new IllegalStateException("原始文档归档不可用，无法执行该管理操作");
         }
@@ -284,23 +283,31 @@ public class ReindexTaskService {
 
         String taskId = UUID.randomUUID().toString();
         String label = activityLabel(taskId);
-        Optional<IndexActivityGuard.Lease> lease = activity.tryAcquire(label);
-        if (lease.isEmpty()) {
-            throw new IllegalStateException(busyMessage(activity.owner().orElse(null)));
+        ReindexTask task;
+        synchronized (lifecycleMonitor) {
+            // 检查与“登记 + 启动 worker”必须和 shutdown() 的置位在同一监视器内：
+            // 否则关停可以在检查之后、worker 启动之前完整执行，留下没有看门狗/宽限期的 worker。
+            if (shuttingDown) {
+                throw new IllegalStateException("服务正在关闭，无法提交重建任务");
+            }
+            Optional<IndexActivityGuard.Lease> lease = activity.tryAcquire(label);
+            if (lease.isEmpty()) {
+                throw new IllegalStateException(busyMessage(activity.owner().orElse(null)));
+            }
+            if (!registry.claimRunning(taskId)) {
+                activity.release(lease.get());
+                throw new IllegalStateException(busyMessage(registry.runningTaskId()));
+            }
+            task = new ReindexTask(taskId, mode, total, activity, stateStore,
+                    this::onTaskTerminal);
+            task.bindLease(lease.get());
+            registry.add(task);
+            startWorker(task, clearFirst);
         }
-        if (!registry.claimRunning(taskId)) {
-            activity.release(lease.get());
-            throw new IllegalStateException(busyMessage(registry.runningTaskId()));
-        }
-
-        ReindexTask task = new ReindexTask(taskId, mode, total, activity, stateStore,
-                this::onTaskTerminal);
-        task.bindLease(lease.get());
-        registry.add(task);
+        // 落盘与保留窗口清理留在监视器外：快照带单调序号，worker 更新的快照不会被这里的
+        // 旧快照覆盖，慢 IO 也不会阻塞 shutdown() 进入。
         registry.trim();
         task.persist();
-
-        startWorker(task, clearFirst);
         // 所有权已交给 worker：调用线程不再自认持有者，避免同一线程的后续写请求
         // 被 gateWrite 当作“嵌套写入”放行（只解绑 ThreadLocal，不释放锁）
         activity.clearCurrentThreadLease();
@@ -485,8 +492,8 @@ public class ReindexTaskService {
     }
 
     /**
-     * 关停开始后拒绝新的任务生命周期操作：与 {@link #resume(String)} 同一语义，
-     * 避免关停窗口内启动没有看门狗 / 宽限期管理的 worker 或改写快照。
+     * 关停开始后拒绝任务生命周期操作（取消）：与 {@link #resume(String)} / {@link #submit}
+     * 的关停判定一致，避免关停窗口内改写快照。
      *
      * @param action 操作描述，用于错误文案
      */

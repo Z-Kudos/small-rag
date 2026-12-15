@@ -72,13 +72,21 @@ final class SourceScanner {
     }
 
     /**
-     * 解析 {@code rag.sources.directories} 配置；label 重复时抛出异常。
+     * 解析 {@code rag.sources.directories} 配置；label 重复或根目录重复 / 嵌套时抛出异常。
+     *
+     * <p>路径按扫描同一口径比较（{@code toRealPath()}，失败回退绝对规范化路径）：
+     * 两个 label 指向同一物理目录时，后一个根的文件全部被前一个根遮蔽，
+     * {@code seenKeys} 恒为空，{@code delete-missing} 会把它的文档当成“源文件已删除”；
+     * 嵌套根同理（内层根完全落在外层根内）。拒绝后同步失败并写入 {@code lastError}，
+     * 已有文档与状态保持不变。
      *
      * @param sources 源目录配置
      * @return 源根目录列表
      */
     static List<Root> resolveRoots(RagProperties.Sources sources) {
         Map<String, Root> roots = new LinkedHashMap<>();
+        // 已配置根的真实路径 → 根：用于拒绝同一物理目录或嵌套目录
+        Map<Path, Root> resolvedPaths = new LinkedHashMap<>();
         for (String entry : sources.directoryList()) {
             String label = null;
             String raw = entry;
@@ -98,9 +106,39 @@ final class SourceScanner {
                 throw new IllegalStateException("源目录 label 重复: " + key
                         + "，请用 label=/absolute/path 显式命名");
             }
-            roots.put(key, new Root(path, key));
+            Path realPath = realPathOrNormalized(path);
+            for (Map.Entry<Path, Root> existing : resolvedPaths.entrySet()) {
+                Path other = existing.getKey();
+                if (realPath.equals(other) || realPath.startsWith(other)
+                        || other.startsWith(realPath)) {
+                    Root owner = existing.getValue();
+                    throw new IllegalStateException("源目录重复或嵌套: label=" + key
+                            + " path=" + path + " 与 label=" + owner.key() + " path=" + owner.path()
+                            + "（真实路径=" + realPath + "）；"
+                            + "同一目录或嵌套目录会让后一个 label 的文档被 delete-missing 误删，"
+                            + "请为每个 label 配置独立目录");
+                }
+            }
+            Root root = new Root(path, key);
+            resolvedPaths.put(realPath, root);
+            roots.put(key, root);
         }
         return List.copyOf(roots.values());
+    }
+
+    /**
+     * 根目录用于重复判定时的路径：存在则取真实路径（链接与目标同判），
+     * 不存在 / 不可访问时回退绝对规范化路径（扫描本身会跳过不存在的根）。
+     *
+     * @param path 配置的绝对规范化路径
+     * @return 用于比较的路径
+     */
+    private static Path realPathOrNormalized(Path path) {
+        try {
+            return path.toRealPath();
+        } catch (IOException e) {
+            return path.toAbsolutePath().normalize();
+        }
     }
 
     static String defaultLabel(Path path) {

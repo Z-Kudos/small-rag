@@ -95,20 +95,54 @@ class SourceScannerTest {
     }
 
     @Test
-    void seenKeysAreNotStaleAcrossOverlappingRoots() throws Exception {
+    void rejectsTwoLabelsResolvingToTheSameDirectory() throws Exception {
         Path root = Files.createDirectories(tempDir.resolve("notes"));
         write(root, "a.md", "A");
         RagProperties.Sources sources = new RagProperties.Sources();
-        // 两个 label 指向同一目录：物理文件归属先遍历的根
+        // 两个 label 指向同一物理目录：第二个 label 的 seenKeys 恒为空，
+        // delete-missing 会把它已索引的文档当作“源文件已删除”静默删除
         sources.setDirectories("first=" + root + ",second=" + root);
 
-        SourceScanner.ScanResult result = SourceScanner.scan(
-                SourceScanner.resolveRoots(sources), sources);
+        assertThatThrownBy(() -> SourceScanner.resolveRoots(sources))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("重复或嵌套")
+                .hasMessageContaining("first")
+                .hasMessageContaining("second");
+    }
 
-        assertThat(result.candidates()).extracting(SourceScanner.Candidate::key)
-                .containsExactly("first::a.md");
-        // 被遮蔽的根不得登记 key：否则它的陈旧状态永远躲过 delete-missing
-        assertThat(result.seenKeys()).containsExactly("first::a.md");
+    @Test
+    void rejectsNestedRoots() throws Exception {
+        Path root = Files.createDirectories(tempDir.resolve("notes"));
+        Path sub = Files.createDirectories(root.resolve("sub"));
+        RagProperties.Sources sources = new RagProperties.Sources();
+        // 嵌套根同样被外层根完全遮蔽：内层 label 的文件永远归属外层
+        sources.setDirectories("parent=" + root + ",child=" + sub);
+
+        assertThatThrownBy(() -> SourceScanner.resolveRoots(sources))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("重复或嵌套")
+                .hasMessageContaining("parent")
+                .hasMessageContaining("child");
+    }
+
+    @Test
+    void rejectsRootsAliasingThroughSymlink() throws Exception {
+        Path real = Files.createDirectories(tempDir.resolve("real-notes"));
+        Path link = tempDir.resolve("notes-link");
+        try {
+            Files.createSymbolicLink(link, real);
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.assumeTrue(false, "平台不支持符号链接: " + e);
+        }
+        RagProperties.Sources sources = new RagProperties.Sources();
+        sources.setDirectories("real=" + real + ",link=" + link);
+
+        // 路径字符串不同但解析到同一物理目录：按扫描同一口径（toRealPath）判定
+        assertThatThrownBy(() -> SourceScanner.resolveRoots(sources))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("重复或嵌套")
+                .hasMessageContaining("real")
+                .hasMessageContaining("link");
     }
 
     @Test

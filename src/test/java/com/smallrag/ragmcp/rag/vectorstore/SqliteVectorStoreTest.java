@@ -615,6 +615,39 @@ class SqliteVectorStoreTest {
     }
 
     @Test
+    void ensureReadyFailsWhenRecordedDimensionMatchesButStoredVectorsDiffer() throws Exception {
+        try (Connection connection = SqliteSupport.open(dbPath)) {
+            insertChunk(connection, "id-1", "d1", "chunk", 8);
+            try (Statement statement = connection.createStatement()) {
+                // meta 与配置一致（32），但库内向量是 8 维：只信 meta 会让检索静默返回空结果
+                statement.execute(
+                        "INSERT OR REPLACE INTO backend_meta(key, value) VALUES ('dimension', '32')");
+            }
+        }
+        SqliteVectorStore store = new SqliteVectorStore(properties(32), TestEmbeddingModels.hashing(32));
+
+        assertThatThrownBy(store::ensureReady)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("维度")
+                .hasMessageContaining("8");
+    }
+
+    @Test
+    void ensureReadyAcceptsStoredVectorsMatchingMetaAndConfig() throws Exception {
+        try (Connection connection = SqliteSupport.open(dbPath)) {
+            insertChunk(connection, "id-1", "d1", "chunk", 32);
+            try (Statement statement = connection.createStatement()) {
+                statement.execute(
+                        "INSERT OR REPLACE INTO backend_meta(key, value) VALUES ('dimension', '32')");
+            }
+        }
+        SqliteVectorStore store = new SqliteVectorStore(properties(32), TestEmbeddingModels.hashing(32));
+
+        // 32 个 float 编码为 128 字节：必须换算成 float 数再比较，按字节比较会误报
+        store.ensureReady();
+    }
+
+    @Test
     void ensureReadyWritesMetaFromMatchingStoredDimension() throws Exception {
         try (Connection connection = SqliteSupport.open(dbPath)) {
             insertChunk(connection, "id-1", "d1", "chunk", 32);

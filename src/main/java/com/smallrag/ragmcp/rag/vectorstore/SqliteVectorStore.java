@@ -345,57 +345,125 @@ public class SqliteVectorStore implements VectorStore {
     private record ScoredDocument(Document document, double score, long sequence) {
     }
 
+    /**
+     * 校验库内维度：{@code backend_meta} 与数据实际向量长度都必须与配置一致。
+     *
+     * <p>只信 {@code backend_meta} 会让“meta 正确、数据异维”（恢复 / 合并数据库、外部工具写入）
+     * 通过启动检查：检索时 {@code cosineSimilarity} 对不等长向量全部返回 {@code -Infinity}，
+     * 维度错误就伪装成“空结果”。因此 meta 命中后仍校验每行 embedding BLOB 的长度
+     * （{@link SqliteSupport#decodeVector} 约定 little-endian float32，字节数 / 4 = 维数）。
+     *
+     * <p>代价：启动时一次有界全表扫描
+     * （{@code SELECT DISTINCT length(embedding) ... LIMIT 2}）。{@code length} 只需读取
+     * BLOB 头部的长度字段、不加载向量内容，{@code DISTINCT} 找到第二种长度即提前结束；
+     * 没有可用的表达式索引（为此加索引会改动 schema 版本并增加每次写入的维护成本），
+     * 接受这次顺序扫描。
+     *
+     * @param connection 已打开的连接
+     * @throws SQLException           读取失败时
+     * @throws IllegalStateException  meta 或库内向量维度与配置不一致时
+     */
     private void verifyDimension(Connection connection) throws SQLException {
+        Integer recorded = recordedDimension(connection);
+        if (recorded != null && recorded != dimension) {
+            throw dimensionMismatch(String.valueOf(recorded));
+        }
+        verifyStoredEmbeddingDimensions(connection);
+        if (recorded == null) {
+            // meta 行缺失（恢复 / 合并数据库、手工清理）时按校验通过的配置维度补写
+            try (PreparedStatement insert = connection.prepareStatement(
+                    "INSERT OR IGNORE INTO backend_meta(key, value) VALUES (?, ?)")) {
+                insert.setString(1, SqliteSupport.META_KEY_DIMENSION);
+                insert.setString(2, String.valueOf(dimension));
+                insert.executeUpdate();
+            }
+        }
+    }
+
+    /**
+     * 读取 {@code backend_meta.dimension}；缺失返回 null。
+     *
+     * @param connection 已打开的连接
+     * @return 记录的维度；缺失为 null
+     * @throws SQLException          读取失败时
+     * @throws IllegalStateException 记录值不是有效整数时
+     */
+    private Integer recordedDimension(Connection connection) throws SQLException {
         try (PreparedStatement select = connection.prepareStatement(
                 "SELECT value FROM backend_meta WHERE key = ?")) {
             select.setString(1, SqliteSupport.META_KEY_DIMENSION);
             try (ResultSet rows = select.executeQuery()) {
-                if (rows.next()) {
-                    String raw = rows.getString("value");
-                    int actual;
-                    try {
-                        actual = Integer.parseInt(raw == null ? "" : raw.trim());
-                    } catch (NumberFormatException e) {
-                        throw new IllegalStateException("SQLite backend_meta.dimension 不是有效整数: path="
-                                + path + ", value=" + raw + "；请改用新数据库文件或重建索引", e);
-                    }
-                    if (actual != dimension) {
-                        throw new IllegalStateException(String.format(
-                                "SQLite 向量维度与配置不一致：数据库=%d, rag.vector-store.sqlite.dimension=%d。%n"
-                                        + "请让 dimension 与 Embedding 模型一致，或改用新数据库文件 / 重建索引。",
-                                actual, dimension));
-                    }
-                    return;
+                if (!rows.next()) {
+                    return null;
+                }
+                String raw = rows.getString("value");
+                try {
+                    return Integer.parseInt(raw == null ? "" : raw.trim());
+                } catch (NumberFormatException e) {
+                    throw new IllegalStateException("SQLite backend_meta.dimension 不是有效整数: path="
+                            + path + ", value=" + raw + "；请改用新数据库文件或重建索引", e);
                 }
             }
         }
-        // meta 行缺失（恢复 / 合并数据库、手工清理）时不能只写配置维度：
-        // 已有异维数据会让 cosineSimilarity 得到 -Infinity 并被全部跳过，维度错误就伪装成“空结果”。
-        // 取 DISTINCT 最多两行：既能看到唯一维度，也能发现数据内本身就有多种维度。
-        List<Integer> storedDimensions = new ArrayList<>();
+    }
+
+    /**
+     * 校验库内已存向量的实际维度（BLOB 字节数 / 4）。
+     *
+     * <p>取 {@code DISTINCT length(embedding)} 最多两行：既能看到唯一维度，
+     * 也能发现数据内本身就有多种维度。空表直接通过。
+     *
+     * @param connection 已打开的连接
+     * @throws SQLException          读取失败时
+     * @throws IllegalStateException 任一向量长度与配置维度不一致时
+     */
+    private void verifyStoredEmbeddingDimensions(Connection connection) throws SQLException {
+        List<Integer> lengths = new ArrayList<>();
         try (Statement statement = connection.createStatement();
              ResultSet rows = statement.executeQuery(
-                     "SELECT DISTINCT dimension FROM small_rag_chunks LIMIT 2")) {
+                     "SELECT DISTINCT length(embedding) FROM small_rag_chunks"
+                             + " WHERE embedding IS NOT NULL LIMIT 2")) {
             while (rows.next()) {
-                storedDimensions.add(rows.getInt(1));
+                lengths.add(rows.getInt(1));
             }
         }
-        if (!storedDimensions.isEmpty()
-                && (storedDimensions.size() > 1 || storedDimensions.get(0) != dimension)) {
-            String stored = storedDimensions.stream()
-                    .map(String::valueOf)
+        if (lengths.isEmpty()) {
+            return;
+        }
+        boolean mismatch = lengths.size() > 1
+                || lengths.get(0) % Float.BYTES != 0
+                || lengths.get(0) / Float.BYTES != dimension;
+        if (mismatch) {
+            String stored = lengths.stream()
+                    .map(SqliteVectorStore::describeEmbeddingLength)
                     .collect(java.util.stream.Collectors.joining(", "));
-            throw new IllegalStateException(String.format(
-                    "SQLite 向量维度与配置不一致：数据库=%s, rag.vector-store.sqlite.dimension=%d。%n"
-                            + "请让 dimension 与 Embedding 模型一致，或改用新数据库文件 / 重建索引。",
-                    stored, dimension));
+            throw dimensionMismatch(stored);
         }
-        try (PreparedStatement insert = connection.prepareStatement(
-                "INSERT OR IGNORE INTO backend_meta(key, value) VALUES (?, ?)")) {
-            insert.setString(1, SqliteSupport.META_KEY_DIMENSION);
-            insert.setString(2, String.valueOf(dimension));
-            insert.executeUpdate();
-        }
+    }
+
+    /**
+     * 把 embedding BLOB 的字节长度描述为维数；非 float32 对齐时保留原始字节数。
+     *
+     * @param bytes BLOB 字节数
+     * @return 可读描述
+     */
+    private static String describeEmbeddingLength(int bytes) {
+        return bytes % Float.BYTES == 0
+                ? String.valueOf(bytes / Float.BYTES)
+                : bytes + " 字节（非 float32 对齐）";
+    }
+
+    /**
+     * 维度不一致的启动错误：统一列出库内维度、配置维度与修复方向。
+     *
+     * @param stored 库内维度描述（meta 值或实际向量维数）
+     * @return 待抛出的异常
+     */
+    private IllegalStateException dimensionMismatch(String stored) {
+        return new IllegalStateException(String.format(
+                "SQLite 向量维度与配置不一致：数据库=%s, rag.vector-store.sqlite.dimension=%d。%n"
+                        + "请让 dimension 与 Embedding 模型一致，或改用新数据库文件 / 重建索引。",
+                stored, dimension));
     }
 
     private void bindEq(PreparedStatement statement, List<SqliteFilters.Eq> pushdown) throws SQLException {

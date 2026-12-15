@@ -21,6 +21,7 @@ import java.nio.file.WatchService;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -166,6 +167,44 @@ class SourceSyncServiceTest {
         assertThat(summary.deleted()).isEqualTo(1);
         verify(ragService).delete(SourceSyncService.documentIdFor("notes", "a.md"));
         verify(ragService, never()).delete(SourceSyncService.documentIdFor("notes", "b.md"));
+    }
+
+    @Test
+    void duplicateOrNestedRootPathsFailSyncWithoutDeletingDocuments() throws Exception {
+        Path file = write(notes, "a.md", "AAA");
+        Files.createDirectories(notes.resolve("sub"));
+        long size = Files.size(file);
+        long modified = Files.getLastModifiedTime(file).toMillis();
+        String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest("AAA".getBytes(StandardCharsets.UTF_8)));
+        String now = java.time.Instant.now().toString();
+        // 两个 label 都已索引过同一物理文件：修复前第二个 label 被第一个根遮蔽，
+        // delete-missing 会把它当作“源文件已删除”
+        Map<String, SourceStateStore.FileState> files = new java.util.LinkedHashMap<>();
+        for (String label : List.of("first", "second")) {
+            files.put(label + "::a.md", new SourceStateStore.FileState(
+                    SourceSyncService.documentIdFor(label, "a.md"), label, notes.toString(),
+                    "a.md", size, modified, sha, now));
+        }
+        new SourceStateStore(objectMapper, properties)
+                .save(new SourceStateStore.State(files, Map.of()));
+        properties.getSources().setDeleteMissing(true);
+
+        for (String directories : List.of(
+                "first=" + notes + ",second=" + notes,
+                "first=" + notes + ",second=" + notes.resolve("sub"))) {
+            properties.getSources().setDirectories(directories);
+
+            assertThatThrownBy(() -> service.sync(false))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("重复或嵌套");
+            assertThat(service.status().lastError()).contains("重复或嵌套");
+        }
+
+        // 拒绝发生在扫描之前：不得删除任何文档，已有状态也保持不动，由运维重新配置
+        verify(ragService, never()).delete(anyString());
+        assertThat(new SourceStateStore(objectMapper, properties).load().state().files())
+                .containsKeys("first::a.md", "second::a.md");
     }
 
     @Test

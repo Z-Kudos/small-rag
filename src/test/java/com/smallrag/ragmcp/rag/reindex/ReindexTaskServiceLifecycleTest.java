@@ -89,6 +89,69 @@ class ReindexTaskServiceLifecycleTest extends ReindexTaskServiceTestSupport {
     }
 
     @Test
+    void submitCannotStartWorkerAfterShutdownBegan() throws Exception {
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.listSummaries()).thenReturn(
+                List.of(ArchivedDocumentSummary.of(document("doc-1"))));
+        AtomicBoolean shutdownReturned = new AtomicBoolean();
+        AtomicBoolean workerRanAfterShutdown = new AtomicBoolean();
+        CountDownLatch workerRan = new CountDownLatch(1);
+        when(ragService.reindexArchived(anyBoolean(), any(), any())).thenAnswer(invocation -> {
+            if (shutdownReturned.get()) {
+                workerRanAfterShutdown.set(true);
+            }
+            workerRan.countDown();
+            return new RagService.RebuildResult(1, 1, 0, false);
+        });
+        CountDownLatch acquireEntered = new CountDownLatch(1);
+        CountDownLatch releaseAcquire = new CountDownLatch(1);
+        IndexActivityGuard blocking = new IndexActivityGuard() {
+            @Override
+            public java.util.Optional<IndexActivityGuard.Lease> tryAcquire(String label) {
+                acquireEntered.countDown();
+                try {
+                    releaseAcquire.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return super.tryAcquire(label);
+            }
+        };
+        service = new ReindexTaskService(ragService, archive, properties, qdrantProperties,
+                new ReindexStateStore(stateBackend), blocking);
+
+        AtomicReference<Throwable> submitFailure = new AtomicReference<>();
+        Thread submit = new Thread(() -> {
+            try {
+                service.submit("reindex", false);
+            } catch (Throwable t) {
+                submitFailure.set(t);
+            }
+        });
+        submit.start();
+        assertThat(acquireEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+        Thread shutdown = new Thread(() -> {
+            service.shutdown();
+            shutdownReturned.set(true);
+        });
+        shutdown.start();
+        // 修复后 shutdown 与 submit 的登记/启动互斥，只能等 worker 启动后继续；
+        // 旧实现会在检查与启动之间完成整个关停。
+        shutdown.join(500);
+
+        releaseAcquire.countDown();
+        submit.join(5_000);
+        shutdown.join(5_000);
+
+        assertThat(workerRan.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(submitFailure.get()).isNull();
+        // 区分度：旧实现里 shutdown 先返回，worker 随后才启动（没有看门狗/宽限期管理）
+        assertThat(workerRanAfterShutdown).isFalse();
+        service = null;
+    }
+
+    @Test
     void busyMessageForTerminalRevokedOwnerSaysFinished() {
         String taskId = UUID.randomUUID().toString();
         String now = java.time.Instant.now().toString();

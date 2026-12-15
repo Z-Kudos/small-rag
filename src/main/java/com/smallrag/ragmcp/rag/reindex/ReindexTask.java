@@ -455,6 +455,11 @@ final class ReindexTask implements ReindexListener {
     /**
      * 撤销写权限：单向操作，成功后旧任务不可能恢复写入。
      *
+     * <p>快照落盘在调用线程（看门狗）上同步执行：状态后端慢或不可用时，本调用与后续的
+     * {@link #abortRevoked()} 最多阻塞一个后端请求超时（Qdrant {@code request-timeout-ms} /
+     * SQLite {@code busy_timeout}），锁释放与状态重载只会被推迟、不会丢失。审计 F-9-2
+     * 已接受该取舍：worker 已被撤销写权限，是时延问题而不是数据问题。
+     *
      * @param reason 失败原因
      * @return true 表示本次调用完成了撤销
      */
