@@ -1,5 +1,6 @@
 package com.smallrag.ragmcp.mcp;
 
+import com.smallrag.ragmcp.rag.QueryUnavailableException;
 import com.smallrag.ragmcp.rag.chat.ChatService;
 import com.smallrag.ragmcp.rag.chat.ChatUnavailableException;
 import lombok.RequiredArgsConstructor;
@@ -17,7 +18,8 @@ import java.util.Map;
  *
  * <p>回答由独立的 Chat 模型基于知识库检索结果生成；异常一律收敛为
  * {@code {"error": "..."}}，且不包含密钥。熔断打开时保留
- * {@link ChatUnavailableException} 的中文提示，不透出底层熔断器的英文根因。
+ * {@link ChatUnavailableException}（对话熔断）或 {@link QueryUnavailableException}
+ * （检索熔断）的中文提示，不透出底层熔断器的英文根因。
  *
  * @author zjk
  */
@@ -60,8 +62,8 @@ public class RagChatMcpTools {
                 data.put("sessionId", result.sessionId());
                 data.put("sources", result.sources());
                 return objectMapper.writeValueAsString(data);
-            } catch (ChatUnavailableException e) {
-                // 熔断打开：保留中文友好提示，不下钻到 Resilience4j 的英文根因
+            } catch (ChatUnavailableException | QueryUnavailableException e) {
+                // 对话或检索熔断打开：保留中文友好提示，不下钻到 Resilience4j 的英文根因
                 log.warn("MCP rag_chat 不可用: 原因={}", e.getMessage());
                 return McpToolSupport.error(objectMapper, e.getMessage());
             }

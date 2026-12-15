@@ -9,12 +9,9 @@ import org.springframework.ai.mcp.annotation.McpTool;
 import org.springframework.ai.mcp.annotation.McpToolParam;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * 切片图查询 MCP 工具：{@code rag_graph}（子图展开）与
@@ -91,7 +88,8 @@ public class RagGraphTools {
      * 导出全库图 JSON（nodes/edges）：documents 层、sections 层、chunks 层。
      *
      * <p>图始终从全库 chunk 构建（全量扫描）；{@code limit} 只截断输出，
-     * 不降低构图的内存与耗时。
+     * 不降低构图的内存与耗时。超限时按边驱动截断：先按边顺序保留两端节点，
+     * 保证子图有边可用，剩余额度再补节点（见 {@link ChunkGraph#truncateForExport}）。
      *
      * @param limit 节点数上限，默认 {@value #DEFAULT_EXPORT_LIMIT}，最大 {@value #MAX_GRAPH_LIMIT}；
      *              只截断输出，超限标 truncated=true
@@ -106,19 +104,12 @@ public class RagGraphTools {
             int effectiveLimit = limit == null ? DEFAULT_EXPORT_LIMIT
                     : Math.max(1, Math.min(MAX_GRAPH_LIMIT, limit));
             boolean truncated = full.nodes().size() > effectiveLimit;
-            List<ChunkGraph.GraphNode> nodes = truncated
-                    ? full.nodes().subList(0, effectiveLimit) : full.nodes();
-            Set<String> nodeIds = new HashSet<>(nodes.size());
-            for (ChunkGraph.GraphNode node : nodes) {
-                nodeIds.add(node.id());
-            }
-            List<ChunkGraph.GraphEdge> edges = full.edges().stream()
-                    .filter(edge -> nodeIds.contains(edge.from()) && nodeIds.contains(edge.to()))
-                    .toList();
+            ChunkGraph.BuildResult exported = truncated
+                    ? ChunkGraph.truncateForExport(full, effectiveLimit) : full;
             Map<String, Object> out = new LinkedHashMap<>();
-            out.put("nodes", nodes);
-            out.put("edges", edges);
-            out.put("warnings", full.warnings());
+            out.put("nodes", exported.nodes());
+            out.put("edges", exported.edges());
+            out.put("warnings", exported.warnings());
             out.put("truncated", truncated);
             return objectMapper.writeValueAsString(out);
         });

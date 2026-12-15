@@ -370,6 +370,54 @@ public final class ChunkGraph {
                 new ArrayList<>(new LinkedHashSet<>(filterWarnings(warnings, nodes.keySet())))));
     }
 
+    /**
+     * 为导出截断全图：按边顺序收集两端节点直到 {@code limit}（保证保留的子图有边可用），
+     * 剩余额度再按原节点顺序补齐孤立节点；最后只保留两端都被选中的边。
+     *
+     * <p>旧的“按插入序截节点再筛边”在文档数 ≥ limit 时只剩文档节点、零条边：
+     * 建图先插入全部文档节点，而所有边至少一端是 chunk/section 节点。
+     *
+     * @param full  全图
+     * @param limit 节点数上限（至少 1）
+     * @return 截断后的图，warnings 原样保留；未超限时返回原图
+     */
+    public static BuildResult truncateForExport(BuildResult full, int limit) {
+        int maxNodes = Math.max(1, limit);
+        if (full.nodes().size() <= maxNodes) {
+            return full;
+        }
+        Map<String, GraphNode> byId = new LinkedHashMap<>();
+        for (GraphNode node : full.nodes()) {
+            byId.put(node.id(), node);
+        }
+        Set<String> selected = new LinkedHashSet<>();
+        for (GraphEdge edge : full.edges()) {
+            if (selected.size() >= maxNodes) {
+                break;
+            }
+            boolean fromSelected = selected.contains(edge.from());
+            boolean toSelected = selected.contains(edge.to());
+            int needed = (fromSelected ? 0 : 1) + (toSelected ? 0 : 1);
+            if (needed == 0 || selected.size() + needed > maxNodes) {
+                // 整条边放不下时继续看后续边：可能只需补一个已选中节点的邻居
+                continue;
+            }
+            selected.add(edge.from());
+            selected.add(edge.to());
+        }
+        for (GraphNode node : full.nodes()) {
+            if (selected.size() >= maxNodes) {
+                break;
+            }
+            selected.add(node.id());
+        }
+        List<GraphNode> nodes = selected.stream().map(byId::get).filter(Objects::nonNull).toList();
+        List<GraphEdge> edges = full.edges().stream()
+                .filter(edge -> selected.contains(edge.from()) && selected.contains(edge.to()))
+                .toList();
+        return new BuildResult(nodes, edges, full.warnings());
+    }
+
     private static GraphNode chunkSeed(ChunkCatalog catalog, Map<String, ChunkSummary> summaries,
             String pointId) {
         if (pointId == null || pointId.isBlank()) {

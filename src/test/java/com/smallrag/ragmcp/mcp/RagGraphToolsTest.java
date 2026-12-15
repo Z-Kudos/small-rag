@@ -76,6 +76,21 @@ class RagGraphToolsTest {
     }
 
     @Test
+    void ragGraphExportKeepsUsableEdgesWhenDocumentsOutnumberLimit() throws Exception {
+        // 夹具含 2 篇文档：limit=2 时旧的“按插入序截节点再筛边”只剩文档节点、零条边
+        JsonNode root = objectMapper.readTree(tools.ragGraphExport(2));
+
+        assertThat(root.path("truncated").booleanValue()).isTrue();
+        assertThat(root.path("nodes").size()).isLessThanOrEqualTo(2);
+        assertThat(root.path("edges").size()).isPositive();
+        Set<String> nodeIds = nodeIds(root);
+        root.path("edges").forEach(edge -> {
+            assertThat(nodeIds).contains(edge.path("from").stringValue());
+            assertThat(nodeIds).contains(edge.path("to").stringValue());
+        });
+    }
+
+    @Test
     void ragGraphClampsNodeLimit() throws Exception {
         JsonNode full = objectMapper.readTree(tools.ragGraph("doc:doc-1", 2, Integer.MAX_VALUE));
         assertThat(full.path("nodes").size()).isGreaterThan(1);
