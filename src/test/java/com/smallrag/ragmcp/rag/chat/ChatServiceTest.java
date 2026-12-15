@@ -2,7 +2,9 @@ package com.smallrag.ragmcp.rag.chat;
 
 import com.smallrag.ragmcp.config.RagProperties;
 import com.smallrag.ragmcp.rag.RagService;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
@@ -11,10 +13,14 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.document.Document;
+import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -41,10 +47,34 @@ import static org.mockito.Mockito.when;
  */
 class ChatServiceTest {
 
+    @TempDir
+    Path tempDir;
+
     private final ChatModel chatModel = mock(ChatModel.class);
     private final RagService ragService = mock(RagService.class);
     private final RagProperties properties = new RagProperties();
-    private final ChatService service = new ChatService(chatModel, ragService, properties);
+    private final ObjectMapper objectMapper = new ObjectMapper();
+    private ChatService service;
+
+    @BeforeEach
+    void setUp() {
+        // 默认关闭持久化：普通用例只关心内存行为，也避免测试之间共享文件状态
+        properties.setArchiveDir("");
+        service = newService();
+    }
+
+    private ChatService newService() {
+        return new ChatService(chatModel, ragService, properties, objectMapper);
+    }
+
+    private ChatService newPersistentService() {
+        properties.setArchiveDir(tempDir.resolve("archive").toString());
+        return newService();
+    }
+
+    private Path sessionFile() {
+        return tempDir.resolve("archive").resolve(".chat").resolve("sessions.json");
+    }
 
     private static Document document(String docId, String text) {
         return Document.builder()
@@ -221,7 +251,7 @@ class ChatServiceTest {
     void disabledBreakerCallsModelDirectly() {
         properties.getChat().getBreaker().setEnabled(false);
         properties.getChat().getBreaker().setMinimumNumberOfCalls(1);
-        ChatService directService = new ChatService(chatModel, ragService, properties);
+        ChatService directService = newService();
         stubSearch(document("doc-1", "片段"));
         when(ragService.buildContext(any())).thenReturn("CTX");
         when(chatModel.call(any(Prompt.class))).thenThrow(new IllegalStateException("chat down"));
@@ -240,7 +270,7 @@ class ChatServiceTest {
         properties.getChat().getBreaker().setSlidingWindowSize(2);
         properties.getChat().getBreaker().setMinimumNumberOfCalls(1);
         properties.getChat().getBreaker().setFailureRateThreshold(50f);
-        ChatService breakerService = new ChatService(chatModel, ragService, properties);
+        ChatService breakerService = newService();
         stubSearch(document("doc-1", "片段"));
         when(ragService.buildContext(any())).thenReturn("CTX");
         when(chatModel.call(any(Prompt.class)))
@@ -510,5 +540,126 @@ class ChatServiceTest {
                 .contains("FIRST-QUESTION")
                 .contains("REACCESS-QUESTION");
         assertThat(promptText(prompts.get(103))).doesNotContain("QUESTION-1");
+    }
+
+    @Test
+    void sessionHistoryIsPersistedAndReloaded() throws Exception {
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        stubChat("ANSWER-ONE", "ANSWER-TWO");
+
+        ChatService first = newPersistentService();
+        first.chat("persisted", "QUESTION-ONE", 3, null, null);
+
+        assertThat(sessionFile()).exists();
+        String stored = Files.readString(sessionFile());
+        assertThat(stored).contains("persisted").contains("QUESTION-ONE").contains("ANSWER-ONE");
+        // 原子写只留下目标文件，不残留临时文件
+        try (var files = Files.list(sessionFile().getParent())) {
+            assertThat(files.map(path -> path.getFileName().toString()))
+                    .containsExactly("sessions.json");
+        }
+
+        // 新实例（模拟重启）加载文件后，追问必须能看到上一轮问答
+        ChatService reloaded = newService();
+        reloaded.chat("persisted", "QUESTION-TWO", 3, null, null);
+
+        String secondPrompt = promptText(capturedPrompts(2).get(1));
+        assertThat(secondPrompt)
+                .contains("QUESTION-ONE")
+                .contains("ANSWER-ONE")
+                .contains("QUESTION-TWO");
+    }
+
+    @Test
+    void archiveDisabledKeepsHistoryInMemoryOnly() throws Exception {
+        Path blocker = tempDir.resolve("not-a-directory");
+        Files.writeString(blocker, "x");
+        properties.setArchiveDir(blocker.toString());
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        stubChat("ANSWER-ONE", "ANSWER-TWO");
+
+        ChatService memoryOnly = newService();
+        memoryOnly.chat("memory", "QUESTION-ONE", 3, null, null);
+        memoryOnly.chat("memory", "QUESTION-TWO", 3, null, null);
+
+        // 内存中仍有历史（第二轮能看到第一轮），但归档不可用时绝不写文件
+        assertThat(promptText(capturedPrompts(2).get(1)))
+                .contains("QUESTION-ONE")
+                .contains("ANSWER-ONE");
+        assertThat(sessionFile()).doesNotExist();
+    }
+
+    @Test
+    void corruptSessionFileIsIgnoredOnLoad() throws Exception {
+        Path chatDir = tempDir.resolve("archive").resolve(".chat");
+        Files.createDirectories(chatDir);
+        Files.writeString(chatDir.resolve("sessions.json"), "{not-json");
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        stubChat("ANSWER");
+
+        // 损坏文件只告警：服务正常构造，并从空历史开始
+        ChatService recovered = newPersistentService();
+        recovered.chat("fresh", "QUESTION", 3, null, null);
+
+        assertThat(promptText(capturedPrompts(1).getFirst())).doesNotContain("not-json");
+        // 下一轮保存会把损坏文件覆盖为合法内容
+        assertThat(Files.readString(sessionFile())).contains("fresh").contains("QUESTION");
+    }
+
+    @Test
+    void sessionsBeyondLimitKeepOnlyMostRecentOnLoadAndSave() throws Exception {
+        Path chatDir = tempDir.resolve("archive").resolve(".chat");
+        Files.createDirectories(chatDir);
+        Map<String, List<Map<String, String>>> stored = new LinkedHashMap<>();
+        for (int i = 0; i <= ChatService.MAX_SESSIONS; i++) {
+            stored.put("s-" + i, List.of(Map.of("role", "user", "text", "QUESTION-" + i)));
+        }
+        objectMapper.writeValue(chatDir.resolve("sessions.json"), stored);
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        when(chatModel.call(any(Prompt.class))).thenReturn(response("ANSWER"));
+
+        ChatService loaded = newPersistentService();
+        loaded.chat("s-100", "AFTER", 3, null, null);
+        loaded.chat("s-0", "CHECK", 3, null, null);
+
+        List<Prompt> prompts = capturedPrompts(2);
+        assertThat(promptText(prompts.get(0))).contains("QUESTION-100");
+        // s-0 是最旧的会话：加载时已按上限淘汰，追问看不到旧历史
+        assertThat(promptText(prompts.get(1))).doesNotContain("QUESTION-0");
+
+        // 保存同样只保留最近的 MAX_SESSIONS 个会话（s-1 在本轮被 LRU 淘汰）
+        Map<String, Object> persisted = objectMapper.readValue(sessionFile(),
+                new tools.jackson.core.type.TypeReference<Map<String, Object>>() { });
+        assertThat(persisted).hasSize(ChatService.MAX_SESSIONS).doesNotContainKey("s-1");
+    }
+
+    @Test
+    void loadedHistoryIsTruncatedToMessageAndCharBudgets() throws Exception {
+        properties.getChat().setMaxHistoryChars(100);
+        Path chatDir = tempDir.resolve("archive").resolve(".chat");
+        Files.createDirectories(chatDir);
+        List<Map<String, String>> messages = new ArrayList<>();
+        for (int i = 0; i < 24; i++) {
+            messages.add(Map.of("role", i % 2 == 0 ? "user" : "assistant", "text", "M-" + i + "-" + "x".repeat(50)));
+        }
+        objectMapper.writeValue(chatDir.resolve("sessions.json"), Map.of("long", messages));
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        when(chatModel.call(any(Prompt.class))).thenReturn(response("ANSWER"));
+
+        ChatService loaded = newPersistentService();
+        loaded.chat("long", "AFTER", 3, null, null);
+
+        String prompt = promptText(capturedPrompts(1).getFirst());
+        // 24 条先压到最近 20 条（M-4..M-23），再按 100 字符上限成对丢弃到只剩最近一轮
+        assertThat(prompt)
+                .doesNotContain("M-3-")
+                .doesNotContain("M-21-")
+                .contains("M-22-")
+                .contains("M-23-");
     }
 }

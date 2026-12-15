@@ -12,7 +12,15 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.document.Document;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -27,9 +35,11 @@ import java.util.UUID;
 /**
  * 基于 RAG 的可选对话服务：先检索知识库拼装上下文，再调用独立的 Chat 模型生成回答。
  *
- * <p>会话历史只保存在内存中且仅有原始问答文本（不含检索上下文），每会话保留最近 10 轮
+ * <p>会话历史只保存原始问答文本（不含检索上下文），每会话保留最近 10 轮
  * （20 条消息）且累计不超过 {@code rag.chat.max-history-chars}（默认 20,000 字符，单条先
- * 截断到 4,000），最多 100 个会话并按访问顺序淘汰最久未用者（正在模型调用中的会话不淘汰）；进程重启即丢失。
+ * 截断到 4,000），最多 100 个会话并按访问顺序淘汰最久未用者（正在模型调用中的会话不淘汰）。
+ * 归档目录可用时，每轮问答后把全部会话原子写入 {@code <archive-dir>/.chat/sessions.json}，
+ * 下次启动加载并套用与运行时相同的截断规则；归档禁用或不可写时只保留内存，重启即丢失。
  * 对话模型调用经 {@link ChatCallBreaker} 熔断保护。
  * 不取索引活动锁：检索与 {@code rag_search} 同级，只读。
  *
@@ -58,10 +68,32 @@ public class ChatService {
             如果参考资料不足以回答，明确说明“知识库中没有足够信息”，并可以给出基于常识的谨慎补充。
             使用与问题相同的语言回答，保持简洁。""";
 
+    /**
+     * 归档目录下存放会话历史的子目录与文件名。
+     */
+    private static final String SESSION_DIRECTORY = ".chat";
+    private static final String SESSION_FILE = "sessions.json";
+
     private final ChatModel chatModel;
     private final RagService ragService;
     private final RagProperties properties;
+    private final ObjectMapper objectMapper;
     private final ChatCallBreaker callBreaker;
+
+    /**
+     * 会话历史持久化目录；归档目录不可用时为 {@code null}（只保留内存）。
+     */
+    private final Path sessionDirectory;
+
+    /**
+     * 会话历史文件；{@link #sessionDirectory} 为 {@code null} 时同样为 {@code null}。
+     */
+    private final Path sessionFile;
+
+    /**
+     * 串行化文件写入并保证快照顺序：后保存的快照不会先写、再被旧快照覆盖。
+     */
+    private final Object persistLock = new Object();
 
     /**
      * 会话历史：access-order 的 LinkedHashMap，读取即刷新访问顺序；超过上限时
@@ -76,15 +108,21 @@ public class ChatService {
     private final Map<String, Integer> activeSessions = new HashMap<>();
 
     /**
-     * @param chatModel  对话模型
-     * @param ragService 检索服务
-     * @param properties RAG 配置（读取 {@code rag.chat.*}）
+     * @param chatModel    对话模型
+     * @param ragService   检索服务
+     * @param properties   RAG 配置（读取 {@code rag.chat.*} 与归档目录）
+     * @param objectMapper 会话历史 JSON 序列化
      */
-    public ChatService(ChatModel chatModel, RagService ragService, RagProperties properties) {
+    public ChatService(ChatModel chatModel, RagService ragService, RagProperties properties,
+            ObjectMapper objectMapper) {
         this.chatModel = chatModel;
         this.ragService = ragService;
         this.properties = properties;
+        this.objectMapper = objectMapper;
         this.callBreaker = new ChatCallBreaker(properties.getChat().getBreaker());
+        this.sessionDirectory = resolveSessionDirectory(properties.getArchiveDir());
+        this.sessionFile = sessionDirectory == null ? null : sessionDirectory.resolve(SESSION_FILE);
+        loadSessions();
     }
 
     /**
@@ -133,6 +171,8 @@ public class ChatService {
         } finally {
             releaseHistory(effectiveSessionId);
         }
+        // 成功轮结束后落盘：此时淘汰已补偿完成，文件与内存状态一致；失败只告警
+        persistSessions();
         return new ChatResult(answer, effectiveSessionId, sources);
     }
 
@@ -205,10 +245,20 @@ public class ChatService {
     private void appendToHistory(Deque<Message> history, String question, String answer) {
         history.addLast(new UserMessage(truncate(question)));
         history.addLast(new AssistantMessage(truncate(answer)));
+        trim(history, properties.getChat().getMaxHistoryChars());
+    }
+
+    /**
+     * 按会话预算裁剪历史：先压到消息上限，再在字符上限内成对丢弃最早的问答。
+     *
+     * <p>字符上限是软上限：至少保留最新一轮（单轮最多 {@code 2 × MAX_MESSAGE_CHARS}），
+     * 即使它本身超过 {@code rag.chat.max-history-chars} 也不丢弃。运行时追加与启动加载
+     * 共用同一规则，保证从文件恢复的会话不会超过内存中的既有上限。
+     */
+    private static void trim(Deque<Message> history, int maxChars) {
         while (history.size() > MAX_HISTORY_MESSAGES) {
             history.removeFirst();
         }
-        int maxChars = properties.getChat().getMaxHistoryChars();
         // 成对丢弃最早的问答；至少保留当前这一轮，避免把刚生成的回答立刻丢掉
         while (history.size() > 2 && totalChars(history) > maxChars) {
             history.removeFirst();
@@ -231,5 +281,164 @@ public class ChatService {
             total += text == null ? 0 : text.length();
         }
         return total;
+    }
+
+    /**
+     * 解析会话持久化目录 {@code <archive-dir>/.chat}：与归档相同，以真实写入探测可用性，
+     * 目录不可用时只告警并降级为仅内存（不影响对话本身）。
+     *
+     * @param archiveDir 归档目录配置；空白视为未启用归档
+     * @return 可写的会话目录，或 {@code null}
+     */
+    private static Path resolveSessionDirectory(String archiveDir) {
+        if (archiveDir == null || archiveDir.isBlank()) {
+            return null;
+        }
+        Path directory = Paths.get(archiveDir).toAbsolutePath().normalize().resolve(SESSION_DIRECTORY);
+        Path probe = null;
+        try {
+            Files.createDirectories(directory);
+            // 仅创建目录不代表可写（只读挂载已存在目录），做一次真实写入探测
+            probe = Files.createTempFile(directory, ".write-test", ".tmp");
+            return directory;
+        } catch (IOException e) {
+            log.warn("Chat 会话持久化不可用，仅保留内存: {} ({})", directory, e.toString());
+            return null;
+        } finally {
+            if (probe != null) {
+                try {
+                    Files.deleteIfExists(probe);
+                } catch (IOException e) {
+                    log.debug("清理 Chat 会话写探测文件失败: {}", probe, e);
+                }
+            }
+        }
+    }
+
+    /**
+     * 构造时加载一次会话历史：文件缺失时静默跳过，损坏或不可读时只告警并从空开始，
+     * 不让持久化文件阻止服务启动。
+     *
+     * <p>文件按访问顺序（最旧在前）保存；加载时套用与运行时相同的单条截断、
+     * 每会话消息/字符上限与全局会话数上限，超出部分只保留最近的。
+     */
+    private void loadSessions() {
+        if (sessionFile == null || !Files.isRegularFile(sessionFile)) {
+            return;
+        }
+        Map<String, List<StoredMessage>> stored;
+        try {
+            stored = objectMapper.readValue(sessionFile,
+                    new TypeReference<LinkedHashMap<String, List<StoredMessage>>>() { });
+        } catch (Exception e) {
+            log.warn("加载 Chat 会话历史失败，从空历史开始: {} ({})", sessionFile, e.toString());
+            return;
+        }
+        if (stored == null) {
+            return;
+        }
+        List<Map.Entry<String, List<StoredMessage>>> entries = stored.entrySet().stream()
+                .filter(entry -> entry.getKey() != null && !entry.getKey().isBlank())
+                .filter(entry -> entry.getValue() != null)
+                .toList();
+        int maxChars = properties.getChat().getMaxHistoryChars();
+        for (Map.Entry<String, List<StoredMessage>> entry
+                : entries.subList(Math.max(0, entries.size() - MAX_SESSIONS), entries.size())) {
+            Deque<Message> history = new ArrayDeque<>();
+            for (StoredMessage message : entry.getValue()) {
+                Message restored = restore(message);
+                if (restored != null) {
+                    history.addLast(restored);
+                }
+            }
+            trim(history, maxChars);
+            if (!history.isEmpty()) {
+                // 按文件顺序 put：LinkedHashMap 为 access-order，最新会话自然落在队尾
+                sessions.put(entry.getKey(), history);
+            }
+        }
+    }
+
+    /**
+     * 把持久化的单条消息重建为 Spring AI 消息：只认 user / assistant 两种角色，
+     * 未知角色与缺失文本直接跳过。
+     */
+    private static Message restore(StoredMessage message) {
+        if (message == null || message.text() == null) {
+            return null;
+        }
+        String text = truncate(message.text());
+        return switch (message.role() == null ? "" : message.role()) {
+            case "user" -> new UserMessage(text);
+            case "assistant" -> new AssistantMessage(text);
+            default -> null;
+        };
+    }
+
+    /**
+     * 保存全部会话：在 sessions 监视器内取快照，锁外写临时文件并原子替换。
+     *
+     * <p>整个快照 + 写入由 {@link #persistLock} 串行化，避免并发会话的快照乱序落盘；
+     * 失败只告警，内存中的历史继续可用。LRU 淘汰是整表重写，下一次保存即反映到文件。
+     */
+    private void persistSessions() {
+        if (sessionFile == null) {
+            return;
+        }
+        synchronized (persistLock) {
+            Map<String, List<StoredMessage>> snapshot = snapshotSessions();
+            Path temporary = null;
+            try {
+                temporary = Files.createTempFile(sessionDirectory, "sessions", ".json.tmp");
+                objectMapper.writeValue(temporary, snapshot);
+                try {
+                    Files.move(temporary, sessionFile,
+                            StandardCopyOption.REPLACE_EXISTING,
+                            StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(temporary, sessionFile, StandardCopyOption.REPLACE_EXISTING);
+                }
+                temporary = null;
+            } catch (Exception e) {
+                log.warn("保存 Chat 会话历史失败（仅内存继续可用）: {} ({})", sessionFile, e.toString());
+            } finally {
+                if (temporary != null) {
+                    try {
+                        Files.deleteIfExists(temporary);
+                    } catch (IOException e) {
+                        log.debug("清理 Chat 会话临时文件失败: {}", temporary, e);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 在 sessions 监视器内复制一份可序列化快照：只保留角色与原始文本。
+     */
+    private Map<String, List<StoredMessage>> snapshotSessions() {
+        Map<String, List<StoredMessage>> snapshot = new LinkedHashMap<>();
+        synchronized (sessions) {
+            for (Map.Entry<String, Deque<Message>> entry : sessions.entrySet()) {
+                List<StoredMessage> messages = new ArrayList<>(entry.getValue().size());
+                for (Message message : entry.getValue()) {
+                    String role = message instanceof UserMessage ? "user"
+                            : message instanceof AssistantMessage ? "assistant" : null;
+                    if (role != null) {
+                        messages.add(new StoredMessage(role, message.getText() == null ? "" : message.getText()));
+                    }
+                }
+                if (!messages.isEmpty()) {
+                    snapshot.put(entry.getKey(), messages);
+                }
+            }
+        }
+        return snapshot;
+    }
+
+    /**
+     * 持久化的单条会话消息：只保留角色与原始问答文本，加载时重建为 Spring AI 消息。
+     */
+    record StoredMessage(String role, String text) {
     }
 }

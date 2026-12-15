@@ -14,6 +14,7 @@ import org.springframework.ai.openai.http.okhttp.SpringAiOpenAiHttpClient;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * 可选 Chat 模型的显式装配（{@code rag.chat.enabled=true} 时生效）。
@@ -92,14 +93,16 @@ public class ChatConfig {
     /**
      * 对话服务 Bean：仅在 Chat 开启时注册，默认关闭时上下文与之前完全一致。
      *
-     * @param chatModel  条件装配的 Chat 模型
-     * @param ragService 检索服务
-     * @param properties RAG 配置
+     * @param chatModel    条件装配的 Chat 模型
+     * @param ragService   检索服务
+     * @param properties   RAG 配置
+     * @param objectMapper 会话历史持久化
      * @return ChatService Bean
      */
     @Bean
     @ConditionalOnProperty(name = "rag.chat.enabled", havingValue = "true")
-    public ChatService chatService(ChatModel chatModel, RagService ragService, RagProperties properties) {
-        return new ChatService(chatModel, ragService, properties);
+    public ChatService chatService(ChatModel chatModel, RagService ragService, RagProperties properties,
+            ObjectMapper objectMapper) {
+        return new ChatService(chatModel, ragService, properties, objectMapper);
     }
 }

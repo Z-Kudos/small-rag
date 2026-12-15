@@ -120,8 +120,8 @@ rag:
       failure-rate-threshold: ${CHAT_BREAKER_FAILURE_RATE:50}
       wait-duration-in-open-state: ${CHAT_BREAKER_OPEN_WAIT:30s}
       permitted-number-of-calls-in-half-open-state: ${CHAT_BREAKER_HALF_OPEN_CALLS:3}
-      # 对话生成天然比检索慢：慢调用阈值放宽到 60s，避免正常慢模型被熔断
-      slow-call-duration-threshold: ${CHAT_BREAKER_SLOW_CALL:60s}
+      # 慢调用阈值与检索熔断默认同值（design §3.5）；模型确实较慢时再显式调大
+      slow-call-duration-threshold: ${CHAT_BREAKER_SLOW_CALL:10s}
       slow-call-rate-threshold: ${CHAT_BREAKER_SLOW_RATE:100}
   # 检索熔断（仅 rag_search / rag_query）：Embedding/Qdrant 连续失败时快速失败
   query-breaker:
