@@ -21,7 +21,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
@@ -31,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedDeque;
 
 /**
  * 基于 RAG 的可选对话服务：先检索知识库拼装上下文，再调用独立的 Chat 模型生成回答。
@@ -98,6 +98,10 @@ public class ChatService {
     /**
      * 会话历史：access-order 的 LinkedHashMap，读取即刷新访问顺序；超过上限时
      * 从最久未用端淘汰，但跳过正在模型调用中的会话（见 {@link #evictExcess()}）。
+     *
+     * <p>每个会话的 deque 是 {@link ConcurrentLinkedDeque}：持久化快照只在
+     * {@code sessions} 监视器内迭代，而历史写入发生在各会话自己的 history 锁下，
+     * 弱一致迭代允许两者并发且不会抛出 {@code ConcurrentModificationException}。
      */
     private final Map<String, Deque<Message>> sessions = new LinkedHashMap<>(16, 0.75f, true);
 
@@ -202,7 +206,7 @@ public class ChatService {
             // access-order：get 会把该会话移到队尾，淘汰时先丢最久未用者
             Deque<Message> history = sessions.get(sessionId);
             if (history == null) {
-                history = new ArrayDeque<>();
+                history = new ConcurrentLinkedDeque<>();
                 sessions.put(sessionId, history);
             }
             activeSessions.merge(sessionId, 1, Integer::sum);
@@ -344,7 +348,7 @@ public class ChatService {
         int maxChars = properties.getChat().getMaxHistoryChars();
         for (Map.Entry<String, List<StoredMessage>> entry
                 : entries.subList(Math.max(0, entries.size() - MAX_SESSIONS), entries.size())) {
-            Deque<Message> history = new ArrayDeque<>();
+            Deque<Message> history = new ConcurrentLinkedDeque<>();
             for (StoredMessage message : entry.getValue()) {
                 Message restored = restore(message);
                 if (restored != null) {

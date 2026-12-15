@@ -8,6 +8,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -15,11 +16,14 @@ import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.document.Document;
 import tools.jackson.databind.ObjectMapper;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +33,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -661,5 +666,71 @@ class ChatServiceTest {
                 .doesNotContain("M-21-")
                 .contains("M-22-")
                 .contains("M-23-");
+    }
+
+    @Test
+    void snapshotDoesNotThrowWhenHistoryMutatesConcurrently() throws Exception {
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        when(chatModel.call(any(Prompt.class))).thenReturn(response("ANSWER"));
+
+        ChatService persistent = newPersistentService();
+        persistent.chat("race", "QUESTION", 3, null, null);
+
+        Deque<Message> history = sessionHistory(persistent, "race");
+        CountDownLatch iterating = new CountDownLatch(1);
+        CountDownLatch mutated = new CountDownLatch(1);
+        // 快照迭代到这条消息时暂停，让测试线程在迭代过程中修改历史
+        history.addFirst(new UserMessage("BLOCK") {
+            @Override
+            public String getText() {
+                iterating.countDown();
+                try {
+                    mutated.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return "BLOCK";
+            }
+        });
+
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread snapshotter = new Thread(() -> {
+            try {
+                persistSessions(persistent);
+            } catch (Throwable e) {
+                failure.set(e);
+            }
+        });
+        snapshotter.start();
+        assertThat(iterating.await(5, TimeUnit.SECONDS)).isTrue();
+
+        // 与 appendToHistory 的 trim 相同的并发变更：从头部成对删除并追加新消息。
+        // 迭代器若基于 ArrayDeque（非线程安全），会在已清空的槽位上抛 CME；
+        // 弱一致迭代器（ConcurrentLinkedDeque）允许这种交错且永不抛出。
+        history.removeFirst();
+        history.removeFirst();
+        history.addLast(new UserMessage("CONCURRENT"));
+        mutated.countDown();
+        snapshotter.join(5_000);
+
+        Throwable raced = failure.get();
+        // 反射调用把迭代器异常包在 InvocationTargetException 里：断言真正的根因
+        Throwable cause = raced instanceof java.lang.reflect.InvocationTargetException ? raced.getCause() : raced;
+        assertThat(cause).isNull();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Deque<Message> sessionHistory(ChatService chatService, String sessionId) throws Exception {
+        Field field = ChatService.class.getDeclaredField("sessions");
+        field.setAccessible(true);
+        Map<String, Deque<Message>> sessions = (Map<String, Deque<Message>>) field.get(chatService);
+        return sessions.get(sessionId);
+    }
+
+    private static void persistSessions(ChatService chatService) throws Exception {
+        Method method = ChatService.class.getDeclaredMethod("persistSessions");
+        method.setAccessible(true);
+        method.invoke(chatService);
     }
 }
