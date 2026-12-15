@@ -75,7 +75,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 | --- | --- | --- | --- | --- |
 | CH1 | 会话历史仅保存在内存（每会话 10 轮、累计 ≤ `rag.chat.max-history-chars` 字符、最多 100 会话；单条先截断 4000 字符） | 进程重启 / 多实例 | 历史丢失，无法续接旧会话 | 重要上下文由调用方在问题中重述；不支持多副本 |
 | CH2 | Chat 端点与模型名不参与切分签名 | 切换 Chat 服务 | 只影响回答风格，不影响向量与检索 | 改 `CHAT_MODEL` / `CHAT_BASE_URL` 后重启即可，无需重切 |
-| CH3 | `rag_chat` 依赖外部生成模型；模型调用经 `ChatCallBreaker` 熔断（`rag.chat.breaker.*`，慢调用阈值 60s） | Chat 服务不可用 / 超时 | 熔断打开时工具快速失败（`对话模型暂时不可用`），否则返回错误 JSON | 修复 Chat 端点；`rag_search` / `rag_query` 不受影响 |
+| CH3 | `rag_chat` 依赖外部生成模型；模型调用经 `ChatCallBreaker` 熔断（`rag.chat.breaker.*`，慢调用阈值默认 10s，与检索熔断同值） | Chat 服务不可用 / 超时 | 熔断打开时工具快速失败（`对话模型暂时不可用`），否则返回错误 JSON | 修复 Chat 端点；`rag_search` / `rag_query` 不受影响 |
 | CH4 | Chat 配置无回退；`CHAT_BASE_URL` 必须含 `/v1`（启动校验） | 开启但缺少 `CHAT_*` 三项或 base-url 不含 `/v1` | 启动失败 | 显式提供 `CHAT_BASE_URL` / `CHAT_API_KEY` / `CHAT_MODEL`，或保持关闭 |
 
 ## 4. 影响与缓解

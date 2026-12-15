@@ -245,7 +245,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `EMBEDDING_CACHE_TYPE_K` / `EMBEDDING_CACHE_TYPE_V` | `q8_0` | KV-cache quantization (half the memory of f16) |
 | `QDRANT_MAX_RESIDENT_MEMORY_PERCENT` | `60` | Qdrant resident-memory cap |
 
-> Chat history and breaker knobs are also available: `CHAT_MAX_HISTORY_CHARS` (default `20000`) plus `CHAT_BREAKER_ENABLED` / `CHAT_BREAKER_WINDOW` / `CHAT_BREAKER_MIN_CALLS` / `CHAT_BREAKER_FAILURE_RATE` / `CHAT_BREAKER_OPEN_WAIT` / `CHAT_BREAKER_HALF_OPEN_CALLS` / `CHAT_BREAKER_SLOW_CALL` / `CHAT_BREAKER_SLOW_RATE`; defaults live in `application.yml` (same as the retrieval breaker except the 60s slow-call threshold).
+> Chat history and breaker knobs are also available: `CHAT_MAX_HISTORY_CHARS` (default `20000`) plus `CHAT_BREAKER_ENABLED` / `CHAT_BREAKER_WINDOW` / `CHAT_BREAKER_MIN_CALLS` / `CHAT_BREAKER_FAILURE_RATE` / `CHAT_BREAKER_OPEN_WAIT` / `CHAT_BREAKER_HALF_OPEN_CALLS` / `CHAT_BREAKER_SLOW_CALL` / `CHAT_BREAKER_SLOW_RATE`; defaults live in `application.yml` (same as the retrieval breaker).
 
 > Chunk sizes use **full-width character equivalents**: CJK counts as 1 and Latin / half-width as 0.25; English hard splits fall back to word boundaries.
 
