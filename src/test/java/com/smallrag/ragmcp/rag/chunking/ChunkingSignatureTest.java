@@ -96,9 +96,9 @@ class ChunkingSignatureTest {
     }
 
     @Test
-    void versionIsR8() {
+    void versionIsR9() {
         // 包级可见常量：直接引用，避免反射读取私有字段
-        assertThat(ChunkingSignature.VERSION).isEqualTo("v0.0.6-r8");
+        assertThat(ChunkingSignature.VERSION).isEqualTo("v0.0.6-r9");
     }
 
     @Test

@@ -49,11 +49,14 @@ public final class ChunkingSignature {
      * 首行缩进、{@code $$$$} 视为单行数学、链接 title 支持单引号/括号、任意 scheme
      * 与协议相对地址不再视为本地链接；表格/围栏/数学拆分预算按真实权重预留，
      * 围栏/数学片段保留定界符缩进；recursive 硬切保留前导空白）。
+     * →v0.0.6-r9（frontmatter 已知键启发式；末尾标题-only 分节保留；overlap 尾部按上限收敛；
+     * Markdown 解析边界收紧（围栏行尾空白、未闭合数学块、缩进代码）；semantic 合并空白规范化；
+     * 半角宽度区间与合并歧义复核）。
      * 版本号变化时旧归档会自动重切。
      *
      * <p>包级可见以便测试直接引用版本字面值，无需反射私有字段。
      */
-    static final String VERSION = "v0.0.6-r8";
+    static final String VERSION = "v0.0.6-r9";
 
     private ChunkingSignature() {
     }
