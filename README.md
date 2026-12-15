@@ -6,7 +6,7 @@
 
 **v0.0.6 是单机轻量 + 可编辑知识库 + 分类标签/有效期版**：在 v0.0.5（AGENT 可浏览、编辑、删除 chunk）基础上，补齐双平台 CI/CD、文档分类标签与过滤检索、向量数据有效期（TTL）与内存优化。
 
-> **从 v0.0.5 升级**：`ChunkingSignature` 升 `v0.0.6-r8`（在 r7 之上：句界识别接受句点后的闭引号/闭括号序列、缩写仅在词边界命中、所有格/缩写撇号不计入引号配对、增补平面全宽区间补齐、frontmatter 正文保留首行缩进、`$$$$` 视为单行数学、链接 title 支持单引号/括号、任意 scheme 与协议相对地址不再视为本地链接、表格/围栏/数学拆分预算按真实权重预留、围栏/数学片段保留定界符缩进、recursive 硬切保留前导空白），升级后归档按当前签名触发一次全量重切（归档原文兜底，语料量越大重切越久）。切 Embedding 模型 / 端点请分别走 `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` 单一来源（两者均入签名）。
+> **从 v0.0.5 升级**：`ChunkingSignature` 升 `v0.0.6-r9`（在 r8 之上：frontmatter 仅当块内含已知键时才按 frontmatter 解析、末尾标题-only 分节保留、Markdown overlap 尾部按 maxChars 上限收敛、Markdown 解析边界收紧（围栏行尾空白、未闭合数学块、缩进代码）、semantic 合并空白规范化），升级后归档按当前签名触发一次全量重切（归档原文兜底，语料量越大重切越久）。切 Embedding 模型 / 端点请分别走 `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` 单一来源（两者均入签名）。
 
 
 ![Java](https://img.shields.io/badge/Java-25-orange)
@@ -354,7 +354,7 @@ npx @modelcontextprotocol/inspector
 mvn test
 ```
 
-单测不依赖 Qdrant / 模型密钥；当前 921 个测试。
+单测不依赖 Qdrant / 模型密钥；当前 993 个测试。
 
 - 容器 E2E（需要 Docker / Podman）：`mvn verify -Pcontainer-it`。Testcontainers 启动真实 Qdrant，覆盖入库、检索、幂等 upsert 与孤儿清理。
 - E2E 默认镜像按 digest 钉版（见 `RagQdrantContainerIT`），可用 `-Dsmallrag.qdrant.image=...` 或 `SMALL_RAG_QDRANT_IMAGE` 覆盖（例如本地缓存的 `qdrant/qdrant:latest`）。

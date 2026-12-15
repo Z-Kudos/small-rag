@@ -2,7 +2,7 @@
 title: v0.0.6 已知限制与风险
 status: draft
 version: 0.0.6
-updated: 2026-12-15
+updated: 2026-12-16
 owners: [zjk]
 template: docs/templates/design.md
 related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-retention.md]
@@ -40,7 +40,8 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 | T1 | ~~Qdrant `tags` / `category` 无 payload 索引~~ **已解决**（六字段 keyword 索引） | — | 标签 / 分类过滤走索引，扫描成本不再随数据量线性上升 | SQLite 后端仍按 SQL 过滤，规模大时受页缓存限制 |
 | T2 | `tags` 过滤是“命中任一”，无 AND 语义 | 需同时命中多标签 | 结果偏宽 | 用 `category` 做单值精确约束 |
 | T3 | `rag_set_tags` 会整篇重切 | 修改标签 | 大文档有 EMBEDDING 耗时 | 低峰期操作；该路径为同步重切，不受重建任务看门狗保护 |
-| T4 | 旧归档元数据未含 `tags` 数组 | 从 v0.0.5 升级 | 需重切后才可过滤 | 签名升 v0.0.6-r8 触发一次全量重切 |
+| T4 | 旧归档元数据未含 `tags` 数组 | 从 v0.0.5 升级 | 需重切后才可过滤 | 签名升 v0.0.6-r9 触发一次全量重切 |
+| T5 | chunk 元数据 `wikilinks` 为字符串数组（与 `links` 一致） | 读取存量片段 / 旧客户端 | `rag_search` 的 `hit.metadata` 原样返回该字段，按字符串处理的客户端会解析失败 | 客户端接受数组；该字段不参与切分签名，存量片段在下次重切前可能仍是旧字符串形态 |
 
 ### 向量数据有效期
 
@@ -60,6 +61,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 | M2 | Qdrant 常驻内存 60% 可能影响大集合性能 | 大规模向量 | 查询延迟上升 | 通过同名 env 调整或关闭配额 |
 | M3 | `mem_limit` 过小导致进程 OOM | 宿主规格低 | 容器被 kill | 按实际规格调整 `MEM_LIMIT` / `JAVA_OPTS` |
 | M4 | SQLite 页缓存 4MB 在大批量扫描时偏小 | 大批量重建 | 磁盘 IO 增多 | 调大 `cache_size`（需改代码） |
+| M5 | 启动时校验 SQLite 实存向量维度需一次有界全表扫描 | 大库首次启动 | 启动略慢 | 只读 BLOB 长度、`DISTINCT ... LIMIT 2` 提前结束；为它加表达式索引会升 schema 版本并增加写维护成本，故接受扫描 |
 
 ### 并发写入
 
@@ -68,6 +70,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 | W1 | 单篇写门控已下沉服务层（租约 + `ownerThread` 线程绑定），最低层写入口（`DocumentReindexer.reindex`、`RagRebuildRunner.reindexArchived`）自门控；残余仅限直接调用私有实现 | 重建/清理进行中经非 MCP 途径写入 | 归档与向量分叉 | 生产入口与内部写入口均已门控（`service-write:*` 快速失败，嵌套复用外层租约）；私有实现调用须自觉遵循活动锁纪律 |
 | W2 | ~~语义切分签名含 Embedding 模型名但不含 endpoint~~ **已解决**（endpoint 已入签名） | — | 换端点同样触发全量重切 | 模型名 / 端点分别经 `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` 单一来源配置 |
 | W3 | 看门狗硬超时后按宽限期强制释放任务锁 | 工作线程未在 join 超时内退出 | 旧线程可能尚未退出（写权限已撤销，栅栏在每次库变更前校验，已进入的写在途调用仍可能完成） | 宽限期按在途写超时取整；释放后旧任务不再获得新写权限，新任务可接管 |
+| W4 | 看门狗线程同步落盘任务快照 | 状态后端响应慢 | 撤销后的锁释放与状态重载被推迟 | 有界于一个后端请求超时（Qdrant `request-timeout-ms` / SQLite `busy_timeout`），不丢数据；已接受 |
 
 ### 可选 Chat 对话
 

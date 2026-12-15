@@ -1,6 +1,6 @@
 ---
 title: v0.0.6 设计优化第八轮：崩溃安全、切分契约与结构收口
-status: draft
+status: done
 version: 0.0.6
 updated: 2026-12-16
 owners: [zjk]
@@ -107,7 +107,7 @@ WP1 崩溃/并发安全（Important）→ WP2 切分契约（Important）→ WP3
 ## 6. 验证
 
 - 每任务 TDD + 全量 `mvn test`；独立任务复核；主代理逐行复核。
-- 最终：`mvn clean package`、container-it 3/3、JVM 双轮冒烟。
+- 最终（2026-12-16）：`mvn test` / `mvn clean package` **993** 单测全绿；container-it **3/3**；JVM 双轮冒烟（SQLite + Ollama，端口 18084）禁用轮 **14/14**、启用轮 **6/6**，tools/list 23/24 实测。
 - 逐文件精读复核所有改动文件。
 
 ## 7. Builder-check 裁决（2026-12-15）
