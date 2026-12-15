@@ -40,15 +40,18 @@ class DocumentReindexer {
     private final ChunkingService chunkingService;
     private final DocumentPointsPort pointsPort;
     private final Supplier<String> signature;
+    private final IndexActivityGuard activity;
 
     DocumentReindexer(VectorStore vectorStore,
             ChunkingService chunkingService,
             DocumentPointsPort pointsPort,
-            Supplier<String> signature) {
+            Supplier<String> signature,
+            IndexActivityGuard activity) {
         this.vectorStore = vectorStore;
         this.chunkingService = chunkingService;
         this.pointsPort = pointsPort;
         this.signature = signature;
+        this.activity = activity;
     }
 
     /**
@@ -67,6 +70,9 @@ class DocumentReindexer {
      * 能安全枚举时<b>先写入新片段、再删除旧片段</b>，避免 Embedding/Qdrant 失败导致
      * 文档在重切窗口内不可检索；无法枚举时回退为先删后写。
      *
+     * <p>本方法是单篇写入的最低层入口，自行获取索引活动租约：直接调用内部 API 也不能
+     * 绕过与重建 / 目录导入 / TTL 的互斥；调用线程已持有租约时嵌套复用。
+     *
      * @param documentId 原文档 id
      * @param text       原始全文
      * @param metadata   入库时的业务元数据
@@ -78,31 +84,36 @@ class DocumentReindexer {
         requireDocumentId(documentId);
         requireText(text);
 
-        ChunkingService.ChunkingResult chunked = chunkingService.chunk(text, documentId);
-        List<Document> documents = buildDocuments(documentId, metadata, chunked);
-        Set<String> newPointIds = documentPointIds(documents);
-        Optional<Set<String>> oldPointIds = pointsPort.findPointIds(documentId);
+        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("document-reindex");
+        try {
+            ChunkingService.ChunkingResult chunked = chunkingService.chunk(text, documentId);
+            List<Document> documents = buildDocuments(documentId, metadata, chunked);
+            Set<String> newPointIds = documentPointIds(documents);
+            Optional<Set<String>> oldPointIds = pointsPort.findPointIds(documentId);
 
-        if (oldPointIds.isPresent()) {
-            // 先写新片段：写入失败时旧片段仍然可检索
-            requireWritable(progress, "写入新片段");
-            addWithRetry(documents, documentId, progress);
-            Set<String> stale = new HashSet<>(oldPointIds.get());
-            stale.removeAll(newPointIds);
-            if (!stale.isEmpty()) {
+            if (oldPointIds.isPresent()) {
+                // 先写新片段：写入失败时旧片段仍然可检索
+                requireWritable(progress, "写入新片段");
+                addWithRetry(documents, documentId, progress);
+                Set<String> stale = new HashSet<>(oldPointIds.get());
+                stale.removeAll(newPointIds);
+                if (!stale.isEmpty()) {
+                    requireWritable(progress, "删除旧片段");
+                    pointsPort.deletePoints(stale);
+                }
+            } else {
+                // 无法枚举旧 point id 时退回先删后写，避免新旧片段重复
                 requireWritable(progress, "删除旧片段");
-                pointsPort.deletePoints(stale);
+                vectorStore.delete(new FilterExpressionBuilder().eq("doc_id", documentId).build());
+                requireWritable(progress, "写入新片段");
+                addWithRetry(documents, documentId, progress);
             }
-        } else {
-            // 无法枚举旧 point id 时退回先删后写，避免新旧片段重复
-            requireWritable(progress, "删除旧片段");
-            vectorStore.delete(new FilterExpressionBuilder().eq("doc_id", documentId).build());
-            requireWritable(progress, "写入新片段");
-            addWithRetry(documents, documentId, progress);
+            log.info("文档已重切: docId={}, strategy={}, chunks={}, parents={}",
+                    documentId, chunkingService.strategy(), chunked.chunks().size(), chunked.parentCount());
+            return new RagService.IngestResult(documentId, chunked.chunks().size(), chunked.parentCount());
+        } finally {
+            activity.releaseServiceWrite(lease);
         }
-        log.info("文档已重切: docId={}, strategy={}, chunks={}, parents={}",
-                documentId, chunkingService.strategy(), chunked.chunks().size(), chunked.parentCount());
-        return new RagService.IngestResult(documentId, chunked.chunks().size(), chunked.parentCount());
     }
 
     /**

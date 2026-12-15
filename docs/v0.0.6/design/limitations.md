@@ -2,7 +2,7 @@
 title: v0.0.6 已知限制与风险
 status: draft
 version: 0.0.6
-updated: 2026-12-14
+updated: 2026-12-15
 owners: [zjk]
 template: docs/templates/design.md
 related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-retention.md]
@@ -65,7 +65,7 @@ related: [README.md, docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-re
 
 | # | 限制 | 触发条件 | 影响 | 缓解 |
 | --- | --- | --- | --- | --- |
-| W1 | 单篇写门控已下沉服务层（租约 + `ownerThread` 线程绑定）；残余：直接调用服务层内部 API（或门控前已进入的复合操作）仍可能与重建并发 | 重建/清理进行中经非 MCP 途径写入 | 归档与向量分叉 | 生产入口已门控（`service-write:*` 快速失败）；内部调用须自觉遵循活动锁纪律 |
+| W1 | 单篇写门控已下沉服务层（租约 + `ownerThread` 线程绑定），最低层写入口（`DocumentReindexer.reindex`、`RagRebuildRunner.reindexArchived`）自门控；残余仅限直接调用私有实现 | 重建/清理进行中经非 MCP 途径写入 | 归档与向量分叉 | 生产入口与内部写入口均已门控（`service-write:*` 快速失败，嵌套复用外层租约）；私有实现调用须自觉遵循活动锁纪律 |
 | W2 | ~~语义切分签名含 Embedding 模型名但不含 endpoint~~ **已解决**（endpoint 已入签名） | — | 换端点同样触发全量重切 | 模型名 / 端点分别经 `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` 单一来源配置 |
 | W3 | 看门狗硬超时后按宽限期强制释放任务锁 | 工作线程未在 join 超时内退出 | 旧线程可能尚未退出（写权限已撤销，栅栏在每次库变更前校验，已进入的写在途调用仍可能完成） | 宽限期按在途写超时取整；释放后旧任务不再获得新写权限，新任务可接管 |
 

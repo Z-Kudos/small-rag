@@ -306,6 +306,10 @@ public class DocumentArchive {
         Path path = fileFor(documentId);
         if (!Files.isRegularFile(path)) {
             log.warn("归档文档不存在，无法更新元数据: {}", documentId);
+            // 摘要索引里的陈旧条目必须移除并落盘：否则 TTL 每轮都会对同一个已消失的
+            // 文档重复判定过期，调用方也永远看不到它消失
+            index.remove(documentId);
+            index.flush();
             return false;
         }
         try {
@@ -472,9 +476,32 @@ public class DocumentArchive {
             }
             return document;
         } catch (Exception e) {
+            if (isIoFailure(e)) {
+                // 权限 / 磁盘等瞬时错误不能当成“损坏并跳过”：否则摘要索引会静默丢掉
+                // 这篇文档，TTL 与重建再也看不到它。向上抛出让 loaded 保持未置位并重试。
+                throw new IllegalStateException("读取归档文件失败: " + path, e);
+            }
             log.warn("跳过损坏的归档文件: {} ({})", path, e.toString());
             return null;
         }
+    }
+
+    /**
+     * 失败链上是否包含 {@link IOException}：区分“读不到”（可重试）与“内容损坏”（跳过）。
+     *
+     * <p>Jackson 3 的 IO 失败可能被包装成运行时异常，因此沿 cause 链判定，
+     * 而不是只看最外层类型。
+     */
+    private static boolean isIoFailure(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof IOException) {
+                return true;
+            }
+            if (cause.getCause() == cause) {
+                break;
+            }
+        }
+        return false;
     }
 
     private void write(ArchivedDocument document) {

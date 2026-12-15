@@ -27,6 +27,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -58,12 +59,14 @@ class RagRebuildRunnerTest {
     private VectorStore vectorStore;
     private RagProperties properties;
     private DocumentArchive archive;
+    private IndexActivityGuard guard;
 
     @BeforeEach
     void setUp() {
         vectorStore = mock(VectorStore.class);
         properties = new RagProperties();
         archive = mock(DocumentArchive.class);
+        guard = new IndexActivityGuard();
         when(archive.isEnabled()).thenReturn(true);
     }
 
@@ -71,16 +74,16 @@ class RagRebuildRunnerTest {
         return new ChunkingService(properties, mock(EmbeddingModel.class));
     }
 
-    private static RagRebuildRunner runner(VectorStore vectorStore, RagProperties properties,
+    private RagRebuildRunner runner(VectorStore vectorStore, RagProperties properties,
             DocumentArchive archive) {
         return runner(vectorStore, properties, archive, new FakeDocumentPointsPort());
     }
 
-    private static RagRebuildRunner runner(VectorStore vectorStore, RagProperties properties,
+    private RagRebuildRunner runner(VectorStore vectorStore, RagProperties properties,
             DocumentArchive archive, FakeDocumentPointsPort pointsPort) {
         DocumentReindexer reindexer = new DocumentReindexer(vectorStore, chunkingService(properties),
-                pointsPort, () -> "test-signature");
-        return new RagRebuildRunner(reindexer, archive, vectorStore, reindexer::currentSignature);
+                pointsPort, () -> "test-signature", guard);
+        return new RagRebuildRunner(reindexer, archive, vectorStore, reindexer::currentSignature, guard);
     }
 
     private static void stubArchive(DocumentArchive archive, ArchivedDocument... documents) {
@@ -528,6 +531,47 @@ class RagRebuildRunnerTest {
         assertThatThrownBy(() -> runner().reindexArchived(false, null))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("归档不可用");
+    }
+
+    @Test
+    void reindexArchivedIsRejectedWhenAnotherThreadHoldsActivityLock() throws Exception {
+        when(archive.listSummaries()).thenReturn(List.of());
+        IndexActivityGuard.Lease lease = guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        try {
+            Thread other = new Thread(() -> {
+                try {
+                    runner().reindexArchived(false, null);
+                } catch (Throwable e) {
+                    failure.set(e);
+                }
+            }, "direct-reindex-archived");
+            other.start();
+            other.join(5_000);
+        } finally {
+            guard.release(lease);
+        }
+
+        // 直接调用内部重建循环也不得绕过索引活动锁
+        assertThat(failure.get())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("索引活动进行中");
+    }
+
+    @Test
+    void reindexArchivedReusesLeaseHeldByCurrentThread() {
+        stubArchive(archive, archived("归档正文"));
+        IndexActivityGuard.Lease outer = guard.acquireServiceWrite("outer");
+        try {
+            RagService.RebuildResult result = runner().reindexArchived(false, null);
+
+            assertThat(result.succeeded()).isEqualTo(1);
+            // 嵌套写入不得替换或释放外层租约
+            assertThat(guard.owner()).contains("service-write:outer");
+            assertThat(guard.isHeldByCurrentThread()).isTrue();
+        } finally {
+            guard.releaseServiceWrite(outer);
+        }
     }
 
     @Test

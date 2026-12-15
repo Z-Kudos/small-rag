@@ -91,8 +91,8 @@ public class RagService {
         // 用构造参数（而非 this）生成签名 Supplier，避免构造期泄漏未完成的对象
         Supplier<String> signature = () -> ChunkingSignature.of(properties,
                 IndexNamespaces.of(properties, qdrantProperties));
-        this.documentReindexer = new DocumentReindexer(vectorStore, chunkingService, pointsPort, signature);
-        this.rebuildRunner = new RagRebuildRunner(documentReindexer, documentArchive, vectorStore, signature);
+        this.documentReindexer = new DocumentReindexer(vectorStore, chunkingService, pointsPort, signature, activity);
+        this.rebuildRunner = new RagRebuildRunner(documentReindexer, documentArchive, vectorStore, signature, activity);
     }
 
     /**

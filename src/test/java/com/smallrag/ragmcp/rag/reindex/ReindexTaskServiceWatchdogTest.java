@@ -103,6 +103,58 @@ class ReindexTaskServiceWatchdogTest extends ReindexTaskServiceTestSupport {
     }
 
     @Test
+    void hardTimeoutKeepsLockUntilCapturedWorkerExitsEvenAfterTerminalMemoryRelease()
+            throws Exception {
+        properties.getReindex().setStallTimeoutSeconds(1);
+        properties.getReindex().setHardTimeoutSeconds(2);
+        properties.getReindex().setCheckIntervalSeconds(1);
+        properties.getReindex().setJoinTimeoutSeconds(2);
+        // 宽限期取大值：join 超时后 lockReleaseAt 会一直保留，便于断言“没有提前释放”
+        properties.getReindex().setRecoveryGraceSeconds(30);
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
+
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch finishWorker = new CountDownLatch(1);
+        when(ragService.reindexArchived(anyBoolean(), any(), any())).thenAnswer(invocation -> {
+            ReindexListener listener = invocation.getArgument(1);
+            listener.onProgress(new ReindexProgress(
+                    ReindexProgress.Stage.REINDEXING, 1, 0, 0, 0, "doc-1", false));
+            started.countDown();
+            try {
+                Thread.sleep(60_000);
+            } catch (InterruptedException e) {
+                // 看门狗撤销并中断：先 markTerminal（落盘后会清空 worker 引用），
+                // 再模拟收尾工作在真正退出前继续存活
+                listener.onProgress(new ReindexProgress(
+                        ReindexProgress.Stage.COMPLETED, 1, 1, 1, 0, null, false));
+                while (finishWorker.getCount() > 0) {
+                    try {
+                        finishWorker.await(1, TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {
+                        // 收尾阶段忽略中断，保持线程存活
+                    }
+                }
+            }
+            return new RagService.RebuildResult(1, 1, 0, false);
+        });
+
+        service = newService();
+        ReindexTaskService.ReindexTaskView submitted = service.submit("reindex", false);
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+        try {
+            // 终态已落盘、worker 引用已被释放，但线程仍存活：join 超时后必须进入宽限期，
+            // 而不是把“引用为 null”当成线程已退出并提前释放任务锁
+            ReindexTaskService.ReindexTaskView revoked = awaitRevoked(submitted.taskId(), 8);
+            assertThat(revoked.status()).isEqualTo("failed");
+            assertThat(guard.owner()).isPresent();
+        } finally {
+            finishWorker.countDown();
+        }
+        awaitLeaseReleased(10);
+    }
+
+    @Test
     void revokeReleasesLockAfterGraceEvenIfWorkerIgnoresInterrupt() throws Exception {
         properties.getReindex().setStallTimeoutSeconds(1);
         properties.getReindex().setHardTimeoutSeconds(2);

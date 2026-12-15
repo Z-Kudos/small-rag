@@ -663,6 +663,10 @@ public class ReindexTaskService {
         if (!registry.isRunning(task.taskId)) {
             return;
         }
+        // 必须在 revoke 之前捕获：revoke 会中断 worker，worker 可能很快进入终态并在
+        // 落盘后由 releaseTerminalMemory 清空 worker 引用；之后再读会把“引用已清空”
+        // 误当成“线程已退出”，跳过对存活线程的 join 判断而提前释放任务锁。
+        Thread worker = task.workerThread();
         String reason = "看门狗：连续 " + idleSeconds + " 秒无进度，已强制终止";
         if (!task.revoke(reason)) {
             return;
@@ -672,7 +676,7 @@ public class ReindexTaskService {
 
         long joinMs = TimeUnit.SECONDS.toMillis(Math.max(1, config.getJoinTimeoutSeconds()));
         try {
-            watchdog.schedule(() -> releaseAfterJoinTimeout(task, config), joinMs,
+            watchdog.schedule(() -> releaseAfterJoinTimeout(task, config, worker), joinMs,
                     TimeUnit.MILLISECONDS);
         } catch (RejectedExecutionException e) {
             // 调度器已关停（关停窗口）：不再等待，直接按宽限期兜底
@@ -685,10 +689,11 @@ public class ReindexTaskService {
      *
      * @param task   已撤销的任务
      * @param config 看门狗配置
+     * @param worker 撤销前捕获的 worker 线程引用；null 表示任务本就没有 worker
      */
-    private void releaseAfterJoinTimeout(ReindexTask task, RagProperties.Reindex config) {
+    private void releaseAfterJoinTimeout(ReindexTask task, RagProperties.Reindex config,
+            Thread worker) {
         try {
-            Thread worker = task.workerThread();
             // 等待 worker 线程真实退出（终态可能先于孤儿清理等收尾工作置位，不能以终态代替线程退出）
             boolean exited = worker == null ? task.awaitTerminal(1) : !worker.isAlive();
             if (exited) {

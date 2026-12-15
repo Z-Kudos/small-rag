@@ -33,13 +33,15 @@ class RagRebuildRunner {
     private final DocumentArchive documentArchive;
     private final VectorStore vectorStore;
     private final Supplier<String> signature;
+    private final IndexActivityGuard activity;
 
     RagRebuildRunner(DocumentReindexer reindexer, DocumentArchive documentArchive,
-            VectorStore vectorStore, Supplier<String> signature) {
+            VectorStore vectorStore, Supplier<String> signature, IndexActivityGuard activity) {
         this.reindexer = reindexer;
         this.documentArchive = documentArchive;
         this.vectorStore = vectorStore;
         this.signature = signature;
+        this.activity = activity;
     }
 
     /**
@@ -74,6 +76,9 @@ class RagRebuildRunner {
      *
      * <p>重启续接时使用：不重新清空，只补做上次未完成的文档。
      *
+     * <p>本方法是重建循环的最低层入口，自行获取索引活动租约：直接调用内部 API 也不能
+     * 绕过与单篇写入 / 目录导入 / TTL 的互斥；调用线程已持有租约时嵌套复用。
+     *
      * @param clearFirst      是否先清空当前集合中由本服务写入的片段
      * @param listener        进度回调；为 null 时忽略
      * @param skipDocumentIds 已完成、应跳过的文档 id；{@code clearFirst=true} 时忽略
@@ -81,54 +86,59 @@ class RagRebuildRunner {
      */
     RagService.RebuildResult reindexArchived(boolean clearFirst, ReindexListener listener,
             Set<String> skipDocumentIds) {
-        if (!documentArchive.isEnabled()) {
-            throw new IllegalStateException("原始文档归档不可用，无法执行该管理操作");
-        }
-        ReindexListener progress = listener == null ? ReindexListener.NOOP : listener;
-        Set<String> skip = skipDocumentIds == null ? Set.of() : Set.copyOf(skipDocumentIds);
-        if (clearFirst && !skip.isEmpty()) {
-            // 清空后不存在“已完成”文档：继续跳过会让被清掉的向量永久缺失却计入成功
-            log.warn("clearFirst=true 时忽略 skipDocumentIds: ignored={}", skip.size());
-            skip = Set.of();
-        }
-
-        if (progress.isCancelled()) {
-            progress.onProgress(new ReindexProgress(
-                    ReindexProgress.Stage.CANCELLED, 0, 0, 0, 0, null, false));
-            return new RagService.RebuildResult(0, 0, 0, false);
-        }
-
-        if (documentArchive.listSummaries().isEmpty()) {
-            if (clearFirst) {
-                throw new IllegalStateException("没有归档文档，拒绝清空向量库");
+        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("reindex-archived");
+        try {
+            if (!documentArchive.isEnabled()) {
+                throw new IllegalStateException("原始文档归档不可用，无法执行该管理操作");
             }
-            progress.onProgress(new ReindexProgress(
-                    ReindexProgress.Stage.COMPLETED, 0, 0, 0, 0, null, false));
-            return new RagService.RebuildResult(0, 0, 0, false);
-        }
+            ReindexListener progress = listener == null ? ReindexListener.NOOP : listener;
+            Set<String> skip = skipDocumentIds == null ? Set.of() : Set.copyOf(skipDocumentIds);
+            if (clearFirst && !skip.isEmpty()) {
+                // 清空后不存在“已完成”文档：继续跳过会让被清掉的向量永久缺失却计入成功
+                log.warn("clearFirst=true 时忽略 skipDocumentIds: ignored={}", skip.size());
+                skip = Set.of();
+            }
 
-        if (clearFirst) {
-            if (!clearVectors(progress)) {
-                progress.onProgress(cancelledProgress(0, 0, 0, 0));
+            if (progress.isCancelled()) {
+                progress.onProgress(new ReindexProgress(
+                        ReindexProgress.Stage.CANCELLED, 0, 0, 0, 0, null, false));
                 return new RagService.RebuildResult(0, 0, 0, false);
             }
-            // 清空后先把全部签名置空：任务中断/失败/被撤销或进程重启时，未重处理的文档
-            // 仍会被启动自愈重切，而不是因旧签名被判为已最新而永久缺向量（审计 F-9-1）
-            documentArchive.invalidateAllSignatures();
-        }
 
-        List<ArchivedDocumentSummary> documents = documentArchive.listSummaries();
-        int total = documents.size();
-        if (total == 0) {
-            if (clearFirst) {
-                // 预检时归档非空，清空向量库后却读不到文档：任务不能假装 COMPLETED
-                throw new IllegalStateException("清空向量库后归档列表为空，拒绝报告重建完成");
+            if (documentArchive.listSummaries().isEmpty()) {
+                if (clearFirst) {
+                    throw new IllegalStateException("没有归档文档，拒绝清空向量库");
+                }
+                progress.onProgress(new ReindexProgress(
+                        ReindexProgress.Stage.COMPLETED, 0, 0, 0, 0, null, false));
+                return new RagService.RebuildResult(0, 0, 0, false);
             }
-            progress.onProgress(new ReindexProgress(
-                    ReindexProgress.Stage.COMPLETED, 0, 0, 0, 0, null, false));
-            return new RagService.RebuildResult(0, 0, 0, false);
+
+            if (clearFirst) {
+                if (!clearVectors(progress)) {
+                    progress.onProgress(cancelledProgress(0, 0, 0, 0));
+                    return new RagService.RebuildResult(0, 0, 0, false);
+                }
+                // 清空后先把全部签名置空：任务中断/失败/被撤销或进程重启时，未重处理的文档
+                // 仍会被启动自愈重切，而不是因旧签名被判为已最新而永久缺向量（审计 F-9-1）
+                documentArchive.invalidateAllSignatures();
+            }
+
+            List<ArchivedDocumentSummary> documents = documentArchive.listSummaries();
+            int total = documents.size();
+            if (total == 0) {
+                if (clearFirst) {
+                    // 预检时归档非空，清空向量库后却读不到文档：任务不能假装 COMPLETED
+                    throw new IllegalStateException("清空向量库后归档列表为空，拒绝报告重建完成");
+                }
+                progress.onProgress(new ReindexProgress(
+                        ReindexProgress.Stage.COMPLETED, 0, 0, 0, 0, null, false));
+                return new RagService.RebuildResult(0, 0, 0, false);
+            }
+            return reindexDocuments(documents, skip, signature.get(), progress);
+        } finally {
+            activity.releaseServiceWrite(lease);
         }
-        return reindexDocuments(documents, skip, signature.get(), progress);
     }
 
     /**

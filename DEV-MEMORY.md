@@ -2,7 +2,7 @@
 title: DEV-MEMORY
 status: done
 version: 0.0.6
-updated: 2026-12-14
+updated: 2026-12-15
 owners: [zjk]
 related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 ---
@@ -151,12 +151,13 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - v0.0.6 全量审计已完成（2026-12-11，分支 `feature/v0.0.6-audit-verification`，未合并/未打 tag）：61 主代码 + 39 测试文件逐文件精读（8 组子代理 + 主代理复核），修复 Batch A–H（MCP 坏 JSON/NPE、配置 fail-fast、category 大小写、重试栅栏、TTL/归档指纹、force 透传、CI 版本提取等）；单测 206→268 全绿。真实验证：`mvn test`/`clean package`、container-it 3/3（Podman）、JVM 双形态冒烟（SQLite + Qdrant，均 + Ollama）16 项断言全过、tools/list 23 实测、语义校准实测。证据与结论见 [`docs/v0.0.6/design/audit-verification.md`](docs/v0.0.6/design/audit-verification.md) §10 与 [`docs/v0.0.6/plan.md`](docs/v0.0.6/plan.md) §7。
 - 未完成：CI/CD 平台侧实测（GitHub/Gitee 凭据与 Registry 未提供，工作流仅本地 YAML/脚本校验）。all-in-one 镜像已构建成功（`-DLLAMA_USE_PREBUILT_UI=OFF` 修复首轮 UI 资产失败）且默认形态容器冒烟全过；其余三形态在容器内未逐项执行（应用侧已由 JVM 双形态冒烟覆盖），镜像快照不含最后的并发 resume 修复（`30fc6e2`，已有单测覆盖）。
 - 延期项（已记录，不阻塞当前版本）：Gitee token 传递方式、时序敏感测试容忍。
-- 残余风险（第六轮列出，仍有效）：W1 服务层门控对直接调用内部 API 仍可绕过；CH1 Chat 会话历史仅内存（重启即失）；Chat 熔断慢调用阈值 60s 是 `application.yml` 的运营选择（除慢调用阈值外与 query-breaker 同值）；`doSync` 墓碑：基于更早快照的并发同步若在 `save` 之后落盘仍可能覆盖墓碑（代码注释已记录）；`markMetadata` 在归档禁用 / 归档文件缺失时是 no-op（只告警，TTL 下一轮可能重复计数）；看门狗宽限期强制释放任务锁后、旧 worker 真正退出前仍有在途写窗口（写权限已撤销，栅栏在每次库变更前校验）；watcher 在源根重建后不自动恢复（依赖定时扫描）。
+- 残余风险（第六轮列出，T1 批次后更新）：CH1 Chat 会话历史仅内存（重启即失）；Chat 熔断慢调用阈值 60s 是 `application.yml` 的运营选择（除慢调用阈值外与 query-breaker 同值）；看门狗宽限期强制释放任务锁后、旧 worker 真正退出前仍有在途写窗口（写权限已撤销，栅栏在每次库变更前校验）；watcher 在源根重建后不自动恢复（依赖定时扫描）。
 - 已收口：门控下沉服务层（含 `cleanupOrphans` / `reindexAll` / `rebuild`）、签名含 endpoint 与 canonical 转义、`QDRANT_IMAGE` digest 钉版、租约令牌 ABA、切分/检索去二次方、增补平面权重、归档运行期降级、检查点节流与自适应间隔、归档摘要索引批量落盘（摘要含切分签名缓存）、Qdrant `doc_id`/`parent_id`/`heading_path` payload 索引、trim 竞态（先标记后删、失败回滚）、`markMetadata` 返回布尔并由 TTL 清理告警、compose 透传 Chat 会话/熔断旋钮。
 - 第五轮已收口：`releaseRunning` CAS 与 `abandon()` 返回值、cancel/resume 竞争、trim 有界、关停快照保留已完成集合、`stateUnreadable` 与后台重载、空根判定、`findPointIds` 双后端契约、`rag_delete` 回执 `documentExisted`、`ArchiveSummaryIndex` 抽取、删除 `WriteGate`、`DocumentReindexer` 抽取、`TaskSnapshotWriter` / `TaskWorkerHandle` 拆分、payload 索引扩到六字段、图边去重、SQLite 阈值语义对齐、`rag_retention_status.lastRun` 失败报告、`MAX_FETCH_TOPK` 约束调用方 topK、snippet 先归一化后截断并保代理对。
 - 第六轮已收口：归档删除失败语义（保留文档、签名复位、`deleted=false`）、TagService 全程写租约、`ArchiveSummaryIndex` 重建成功后才置 loaded、有效切分配置单一来源、连续标题祖先文本进向量、关停快照优先级与 resume/shutdown 互斥、规范 canonical UUID 校验、SQLite 查询维度显式报错与大写 UUID 规范化、`ParentPoint.vector()` 防御性拷贝、`MetadataValues` 数值归一、`QdrantScrolls` 分页防环、`OpenAiHttpTimeouts` 与 `TextTruncation` 单一来源、`Exceptions` 根因消息、watcher 关停竞态与文档化限制、Qdrant 镜像 digest 单一来源 `docker/qdrant-image.txt`、签名 r7 一次全量重切。
 - 第七轮已收口：双向量库开关一致性启动校验、`rag_chat` 熔断中文提示、编辑跨度歧义拒绝、归档不可读抛错且不清索引、rebuild 清空后批量失效签名、符号链接源根按真实目录扫描、`SmallRagApplicationTest` 不连真实 Qdrant、切分句界/缩写/撇号/增补平面宽区（签名 r8 一次全量重切）、SQLite schema 版本化与 `heading_path` 表达式索引、Qdrant 分页成环报错与 numeric point id 回退、重建单调时钟/终态重试/关停守卫/ABORTED→failed、空白 question/query 明确拒绝、归档条目语义校验与显式 reload、链接规范化与图歧义告警、标签格式差异不重切、dryRun 不覆盖真实清理报告、空源根保留墓碑。
-- 第七轮残余风险（收口后仍存在）：`readDocument` 仍把瞬时 IO 失败当损坏文件且指纹随索引落盘（该文档摘要可能长期缺失）；归档目录整体消失时仍按空目录重建索引；重叠回退对“跨越边界的更早重复文本”仍有残余歧义；`rag_graph_export` 仍全量物化建图（大库 OOM 风险）；超时旧快照可能晚到覆盖（按更旧检查点幂等续接，已接受）；`SemanticTextChunker` 职责拆分、`ChunkGraph`/`RagProperties` 大类拆分与 `DocumentPointsPort` 投影/分页未做（高 churn）；看门狗时序测试仍依赖有界墙钟轮询。
+- 第七轮残余风险（T1 后仍存在）：归档目录整体消失时仍按空目录重建索引；重叠回退对“跨越边界的更早重复文本”仍有残余歧义；`rag_graph_export` 仍全量物化建图（大库 OOM 风险）；超时旧快照可能晚到覆盖（按更旧检查点幂等续接，已接受）；`SemanticTextChunker` 职责拆分、`ChunkGraph`/`RagProperties` 大类拆分与 `DocumentPointsPort` 投影/分页未做（高 churn）；看门狗时序测试仍依赖有界墙钟轮询。
+- 残余风险修复 T1 已收口：最低层写入口自门控（`DocumentReindexer.reindex` / `RagRebuildRunner.reindexArchived`，嵌套复用持有租约）；看门狗在 `revoke` 前捕获 worker 引用（`releaseTerminalMemory` 清空引用不再导致提前释放任务锁）；`markMetadata` 缺归档文件时移除摘要并落盘（归档禁用时仍是 no-op）；`readDocument` 区分瞬时 IO（抛错、`loaded` 不置位可重试）与损坏 JSON（跳过）；`doSync` 保存前在 `stateStore` 监视器内合并并发墓碑（`persistState`，已有回归用例）。
 - 可选 Chat 遗留（已记录）：会话历史仅内存，重启即失（无持久化）；Chat 端点/模型不参与 `ChunkingSignature`（与切分无关）；端点独立无回退，切换 Chat 模型只需改 `CHAT_MODEL` 并重启。
 - 需要多副本时使用 `~/Projects/cloud-rag`。
 - **不做镜像体积优化**：`jlink` 定制运行时、删 `/qdrant/static`、排除 QUIC native 等一律不实施。

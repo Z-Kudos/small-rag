@@ -897,7 +897,8 @@ class RagServiceTest {
     @Test
     void emptyChunkingResultReportsChunkingCauseInsteadOfBlankText() {
         DocumentReindexer reindexer = new DocumentReindexer(mock(VectorStore.class),
-                chunkingService(new RagProperties()), new FakeDocumentPointsPort(), () -> "sig");
+                chunkingService(new RagProperties()), new FakeDocumentPointsPort(), () -> "sig",
+                new IndexActivityGuard());
 
         // 文本已通过 requireText：切分结果为空是切分器/配置问题，不能再报“text 不能为空”
         assertThatThrownBy(() -> reindexer.buildDocuments(UUID.randomUUID().toString(), Map.of(),

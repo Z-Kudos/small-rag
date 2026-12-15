@@ -8,6 +8,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
@@ -207,10 +208,26 @@ class DocumentArchiveTest {
         DocumentArchive archive = archive();
         String documentId = "dddddddd-dddd-dddd-dddd-dddddddddddd";
 
-        // 归档文件不存在：保留告警 no-op，但返回值让调用方可观察失败
+        // 归档文件不存在：保留告警，但返回值让调用方可观察失败
         assertThat(archive.markMetadata(documentId, "_retention_vectors_deleted_at",
                 "2026-12-12T00:00:00Z")).isFalse();
         assertThat(archive.find(documentId)).isEmpty();
+    }
+
+    @Test
+    void markMetadataRemovesMissingFileFromPersistedSummaryIndex() throws Exception {
+        DocumentArchive archive = archive();
+        String documentId = "dededede-dede-4ede-8ede-dededededede";
+        archive.save(documentId, "原文", Map.of(), "sig-1");
+        archive.flush();
+        Files.deleteIfExists(tempDir.resolve("documents").resolve(documentId + ".json"));
+
+        assertThat(archive.markMetadata(documentId, "_retention_vectors_deleted_at",
+                "2026-12-12T00:00:00Z")).isFalse();
+
+        // 陈旧摘要必须移除并落盘：否则 TTL 每轮都会对同一个已消失的文档重复计数
+        assertThat(archive.listSummaries()).isEmpty();
+        assertThat(archive().listSummaries()).isEmpty();
     }
 
     @Test
@@ -400,6 +417,44 @@ class DocumentArchiveTest {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    @Test
+    void unreadableDocumentFileFailsIndexLoadWithoutRewritingIndex() throws Exception {
+        DocumentArchive archive = archive();
+        String documentId = "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1";
+        archive.save(documentId, "不可丢的归档原文", Map.of(), "sig-1");
+        archive.flush();
+        Path documents = tempDir.resolve("documents");
+        Path file = documents.resolve(documentId + ".json");
+        Path indexFile = documents.resolve(".archive").resolve("index.json");
+        String persistedBefore = Files.readString(indexFile);
+
+        // 新实例：摘要索引尚未加载；指纹变化迫使它从原文重建
+        DocumentArchive reopened = archive();
+        Set<PosixFilePermission> original = Files.getPosixFilePermissions(file);
+        try {
+            Files.setLastModifiedTime(file, FileTime.fromMillis(
+                    Files.getLastModifiedTime(file).toMillis() + 2_000));
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("---------"));
+            Assumptions.assumeFalse(Files.isReadable(file), "当前用户仍可读（如 root），跳过");
+
+            // 权限 / 磁盘等瞬时 IO 失败必须显式报错，让 loaded 保持未置位以便重试；
+            // 不能像损坏 JSON 那样静默跳过并把文件从索引里丢掉
+            assertThatThrownBy(reopened::listSummaries)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining(file.toString());
+            // 失败不得把索引改写为空：磁盘索引保持原样
+            assertThat(Files.readString(indexFile)).isEqualTo(persistedBefore);
+        } finally {
+            Files.setPosixFilePermissions(file, original);
+        }
+
+        // loaded 未被置位：权限恢复后同一实例重试成功
+        assertThat(reopened.listSummaries())
+                .singleElement()
+                .extracting(ArchivedDocumentSummary::documentId)
+                .isEqualTo(documentId);
     }
 
     @Test
