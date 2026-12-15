@@ -61,6 +61,25 @@ class ReindexTaskServiceRecoveryTest extends ReindexTaskServiceTestSupport {
     }
 
     @Test
+    void beginResumeRefusesRevokedOrCancelledTask() {
+        ReindexTask cancelled = new ReindexTask("task-cancel", "reindex", 0, guard,
+                new ReindexStateStore(stateBackend), ignored -> {
+                });
+        cancelled.markInterrupted();
+        cancelled.requestCancel();
+        // 取消是单向意图：续接不得静默清除
+        assertThat(cancelled.beginResume()).isNull();
+
+        ReindexTask revoked = new ReindexTask("task-revoke", "reindex", 0, guard,
+                new ReindexStateStore(stateBackend), ignored -> {
+                });
+        revoked.markInterrupted();
+        assertThat(revoked.revoke("hard timeout")).isTrue();
+        // 撤销写权限后不得借续接重新获得写资格
+        assertThat(revoked.beginResume()).isNull();
+    }
+
+    @Test
     void restoresRevokedTaskAsFailed() {
         String taskId = UUID.randomUUID().toString();
         stateBackend.save(new ReindexStateStore.PersistedTask(
@@ -228,6 +247,8 @@ class ReindexTaskServiceRecoveryTest extends ReindexTaskServiceTestSupport {
     @Test
     void unreadableStateRejectsOperationsUntilReloadSucceeds() {
         String taskId = UUID.randomUUID().toString();
+        // 本用例只验证“不可读 → 拒绝操作 → 恢复可读”，自动续接由下一个用例覆盖
+        properties.getReindex().setResumeOnStartup(false);
         FlakyLoadReindexStateBackend backend = new FlakyLoadReindexStateBackend();
         backend.save(new ReindexStateStore.PersistedTask(
                 view(taskId, "reindex", "reindexing", 2, 1, 1, 0, "doc-1", null),
@@ -260,5 +281,27 @@ class ReindexTaskServiceRecoveryTest extends ReindexTaskServiceTestSupport {
         assertThat(service.hasRecoveredTask()).isTrue();
         service.cancel(taskId);
         assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("cancelled");
+    }
+
+    @Test
+    void successfulReloadAfterUnreadableStateAutoResumesPendingTask() {
+        String taskId = UUID.randomUUID().toString();
+        FlakyLoadReindexStateBackend backend = new FlakyLoadReindexStateBackend();
+        backend.save(new ReindexStateStore.PersistedTask(
+                view(taskId, "reindex", "reindexing", 2, 1, 1, 0, "doc-1", null),
+                false, Set.of("doc-1")));
+        when(archive.isEnabled()).thenReturn(true);
+
+        service = new ReindexTaskService(ragService, archive, properties, qdrantProperties,
+                new ReindexStateStore(backend), guard);
+
+        // 启动时状态不可读：ApplicationReady 的自动续接没有机会执行
+        assertThat(service.hasRecoveredTask()).isTrue();
+
+        backend.recover();
+        service.reloadStateIfUnreadable();
+
+        // 恢复可读后补一次自动续接（resumeOnStartup 默认 true），不再停在 interrupted
+        assertThat(service.status(taskId).orElseThrow().status()).isNotEqualTo("interrupted");
     }
 }

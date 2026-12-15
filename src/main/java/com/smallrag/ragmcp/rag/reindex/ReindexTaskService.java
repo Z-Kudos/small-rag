@@ -162,6 +162,17 @@ public class ReindexTaskService {
             restoreTasks(stateStore.loadAllOrThrow());
             stateUnreadable = false;
             log.warn("重建任务状态已恢复可读，任务操作解除限制");
+            // 启动时不可读会让 ApplicationReadyEvent 的自动续接直接返回；恢复后在此补一次，
+            // 否则任务停在 interrupted 并长期占用活动锁，启动自动重切也已跳过
+            ReindexTask task = pendingRecoveredTask;
+            if (task != null && properties.getReindex().isResumeOnStartup()) {
+                try {
+                    resume(task.taskId);
+                } catch (Exception e) {
+                    log.error("状态恢复后自动续接失败，可手动 rag_task_resume 或 rag_task_cancel: "
+                            + "taskId={}, 原因={}", task.taskId, e.toString());
+                }
+            }
         } catch (Exception e) {
             log.warn("重建任务状态仍不可读，{} 秒后重试: {}", STATE_RELOAD_INTERVAL_SECONDS,
                     e.toString());
@@ -780,11 +791,19 @@ public class ReindexTaskService {
             // 等待期间任务可能已转终态：completed 快照优先，不得覆盖为 interrupted（否则重启会错误续接）；
             // 被关停中断导致的 failed/aborted 已按 interrupted 视图落盘，同样保持可续接
             if (task.persistInterruptedIfNotTerminal()) {
-                log.warn("服务关闭：重建任务已保存为 interrupted，重启后自动续接: taskId={}",
-                        task.taskId);
+                if (properties.getReindex().isResumeOnStartup()) {
+                    log.warn("服务关闭：重建任务已保存为 interrupted，重启后自动续接: taskId={}",
+                            task.taskId);
+                } else {
+                    log.warn("服务关闭：重建任务已保存为 interrupted，resume-on-startup=false，"
+                            + "重启后需手动 rag_task_resume: taskId={}", task.taskId);
+                }
             } else if (task.isSuspendedForRestart() && !ReindexTask.STATUS_COMPLETED.equals(task.snapshot().status())) {
                 log.warn("服务关闭：worker 因中断进入 {} 终态，已保留可续接的 interrupted 快照: taskId={}",
                         task.snapshot().status(), task.taskId);
+            } else if (!task.isTerminal()) {
+                log.warn("服务关闭：保存 interrupted 快照失败，重启后按更旧检查点恢复（续接幂等）: taskId={}",
+                        task.taskId);
             } else {
                 log.info("服务关闭：重建任务已进入终态，保留终态快照: taskId={}, status={}",
                         task.taskId, task.snapshot().status());

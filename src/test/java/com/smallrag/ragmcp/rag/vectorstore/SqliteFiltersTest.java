@@ -136,6 +136,19 @@ class SqliteFiltersTest {
     }
 
     @Test
+    void numericLookingStringsStayExactStringsLikeQdrantKeywordMatch() {
+        Filter.Expression eq = new FilterExpressionBuilder().eq("doc_id", "0123").build();
+
+        // Qdrant 的 keyword 匹配是精确字符串：不得把 "0123" 当数字命中 123
+        assertThat(SqliteFilters.matches(eq, Map.of("doc_id", 123))).isFalse();
+        assertThat(SqliteFilters.matches(eq, Map.of("doc_id", "0123"))).isTrue();
+        assertThat(SqliteFilters.matches(eq, Map.of("doc_id", "123"))).isFalse();
+        // 指数形式同理
+        assertThat(SqliteFilters.matches(new FilterExpressionBuilder().eq("doc_id", "1e3").build(),
+                Map.of("doc_id", 1000))).isFalse();
+    }
+
+    @Test
     void ninOnArrayFieldIsTrueOnlyWhenNoElementMatches() {
         Filter.Expression expression = new FilterExpressionBuilder().nin("tags", "rag").build();
 

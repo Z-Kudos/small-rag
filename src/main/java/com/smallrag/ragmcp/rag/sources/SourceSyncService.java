@@ -57,8 +57,8 @@ import java.util.concurrent.TimeUnit;
  *   <li>定时扫描（{@code scan-interval-seconds}，{@code <= 0} 关闭）；</li>
  *   <li>文件系统 watcher（{@code watch-enabled}，带防抖）；</li>
  *   <li>MCP {@code rag_sync_sources} 异步触发，{@code rag_sync_status} 轮询；</li>
- *   <li>{@code max-files-per-scan} 限制单轮工作量（{@code force=true} 的手动全量同步不受该限制，
- *       只影响指纹判断）；{@code max-file-bytes} 始终生效。</li>
+ *   <li>{@code max-files-per-scan} 限制单轮工作量（{@code force=true} 的手动全量同步同时忽略
+ *       指纹与单轮上限）；{@code max-file-bytes} 始终生效。</li>
  * </ul>
  *
  * <p>增量判断：先比 mtime + size，再比 SHA-256；只有内容变化才重新切分。
@@ -257,22 +257,23 @@ public class SourceSyncService {
      * 目录导入未启用（无源目录）时直接返回：普通删除的文档没有源状态，也不需要墓碑。
      *
      * @param documentId 文档 id
+     * @return 墓碑已写入（或无需墓碑）时为 true；状态不可写、找不到源文件等失败为 false，
+     *         调用方据此如实填写回执而不是假定成功
      */
-    public void removeFromState(String documentId) {
+    public boolean removeFromState(String documentId) {
         if (documentId == null || documentId.isBlank()) {
-            return;
+            return false;
         }
         if (!isEnabled()) {
             // 未配置目录导入时不存在源状态/源文件，普通删除无需墓碑
             log.debug("目录导入未启用，跳过墓碑记录: docId={}", documentId);
-            return;
+            return true;
         }
         try {
             // 先判断状态是否存在：缺失分支要扫描目录并计算哈希，必须在锁外执行，
             // 否则大目录/大文件会冻结同步的状态读写
             if (!stateStore.load().present()) {
-                removeFromStateWithoutState(documentId);
-                return;
+                return removeFromStateWithoutState(documentId);
             }
             boolean stateVanished = false;
             synchronized (stateStore) {
@@ -298,7 +299,7 @@ public class SourceSyncService {
                     if (matched == null) {
                         // 没有对应文件条目就无法写墓碑：下一轮可能被重新导入，至少留下可排查的告警
                         log.warn("状态中找不到该文档，无法留下墓碑: docId={}", documentId);
-                        return;
+                        return false;
                     }
                     files.remove(matchedKey);
                     ignored.put(matchedKey, new SourceStateStore.IgnoredFile(
@@ -309,20 +310,23 @@ public class SourceSyncService {
             }
             if (stateVanished) {
                 // 状态在两次读取之间消失：退回无状态路径，锁外扫描反查指纹
-                removeFromStateWithoutState(documentId);
-                return;
+                return removeFromStateWithoutState(documentId);
             }
             log.info("已为手动删除的导入文档留下墓碑: docId={}", documentId);
+            return true;
         } catch (Exception e) {
             log.warn("从目录导入状态移除文档失败: docId={}, 原因={}", documentId, e.toString());
+            return false;
         }
     }
 
     /**
      * 状态文件缺失时的墓碑：扫描已配置源根，按 {@link #documentIdFor} 反查文档对应的源文件，
      * 命中即以其当前指纹写入新状态；找不到只告警（不阻断手动删除）。
+     *
+     * @return 墓碑是否已写入
      */
-    private void removeFromStateWithoutState(String documentId) {
+    private boolean removeFromStateWithoutState(String documentId) {
         RagProperties.Sources sources = properties.getSources();
         // 与拆分前一致：只扫描存在的目录，缺失的根目录静默跳过（不产生扫描告警）
         List<SourceScanner.Root> roots = SourceScanner.resolveRoots(sources).stream()
@@ -366,14 +370,16 @@ public class SourceSyncService {
                 }
                 log.info("目录导入状态缺失，已按源文件指纹留下墓碑: docId={}, file={}",
                         documentId, candidate.file());
+                return true;
             } catch (Exception e) {
                 log.warn("目录导入状态缺失且读取源文件失败，无法留下墓碑: docId={}, file={}, 原因={}",
                         documentId, candidate.file(), e.toString());
+                return false;
             }
-            return;
         }
         log.warn("目录导入状态缺失，未在已配置源目录中找到文档对应的源文件，无法留下墓碑: docId={}",
                 documentId);
+        return false;
     }
 
     /**
@@ -527,8 +533,9 @@ public class SourceSyncService {
         int limit = force ? 0 : Math.max(0, sources.getMaxFilesPerScan());
 
         for (SourceScanner.Candidate candidate : candidates) {
-            if (!activity.isHeldBy(ACTIVITY_LABEL)) {
-                // 进程内活动锁已被释放/接管（看门狗撤销或关停）时立即停止，避免双写
+            if (!activity.isHeldByCurrentThread()) {
+                // 不只是“同名租约存在”：本线程的租约必须仍是现役持有者。
+                // 被强制释放后即使另一个 sources 租约接管，也必须立即停止，避免双写。
                 throw new IllegalStateException("索引活动锁已丢失，停止目录导入");
             }
             if (limit > 0 && processed >= limit) {
@@ -934,7 +941,7 @@ public class SourceSyncService {
      * 异步触发结果。
      *
      * @param accepted 是否受理
-     * @param runId    运行 id（用于日志关联）
+     * @param runId    本次触发 id（受理日志与回执可见；扫描进度日志不带它）
      * @param message  说明
      */
     public record Accepted(boolean accepted, String runId, String message) {

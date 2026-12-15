@@ -24,7 +24,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Qdrant 实现的 {@link ChunkCatalog}：scroll 全部 point 或带 payload 过滤读出 chunk。
@@ -60,10 +59,10 @@ public class QdrantChunkCatalog implements ChunkCatalog {
         }
         long timeout = Math.max(1L, properties.getRequestTimeoutMs());
         try {
-            List<RetrievedPoint> points = client.retrieveAsync(
+            List<RetrievedPoint> points = QdrantFutures.await(client.retrieveAsync(
                     properties.getCollectionName(),
                     List.of(PointId.newBuilder().setUuid(uuid.get().toString()).build()),
-                    true, false, null).get(timeout, TimeUnit.MILLISECONDS);
+                    true, false, null), timeout);
             if (points == null || points.isEmpty()) {
                 return Optional.empty();
             }
@@ -124,7 +123,7 @@ public class QdrantChunkCatalog implements ChunkCatalog {
         }
         try {
             boolean completed = QdrantScrolls.paginate(base.build(),
-                    request -> client.scrollAsync(request).get(timeout, TimeUnit.MILLISECONDS),
+                    request -> QdrantFutures.await(client.scrollAsync(request), timeout),
                     response -> {
                         for (RetrievedPoint point : response.getResultList()) {
                             ChunkSummary summary = toSummary(point);

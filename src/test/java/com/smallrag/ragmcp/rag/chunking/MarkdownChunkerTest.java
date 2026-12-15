@@ -85,7 +85,7 @@ class MarkdownChunkerTest {
         assertThat(chunks).hasSize(1);
         assertThat(chunks.get(0).metadata())
                 .containsEntry("markdown_block_types", "heading,callout")
-                .containsEntry("wikilinks", "另一篇笔记");
+                .containsEntry("wikilinks", List.of("另一篇笔记"));
         assertThat(chunks.get(0).text()).contains("[[另一篇笔记|别名]]");
     }
 
@@ -428,9 +428,8 @@ class MarkdownChunkerTest {
                 "# 笔记\n\n`[[代码内]]` 与 [[真实]]。", 500, 0, " > ", Map.of());
 
         assertThat(chunks).isNotEmpty()
-                .allSatisfy(chunk -> assertThat(
-                        String.valueOf(chunk.metadata().getOrDefault("wikilinks", "")))
-                        .isEqualTo("真实"));
+                .allSatisfy(chunk -> assertThat(chunk.metadata().get("wikilinks"))
+                        .isEqualTo(List.of("真实")));
     }
 
     @Test

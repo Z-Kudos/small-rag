@@ -218,7 +218,14 @@ public class RagService {
                             documentId, cleanupError.toString());
                 }
                 if (cleaned) {
-                    documentArchive.delete(documentId);
+                    try {
+                        documentArchive.delete(documentId);
+                    } catch (RuntimeException archiveError) {
+                        // 归档删除失败不能覆盖真正的入库失败：保留原异常并附带 suppressed
+                        e.addSuppressed(archiveError);
+                        log.warn("入库失败后删除归档失败（原异常优先）: docId={}, 原因={}",
+                                documentId, archiveError.toString());
+                    }
                 } else {
                     log.warn("保留归档以便启动自愈对账: docId={}", documentId);
                 }

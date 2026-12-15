@@ -18,6 +18,7 @@ import io.qdrant.client.grpc.Points;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import java.net.ConnectException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -379,14 +380,17 @@ class QdrantConfigTest {
         QdrantProperties properties = new QdrantProperties();
         properties.setInitTimeoutMs(1);
         // 永不完成的 future：get(timeout) 必须走 TimeoutException 分支，而不是无限等待
-        when(client.collectionExistsAsync(COLLECTION))
-                .thenReturn(com.google.common.util.concurrent.SettableFuture.create());
+        com.google.common.util.concurrent.SettableFuture<Boolean> pending =
+                com.google.common.util.concurrent.SettableFuture.create();
+        when(client.collectionExistsAsync(COLLECTION)).thenReturn(pending);
         QdrantCollectionManager manager = new QdrantCollectionManager(
                 client, properties, mock(ScheduledExecutorService.class));
 
         assertThatThrownBy(manager::ensure)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("集合初始化失败");
+        // 超时后必须取消底层 RPC：否则后台重试会与仍在途的调用重叠
+        assertThat(pending).isCancelled();
     }
 
     @Test
@@ -408,6 +412,20 @@ class QdrantConfigTest {
         } finally {
             Thread.interrupted();
         }
+    }
+
+    @Test
+    void invalidQdrantPropertiesFailOnBindingEvenWithoutClientBean() {
+        // 校验挂在 QdrantProperties 的 @PostConstruct：不依赖 QdrantConfig 的 QdrantClient Bean 方法
+        new ApplicationContextRunner()
+                .withUserConfiguration(CommonRagConfig.class)
+                .withPropertyValues("rag.qdrant.dimension=0")
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .hasRootCauseInstanceOf(IllegalStateException.class)
+                            .hasStackTraceContaining("dimension");
+                });
     }
 
     @Test

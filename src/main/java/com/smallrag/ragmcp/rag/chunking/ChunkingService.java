@@ -191,9 +191,9 @@ public class ChunkingService {
                 strategy, text == null ? 0 : text.length(), documentId);
 
         return switch (strategy) {
-            case FIXED -> new ChunkingResult(withLinks(fixed(text)), List.of(), 0);
-            case RECURSIVE -> new ChunkingResult(withLinks(recursive(text)), List.of(), 0);
-            case SEMANTIC -> new ChunkingResult(withLinks(semantic(text)), List.of(), 0);
+            case FIXED -> new ChunkingResult(withLinks(fixed(text)), List.of());
+            case RECURSIVE -> new ChunkingResult(withLinks(recursive(text)), List.of());
+            case SEMANTIC -> new ChunkingResult(withLinks(semantic(text)), List.of());
             case PARENT_CHILD -> parentChild(text, documentId);
         };
     }
@@ -239,6 +239,11 @@ public class ChunkingService {
     }
 
     private ChunkingResult parentChild(String text, String documentId) {
+        if (documentId == null || documentId.isBlank()) {
+            // 否则 parent_id 会变成字面量 "null#p0" / " #p0"，父块与子块无法按文档归属
+            throw new IllegalArgumentException(
+                    "Parent-Child 切分需要非空的 documentId（用于生成 parent_id）");
+        }
         String separator = effectiveHeadingSeparator(properties);
         Window parentWindow = effectiveParentWindow(properties);
         Window childWindow = effectiveChildWindow(properties);
@@ -295,7 +300,7 @@ public class ChunkingService {
             }
         }
         log.debug("Parent-Child 切分完成: parents={}, children={}", parents.size(), chunks.size());
-        return new ChunkingResult(withLinks(chunks), withLinks(parentChunks), parents.size());
+        return new ChunkingResult(withLinks(chunks), withLinks(parentChunks));
     }
 
     /**
@@ -379,10 +384,16 @@ public class ChunkingService {
     /**
      * 切分结果。
      *
-     * @param chunks      待写入向量库的片段；Parent-Child 下为子块
-     * @param parents     父块片段（独立 point 写入）；非 Parent-Child 策略为空
-     * @param parentCount 父块数量；非 Parent-Child 策略为 0
+     * @param chunks  待写入向量库的片段；Parent-Child 下为子块
+     * @param parents 父块片段（独立 point 写入）；非 Parent-Child 策略为空
      */
-    public record ChunkingResult(List<TextChunk> chunks, List<TextChunk> parents, int parentCount) {
+    public record ChunkingResult(List<TextChunk> chunks, List<TextChunk> parents) {
+
+        /**
+         * @return 父块数量；非 Parent-Child 策略为 0
+         */
+        public int parentCount() {
+            return parents.size();
+        }
     }
 }

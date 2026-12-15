@@ -402,6 +402,32 @@ class ArchiveSummaryIndexTest {
         assertThat(index.inconsistentIds(Set.of(readableId))).isEmpty();
     }
 
+    @Test
+    void persistedIndexWithSkippedCorruptFileIsReusedOnNextLoad() throws Exception {
+        String readableId = "99999999-9999-4999-8999-999999999999";
+        String corruptId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        writeDocument(readableId, "可读原文", "sig");
+        Files.writeString(tempDir.resolve(corruptId + ".json"), "{corrupt");
+
+        CountingIndex first = new CountingIndex(tempDir);
+        first.ensureLoaded(this::documentFiles, this::readDocument);
+        assertThat(first.persistCount()).isEqualTo(1);
+
+        // 损坏文件仍存在：重建出的索引（documents ⊂ fingerprints）必须能复用，
+        // 否则每次启动都会全量重读并重写索引
+        AtomicInteger reads = new AtomicInteger();
+        ArchiveSummaryIndex reopened = new ArchiveSummaryIndex(mapper, tempDir);
+        reopened.ensureLoaded(this::documentFiles, path -> {
+            reads.incrementAndGet();
+            return readDocument(path);
+        });
+
+        assertThat(reads).hasValue(0);
+        assertThat(reopened.summariesSorted())
+                .extracting(ArchivedDocumentSummary::documentId)
+                .containsExactly(readableId);
+    }
+
     private void writeDocument(String documentId, String text, String signature) throws Exception {
         mapper.writeValue(tempDir.resolve(documentId + ".json").toFile(), new ArchivedDocument(
                 documentId, text, Map.of("source", "test"), signature, "2026-12-12T00:00:00Z"));

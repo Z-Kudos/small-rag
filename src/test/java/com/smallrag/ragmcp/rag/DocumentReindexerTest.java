@@ -73,7 +73,7 @@ class DocumentReindexerTest {
         ChunkingService chunking = mock(ChunkingService.class);
         when(chunking.chunk(anyString(), anyString())).thenReturn(
                 new ChunkingService.ChunkingResult(
-                        List.of(new TextChunk("正文", Map.of())), List.of(), 0));
+                        List.of(new TextChunk("正文", Map.of())), List.of()));
         when(chunking.strategy()).thenReturn(ChunkingStrategy.RECURSIVE);
         return new DocumentReindexer(vectorStore, chunking, new FakeDocumentPointsPort(),
                 () -> "sig", guard);

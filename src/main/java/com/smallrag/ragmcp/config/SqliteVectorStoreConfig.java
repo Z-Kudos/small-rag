@@ -52,9 +52,9 @@ public class SqliteVectorStoreConfig {
      */
     @Bean
     public SqliteVectorStore sqliteVectorStore(RagProperties properties, EmbeddingModel embeddingModel,
-            ReentrantLock sqliteWriteLock) {
+            ReentrantLock sqliteWriteLock, ObjectMapper objectMapper) {
         log.info("向量库后端: sqlite {}", properties.getVectorStore().getSqlite().getPath());
-        return new SqliteVectorStore(properties, embeddingModel, sqliteWriteLock);
+        return new SqliteVectorStore(properties, embeddingModel, sqliteWriteLock, objectMapper);
     }
 
     /**
@@ -71,8 +71,8 @@ public class SqliteVectorStoreConfig {
      * chunk 目录：供图查询与 Agent 面编辑工具枚举 chunk。
      */
     @Bean
-    public ChunkCatalog sqliteChunkCatalog(RagProperties properties) {
-        return new SqliteChunkCatalog(properties.getVectorStore().getSqlite().getPath());
+    public ChunkCatalog sqliteChunkCatalog(RagProperties properties, ObjectMapper objectMapper) {
+        return new SqliteChunkCatalog(properties.getVectorStore().getSqlite().getPath(), objectMapper);
     }
 
     /**

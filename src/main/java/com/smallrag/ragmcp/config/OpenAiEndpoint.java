@@ -49,13 +49,21 @@ final class OpenAiEndpoint {
         String authority = uri.getRawAuthority();
         // getHost() 对含下划线的主机名（如 Docker Compose 服务名 embedding_service）返回 null，
         // 但 authority 与 path 仍可解析：只要求 authority 有主机部分，不因主机名合法性误判。
-        // authority 以 ':' 开头（如 http://:11434/v1）说明主机名为空，必须拒绝。
-        if (authority == null || authority.isBlank() || authority.startsWith(":")) {
+        if (authority == null || authority.isBlank()) {
+            return "缺少主机名";
+        }
+        // userinfo 不属于主机:端口；先剥掉，否则 user@:11434 会被当成有主机
+        String hostPart = authority.substring(authority.lastIndexOf('@') + 1);
+        if (hostPart.isBlank() || hostPart.startsWith(":")) {
             return "缺少主机名";
         }
         // 不用 URI.getPort()：主机名含下划线（Docker Compose 服务名）时 JDK 不解析 server
         // authority，getPort() 恒为 -1，合法端口会被误判。直接解析冒号后的端口段。
-        String portPart = explicitPort(authority);
+        // 非 IPv6 的 authority 最多一个冒号（host:port），host:1:2 必须整体拒绝。
+        if (!hostPart.startsWith("[") && hostPart.indexOf(':') != hostPart.lastIndexOf(':')) {
+            return "主机名或端口不合法（非 IPv6 地址只能有一个冒号）: " + hostPart;
+        }
+        String portPart = explicitPort(hostPart);
         if (portPart != null) {
             if (portPart.isEmpty()) {
                 return "端口不能为空";

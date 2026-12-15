@@ -1,7 +1,5 @@
 package com.smallrag.ragmcp.rag.archive;
 
-import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -23,16 +21,8 @@ public record ArchivedDocumentSummary(
         int textLength) {
 
     public ArchivedDocumentSummary {
-        Map<String, String> filtered = new LinkedHashMap<>();
-        if (metadata != null) {
-            metadata.forEach((key, value) -> {
-                if (key != null && value != null) {
-                    filtered.put(key, value);
-                }
-            });
-        }
-        // 与 ArchivedDocument 同一封装：保留插入顺序，索引文件与诊断输出稳定
-        metadata = Collections.unmodifiableMap(filtered);
+        // 与 ArchivedDocument 同一不变量与封装：保留插入顺序，索引文件与诊断输出稳定
+        metadata = ArchiveMetadata.filter(metadata);
     }
 
     /**

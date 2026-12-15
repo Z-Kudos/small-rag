@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -138,8 +139,8 @@ class QdrantCollectionManager implements AutoCloseable {
         String collection = properties.getCollectionName();
         long timeout = properties.getInitTimeoutMs() + INIT_TIMEOUT_MARGIN_MS;
         try {
-            boolean exists = Boolean.TRUE.equals(client.collectionExistsAsync(collection)
-                    .get(timeout, TimeUnit.MILLISECONDS));
+            boolean exists = Boolean.TRUE.equals(
+                    await(client.collectionExistsAsync(collection), timeout));
             if (!exists) {
                 createCollection(collection, timeout);
             }
@@ -154,13 +155,31 @@ class QdrantCollectionManager implements AutoCloseable {
         }
     }
 
+    /**
+     * 等待异步 RPC：{@code Future.get} 超时只放弃等待、不会取消底层调用，
+     * 必须显式取消，否则 30s 后的重试会与仍在途的 gRPC 请求重叠。
+     *
+     * @param future  异步调用
+     * @param timeout 等待上限（毫秒）
+     * @return 调用结果
+     */
+    private static <T> T await(Future<T> future, long timeout)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        try {
+            return future.get(timeout, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            throw e;
+        }
+    }
+
     private void createCollection(String collection, long timeout)
             throws InterruptedException, ExecutionException, TimeoutException {
         VectorParams vectorParams = VectorParams.newBuilder()
                 .setSize(properties.getDimension())
                 .setDistance(Distance.Cosine)
                 .build();
-        client.createCollectionAsync(collection, vectorParams).get(timeout, TimeUnit.MILLISECONDS);
+        await(client.createCollectionAsync(collection, vectorParams), timeout);
         log.info("Qdrant 集合创建成功: {}, 维度={}, 距离=Cosine",
                 collection, properties.getDimension());
     }
@@ -204,9 +223,8 @@ class QdrantCollectionManager implements AutoCloseable {
                 continue;
             }
             try {
-                client.createPayloadIndexAsync(collection, field, PayloadSchemaType.Keyword,
-                        null, false, null, Duration.ofMillis(timeout))
-                        .get(timeout, TimeUnit.MILLISECONDS);
+                await(client.createPayloadIndexAsync(collection, field, PayloadSchemaType.Keyword,
+                        null, false, null, Duration.ofMillis(timeout)), timeout);
                 ensuredPayloadIndexes.add(key);
                 log.info("Qdrant payload 索引就绪: collection={}, field={}, type=keyword", collection, field);
             } catch (ExecutionException e) {

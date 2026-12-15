@@ -28,7 +28,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Qdrant 实现的 {@link DocumentPointsPort}：直接使用 gRPC 客户端做
@@ -75,7 +74,7 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                             .setLimit(QdrantScrolls.DEFAULT_PAGE_SIZE)
                             .setWithPayload(WithPayloadSelector.newBuilder().setEnable(false).build())
                             .build(),
-                    request -> qdrantClient.scrollAsync(request).get(timeout, TimeUnit.MILLISECONDS),
+                    request -> QdrantFutures.await(qdrantClient.scrollAsync(request), timeout),
                     response -> {
                         for (RetrievedPoint point : response.getResultList()) {
                             Optional<UUID> uuid = point.getId().hasUuid()
@@ -125,8 +124,8 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
         try {
             for (int from = 0; from < ids.size(); from += BATCH_SIZE) {
                 List<PointId> batch = ids.subList(from, Math.min(ids.size(), from + BATCH_SIZE));
-                qdrantClient.deleteAsync(properties.getCollectionName(), batch)
-                        .get(timeout, TimeUnit.MILLISECONDS);
+                QdrantFutures.await(
+                        qdrantClient.deleteAsync(properties.getCollectionName(), batch), timeout);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -153,7 +152,7 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                 .build();
         int legacyPoints = countPoints(collection, legacy, timeout);
         try {
-            qdrantClient.deleteAsync(collection, legacy).get(timeout, TimeUnit.MILLISECONDS);
+            QdrantFutures.await(qdrantClient.deleteAsync(collection, legacy), timeout);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("清理旧版本片段被中断: " + collection, e);
@@ -188,7 +187,7 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                             .setLimit(QdrantScrolls.DEFAULT_PAGE_SIZE)
                             .setWithPayload(include)
                             .build(),
-                    request -> qdrantClient.scrollAsync(request).get(timeout, TimeUnit.MILLISECONDS),
+                    request -> QdrantFutures.await(qdrantClient.scrollAsync(request), timeout),
                     response -> {
                         for (RetrievedPoint point : response.getResultList()) {
                             Map<String, Value> payload = point.getPayloadMap();
@@ -230,7 +229,7 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
         for (int from = 0; from < orphans.size(); from += BATCH_SIZE) {
             List<PointId> batch = orphans.subList(from, Math.min(orphans.size(), from + BATCH_SIZE));
             try {
-                qdrantClient.deleteAsync(collection, batch).get(timeout, TimeUnit.MILLISECONDS);
+                QdrantFutures.await(qdrantClient.deleteAsync(collection, batch), timeout);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("删除孤儿父块被中断: " + orphans.size(), e);
@@ -261,9 +260,9 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
             for (int from = 0; from < pointIds.size(); from += BATCH_SIZE) {
                 List<PointId> batch = pointIds.subList(from,
                         Math.min(pointIds.size(), from + BATCH_SIZE));
-                List<RetrievedPoint> points = qdrantClient
-                        .retrieveAsync(properties.getCollectionName(), batch, true, true, null)
-                        .get(Math.max(1L, properties.getRequestTimeoutMs()), TimeUnit.MILLISECONDS);
+                List<RetrievedPoint> points = QdrantFutures.await(qdrantClient
+                        .retrieveAsync(properties.getCollectionName(), batch, true, true, null),
+                        Math.max(1L, properties.getRequestTimeoutMs()));
                 collectParents(points, uuidToParent, result);
             }
             return result;
@@ -315,7 +314,7 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
                             .setLimit(QdrantScrolls.DEFAULT_PAGE_SIZE)
                             .setWithPayload(WithPayloadSelector.newBuilder().setEnable(false).build())
                             .build(),
-                    request -> qdrantClient.scrollAsync(request).get(timeout, TimeUnit.MILLISECONDS),
+                    request -> QdrantFutures.await(qdrantClient.scrollAsync(request), timeout),
                     response -> count[0] += response.getResultCount());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

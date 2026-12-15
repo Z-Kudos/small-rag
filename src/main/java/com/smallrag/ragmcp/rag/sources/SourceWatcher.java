@@ -6,6 +6,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.IOException;
 import java.nio.file.ClosedWatchServiceException;
 import java.nio.file.FileSystems;
+import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -17,6 +18,7 @@ import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -139,8 +141,18 @@ final class SourceWatcher {
     void registerRecursively(Path dir, WatchService service,
             RagProperties.Sources sources, Path sourceRoot) {
         Set<PathMatcher> excludes = SourceScanner.compileExcludes(sources.excludeList());
+        Set<FileVisitOption> options = sources.isFollowSymlinks()
+                ? EnumSet.of(FileVisitOption.FOLLOW_LINKS)
+                : EnumSet.noneOf(FileVisitOption.class);
         try {
-            Files.walkFileTree(dir, new SimpleFileVisitor<>() {
+            Files.walkFileTree(dir, options, Integer.MAX_VALUE, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                    // 跟随链接时的环或不可访问项：跳过该子树，继续注册其余目录
+                    log.debug("遍历文件 watcher 目录失败: {} ({})", file, exc.toString());
+                    return FileVisitResult.CONTINUE;
+                }
+
                 @Override
                 public FileVisitResult preVisitDirectory(Path visited, BasicFileAttributes attributes) {
                     // 源根自身总是注册；其余目录（含运行时新建目录作为 dir 传入）都要过

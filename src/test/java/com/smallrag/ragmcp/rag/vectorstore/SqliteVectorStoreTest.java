@@ -207,9 +207,22 @@ class SqliteVectorStoreTest {
         store.add(List.of(document));
         assertThat(store.countChunks()).isEqualTo(1);
 
-        store.delete(List.of(document.getId()));
+        // 与端口契约一致：UUID 大小写不敏感（id 列是 TEXT，直接按二进制比较会静默不删）
+        store.delete(List.of(document.getId().toUpperCase(java.util.Locale.ROOT)));
 
         assertThat(store.countChunks()).isZero();
+    }
+
+    @Test
+    void deleteByIdListRejectsInvalidIdInsteadOfSilentlyDoingNothing() {
+        SqliteVectorStore store = new SqliteVectorStore(properties(32), TestEmbeddingModels.hashing(32));
+        store.ensureReady();
+        Document document = document("d1", "child", "p1", "向量数据库负责存储向量");
+        store.add(List.of(document));
+
+        assertThatThrownBy(() -> store.delete(List.of("not-a-uuid")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(store.countChunks()).isEqualTo(1);
     }
 
     @Test

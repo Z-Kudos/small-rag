@@ -79,6 +79,23 @@ class SourceStateStoreTest {
     }
 
     @Test
+    void legacyIgnoredEntryWithoutRootPathIsMigratedLikeFileState() throws Exception {
+        // FileState 已迁移，墓碑条目同样需要：否则 rootPath 为 null 使根保护与墓碑清理全部失效
+        Files.writeString(stateFile, """
+                {"files":{},
+                 "ignored":{"notes::b.md":{"documentId":"doc-2",
+                  "root":"/data/sources/notes","file":"b.md","size":1,
+                  "modifiedMillis":2,"sha256":"sha"}}}
+                """);
+
+        SourceStateStore.Snapshot snapshot = store.load();
+
+        SourceStateStore.IgnoredFile ignored = snapshot.state().ignored().get("notes::b.md");
+        assertThat(ignored.root()).isEqualTo("notes");
+        assertThat(ignored.rootPath()).isEqualTo("/data/sources/notes");
+    }
+
+    @Test
     void corruptStateFileDegradesToAbsentInsteadOfThrowing() throws Exception {
         Files.writeString(stateFile, "{corrupt");
 

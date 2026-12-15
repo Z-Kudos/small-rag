@@ -55,6 +55,18 @@ class VectorStoreTypeValidationTest {
     }
 
     /**
+     * 开关值大小写不敏感：与 isKnownVectorStoreType / Spring Boot havingValue 的口径一致，
+     * 语义等价的大小写写法不得被判为“不一致”。
+     */
+    @Test
+    void acceptsConsistentSwitchesWithMixedCase() {
+        assertStarts("QDRANT", "qdrant");
+        assertStarts("qdrant", "Qdrant");
+        assertStarts("SQLITE", "sqlite");
+        assertStarts("Sqlite", "SQLITE");
+    }
+
+    /**
      * 两个开关分叉时启动失败：否则 SQLite 配置与 Spring AI Qdrant 自动装配会各建一个
      * VectorStore，最终以无关的注入歧义错误失败。
      */

@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -333,6 +334,30 @@ class ChunkingServiceTest {
             assertThat(parentTextById).containsKey(parentId);
             assertThat(parentTextById.get(parentId)).contains(child.text());
         }
+    }
+
+    @Test
+    void parentChildRejectsNullDocumentIdInsteadOfUsingLiteralNullInParentId() {
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.PARENT_CHILD);
+        ChunkingService service = new ChunkingService(properties, mock(EmbeddingModel.class));
+
+        assertThatThrownBy(() -> service.chunk("知识库内容。", null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("documentId");
+        assertThatThrownBy(() -> service.chunk("知识库内容。", "   "))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("documentId");
+    }
+
+    @Test
+    void nonParentChildStrategiesDoNotNeedDocumentId() {
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.RECURSIVE);
+        ChunkingService service = new ChunkingService(properties, mock(EmbeddingModel.class));
+
+        // 只有 Parent-Child 用 documentId 生成 parent_id，其余策略保持原有松散契约
+        assertThat(service.chunk("知识库内容。", null).chunks()).isNotEmpty();
     }
 
     @Test

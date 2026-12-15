@@ -235,11 +235,9 @@ public class RetentionCleanupService {
      * 真实删除统计丢失。真实清理（含失败）总是覆盖。
      */
     private void recordReport(CleanupReport report) {
-        CleanupReport current = lastReport.get();
-        if (report.dryRun() && current != null && !current.dryRun()) {
-            return;
-        }
-        lastReport.set(report);
+        // 原子比较并更新：预演与真实清理并发时，预演绝不能覆盖已存在的真实结果
+        lastReport.updateAndGet(current ->
+                report.dryRun() && current != null && !current.dryRun() ? current : report);
     }
 
     private static boolean isExpired(ArchivedDocumentSummary summary, Instant cutoff, boolean deleteArchive) {

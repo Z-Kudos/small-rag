@@ -103,11 +103,13 @@ public class RagSourceTools {
 
     /**
      * 清理目录导入墓碑；失败只记日志并返回 false，不覆盖已完成的删除回执。
+     *
+     * <p>服务内部失败（状态文件不可写、找不到源文件）通过返回值上报，
+     * 不再被服务自己吞掉后误报 {@code tombstoneCleaned=true}。
      */
     private boolean clearTombstone(String documentId) {
         try {
-            sourceSyncService.removeFromState(documentId);
-            return true;
+            return sourceSyncService.removeFromState(documentId);
         } catch (RuntimeException e) {
             log.warn("删除文档后清理目录导入墓碑失败: docId={}, 原因={}", documentId, e.toString());
             return false;
@@ -117,14 +119,14 @@ public class RagSourceTools {
     /**
      * 分页列出已归档文档。
      *
-     * @param limit  每页数量，默认 20，最大 100
-     * @param offset 偏移量，默认 0
+     * @param limit  每页数量，默认 20，最大 100（非正数按 20）
+     * @param offset 偏移量，默认 0（负数按 0）
      * @return 文档摘要分页 JSON
      */
     @McpTool(name = "rag_list", description = "分页列出已归档文档的 id、元数据、切分签名和文本长度")
     public String ragList(
-            @McpToolParam(description = "每页数量，默认 20，最大 100", required = false) Integer limit,
-            @McpToolParam(description = "偏移量，默认 0", required = false) Integer offset) {
+            @McpToolParam(description = "每页数量，默认 20，最大 100（非正数按 20）", required = false) Integer limit,
+            @McpToolParam(description = "偏移量，默认 0（负数按 0）", required = false) Integer offset) {
         log.debug("MCP rag_list 调用，limit={}, offset={}", limit, offset);
         return McpToolSupport.call(objectMapper, "查询",
                 () -> objectMapper.writeValueAsString(ragService.listDocuments(limit, offset)));

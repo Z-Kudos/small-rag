@@ -92,6 +92,41 @@ class MarkdownDocumentParserTest {
     }
 
     @Test
+    void indentedFenceInsideCodeBlockDoesNotCloseIt() {
+        // 围栏内的缩进围栏是代码示例，不能提前关闭外层代码块
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "```markdown\n# 教程\n\n    ```\n    still code\n    ```\n", " > ", Map.of());
+
+        assertThat(document.blocks()).singleElement().satisfies(block -> {
+            assertThat(block.type()).isEqualTo(BlockType.CODE);
+            assertThat(block.text()).contains("still code");
+        });
+    }
+
+    @Test
+    void fencedCodeKeepsTrailingWhitespace() {
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "```\ncode  \n```\n", " > ", Map.of());
+
+        // 代码的空白属于内容：只允许剥掉围栏行本身的尾随空白
+        assertThat(document.blocks()).singleElement()
+                .satisfies(block -> assertThat(block.text()).contains("code  "));
+    }
+
+    @Test
+    void frontMatterBlockScalarRespectsStyle() {
+        ParsedDocument literal = MarkdownDocumentParser.parse(
+                "---\ntitle: X\ndescription: |\n  第一行\n  第二行\n---\n正文", " > ", Map.of());
+        assertThat(literal.sections().getFirst().metadata())
+                .containsEntry("frontmatter_description", "第一行\n第二行");
+
+        ParsedDocument folded = MarkdownDocumentParser.parse(
+                "---\ntitle: X\ndescription: >\n  第一行\n  第二行\n---\n正文", " > ", Map.of());
+        assertThat(folded.sections().getFirst().metadata())
+                .containsEntry("frontmatter_description", "第一行 第二行");
+    }
+
+    @Test
     void keepsTableIntact() {
         String markdown = """
                 # 数据
@@ -361,6 +396,27 @@ class MarkdownDocumentParserTest {
                     assertThat(block.type()).isEqualTo(BlockType.MATH);
                     assertThat(block.text()).contains("more math");
                 });
+    }
+
+    @Test
+    void unclosedMathStartDoesNotSwallowFollowingContent() {
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "$$ 价格说明\n\n后续正文。", " > ", Map.of());
+
+        // 没有闭合 $$：首行只是普通段落，后续正文必须独立成段
+        assertThat(document.blocks()).extracting(Block::type)
+                .containsExactly(BlockType.PARAGRAPH, BlockType.PARAGRAPH);
+        assertThat(document.blocks().getFirst().text()).isEqualTo("$$ 价格说明");
+        assertThat(document.blocks().getLast().text()).isEqualTo("后续正文。");
+    }
+
+    @Test
+    void indentedMathStartIsIndentedCode() {
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "    $$ x\n    code", " > ", Map.of());
+
+        assertThat(document.blocks()).singleElement()
+                .satisfies(block -> assertThat(block.type()).isEqualTo(BlockType.CODE));
     }
 
     @Test

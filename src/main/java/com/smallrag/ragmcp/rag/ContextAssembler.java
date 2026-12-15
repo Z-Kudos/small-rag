@@ -143,7 +143,8 @@ class ContextAssembler {
         // fallback 只匹配到锚点头部时，实际可用锚点长度不得超过命中长度
         int anchorLen = Math.min(located[1], TextWeights.fitChars(anchor, budget));
         double anchorWeight = TextWeights.weight(anchor.substring(0, anchorLen));
-        int anchorEnd = Math.min(text.length(), anchorIndex + anchorLen);
+        // 无需再对 text.length() 取 min：located[1] 是 text 中该位置的匹配长度，anchorLen ≤ 它
+        int anchorEnd = anchorIndex + anchorLen;
 
         double side = Math.max(0d, (budget - anchorWeight) / 2);
         int from = TextWeights.fitCharsBefore(text, anchorIndex, side);

@@ -439,12 +439,14 @@ final class ReindexTask implements ReindexListener {
             if (workers.hasLiveWorker()) {
                 return null;
             }
+            // 撤销/取消是单向意图：不得借续接悄悄清除
+            if (revoked || cancelRequested) {
+                return null;
+            }
             status = STATUS_QUEUED;
             finishedAt = null;
             error = null;
             stalled = false;
-            cancelRequested = false;
-            revoked = false;
             suspendedForRestart = false;
             hardTimeoutTriggered = false;
             touchProgressLocked();
@@ -677,7 +679,7 @@ final class ReindexTask implements ReindexListener {
      * 否则重启后会把已结束的任务误判为可续接并重复重建。被关停中断导致的
      * failed/aborted 终态不在此列：它们的落盘视图已按 interrupted 写入。
      *
-     * @return true 表示写入了 interrupted 快照；false 表示任务已终态、未覆盖
+     * @return true 表示写入了 interrupted 快照；false 表示任务已终态，或落盘失败
      */
     boolean persistInterruptedIfNotTerminal() {
         SequencedSnapshot snapshot;
@@ -687,8 +689,7 @@ final class ReindexTask implements ReindexListener {
             }
             snapshot = captureLocked();
         }
-        savePersisted(snapshot);
-        return true;
+        return savePersisted(snapshot);
     }
 
     /**
@@ -702,10 +703,11 @@ final class ReindexTask implements ReindexListener {
      * 就只能等重启时按旧检查点恢复为 interrupted（续接幂等，最多重做一段）。
      *
      * @param snapshot 监视器外取得的快照，可为 null（快照构建失败）
+     * @return true 表示快照已落盘
      */
-    void savePersisted(SequencedSnapshot snapshot) {
+    boolean savePersisted(SequencedSnapshot snapshot) {
         if (snapshot == null) {
-            return;
+            return false;
         }
         boolean terminalView = TERMINAL_STATUSES.contains(snapshot.persisted().view().status());
         boolean saved = writer.save(snapshot);
@@ -715,6 +717,7 @@ final class ReindexTask implements ReindexListener {
         if (saved) {
             releaseTerminalMemory();
         }
+        return saved;
     }
 
     /**

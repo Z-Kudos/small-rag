@@ -4,6 +4,8 @@ import lombok.Data;
 import lombok.ToString;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import jakarta.annotation.PostConstruct;
+
 /**
  * Qdrant 连接与集合配置，对应 {@code rag.qdrant.*}。
  *
@@ -53,8 +55,12 @@ public class QdrantProperties {
      * 校验关键配置：非法值在启动时 fail-fast，而不是留给 Qdrant 运行期
      * 报难懂的连接/维度/超时错误。
      *
+     * <p>挂在 {@code @PostConstruct}：即使 QdrantClient 由其他配置或测试提供、
+     * {@link QdrantConfig} 的 Bean 方法未执行，属性绑定后也会立即校验。
+     *
      * @throws IllegalStateException 任一配置非法时
      */
+    @PostConstruct
     public void validate() {
         if (host == null || host.isBlank()) {
             throw new IllegalStateException("rag.qdrant.host 不能为空（QDRANT_HOST），当前值: " + host);

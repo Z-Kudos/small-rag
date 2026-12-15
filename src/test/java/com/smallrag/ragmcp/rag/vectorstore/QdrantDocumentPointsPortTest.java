@@ -138,6 +138,21 @@ class QdrantDocumentPointsPortTest {
     }
 
     @Test
+    void findPointIdsCancelsScrollFutureOnTimeout() {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        properties.setRequestTimeoutMs(1);
+        com.google.common.util.concurrent.SettableFuture<Points.ScrollResponse> pending =
+                com.google.common.util.concurrent.SettableFuture.create();
+        when(client.scrollAsync(any(Points.ScrollPoints.class))).thenReturn(pending);
+        QdrantDocumentPointsPort port = new QdrantDocumentPointsPort(client, properties);
+
+        assertThat(port.findPointIds("doc-1")).isEmpty();
+        // Future.get 超时不会取消底层 gRPC 调用：必须显式取消，避免在途请求与重试重叠
+        assertThat(pending).isCancelled();
+    }
+
+    @Test
     void findPointIdsExtractsPointIds() throws Exception {
         QdrantClient client = mock(QdrantClient.class);
         QdrantProperties properties = new QdrantProperties();

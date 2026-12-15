@@ -40,6 +40,11 @@ final class TaskSnapshotWriter {
      * 无论谁先拿到锁，后到的旧快照都会因序号更小被丢弃。只有保存成功才推进
      * {@code lastSavedSequence}：保存失败时磁盘仍是更早的状态，后续旧快照不会被误判为“已更新”。
      *
+     * <p><b>该假设的边界</b>：它只在“保存确实未生效”时成立。Qdrant 后端在超时/中断后
+     * 可能仍有迟到的 upsert 在服务端完成（见 {@code QdrantReindexStateBackend} 的已接受限制），
+     * 此时失败的那次保存可能已覆盖磁盘，而序号未推进。后果是最终状态可能回退到较旧检查点，
+     * 重启后重做（幂等），不丢数据。
+     *
      * @param snapshot 监视器外取得的快照，可为 null（快照构建失败）
      * @return true 表示落盘成功；false 表示快照为空、已被摘除、序号过期或落盘失败。
      *         失败时调用方保留终态内存；终态快照由 {@link ReindexTask#savePersisted}

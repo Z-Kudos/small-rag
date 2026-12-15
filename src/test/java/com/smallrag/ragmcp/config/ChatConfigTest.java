@@ -3,6 +3,7 @@ package com.smallrag.ragmcp.config;
 import com.openai.client.OpenAIClient;
 import com.openai.client.OpenAIClientAsync;
 import com.openai.client.OpenAIClientImpl;
+import com.openai.core.ClientOptions;
 import com.openai.core.Timeout;
 import com.smallrag.ragmcp.mcp.RagChatMcpTools;
 import com.smallrag.ragmcp.rag.RagService;
@@ -132,6 +133,22 @@ class ChatConfigTest {
         } finally {
             // 客户端持有 OkHttp 连接池与调度线程：测试不关闭会泄漏到整个测试进程
             client.close();
+        }
+    }
+
+    @Test
+    void chatBaseUrlTrailingSlashIsTrimmedBeforeClientOptions() {
+        java.util.concurrent.atomic.AtomicReference<ClientOptions> captured =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        try (MockedConstruction<OpenAIClientImpl> construction = mockConstruction(OpenAIClientImpl.class,
+                (mock, context) -> {
+                    when(mock.async()).thenReturn(mock(OpenAIClientAsync.class));
+                    captured.set((ClientOptions) context.arguments().getFirst());
+                })) {
+            config.openAiClient(properties("http://localhost:9/v1/", "test-key", "test-model"));
+
+            // SDK 以 baseUrl + "/" + path 拼装：保留尾斜杠会请求 //chat/completions
+            assertThat(captured.get().baseUrl()).isEqualTo("http://localhost:9/v1");
         }
     }
 

@@ -247,6 +247,7 @@ public class ChatService {
      * 即使它本身超过 {@code rag.chat.max-history-chars} 也不丢弃，避免刚生成的回答立刻丢失。
      */
     private void appendToHistory(Deque<Message> history, String question, String answer) {
+        // 成对写入在调用方的 history 锁内完成；快照也取同一把锁，绝不会看到半轮
         history.addLast(new UserMessage(truncate(question)));
         history.addLast(new AssistantMessage(truncate(answer)));
         trim(history, properties.getChat().getMaxHistoryChars());
@@ -260,6 +261,8 @@ public class ChatService {
      * 共用同一规则，保证从文件恢复的会话不会超过内存中的既有上限。
      */
     private static void trim(Deque<Message> history, int maxChars) {
+        // 不变式：历史以 user 开头、user/assistant 交替；异常来源（旧文件、手工编辑）先规范化
+        normalizeHistory(history);
         while (history.size() > MAX_HISTORY_MESSAGES) {
             history.removeFirst();
         }
@@ -268,6 +271,44 @@ public class ChatService {
             history.removeFirst();
             history.removeFirst();
         }
+        normalizeHistory(history);
+    }
+
+    /**
+     * 把历史规范化为“以 user 开头、user/assistant 交替、末尾不留半轮”：
+     * 丢弃开头的非 user 消息与末尾无回答的 user；同角色相邻时只保留后者。
+     *
+     * <p>旧版本文件、手工编辑或（修复前的）半轮快照都可能破坏该结构；
+     * 部分 OpenAI 兼容端点会直接拒绝 assistant 开头或连续 user 的消息序列。
+     *
+     * @param history 待规范化的历史（原地修改）
+     */
+    private static void normalizeHistory(Deque<Message> history) {
+        List<Message> normalized = new ArrayList<>(history.size());
+        for (Message message : history) {
+            boolean user = message instanceof UserMessage;
+            if (!user && !(message instanceof AssistantMessage)) {
+                continue;
+            }
+            if (normalized.isEmpty()) {
+                if (user) {
+                    normalized.add(message);
+                }
+                continue;
+            }
+            boolean lastUser = normalized.getLast() instanceof UserMessage;
+            if (lastUser == user) {
+                // 同角色相邻：保留较新的一条（后一个 user 通常才是有效问题）
+                normalized.set(normalized.size() - 1, message);
+            } else {
+                normalized.add(message);
+            }
+        }
+        if (!normalized.isEmpty() && normalized.getLast() instanceof UserMessage) {
+            normalized.removeLast();
+        }
+        history.clear();
+        history.addAll(normalized);
     }
 
     private static String truncate(String text) {
@@ -418,13 +459,22 @@ public class ChatService {
     }
 
     /**
-     * 在 sessions 监视器内复制一份可序列化快照：只保留角色与原始文本。
+     * 复制一份可序列化快照：只保留角色与原始文本。
+     *
+     * <p>先在 sessions 监视器内取出会话引用，锁外再逐个会话在 history 锁内复制：
+     * 与 {@code appendToHistory} 的成对写入互斥，快照永远看不到“有问无答”的半轮。
+     * 不持 sessions 锁等待 history，避免与“持 history 再取 sessions”（releaseHistory）形成环。
      */
     private Map<String, List<StoredMessage>> snapshotSessions() {
-        Map<String, List<StoredMessage>> snapshot = new LinkedHashMap<>();
+        List<Map.Entry<String, Deque<Message>>> entries;
         synchronized (sessions) {
-            for (Map.Entry<String, Deque<Message>> entry : sessions.entrySet()) {
-                List<StoredMessage> messages = new ArrayList<>(entry.getValue().size());
+            entries = new ArrayList<>(sessions.entrySet());
+        }
+        Map<String, List<StoredMessage>> snapshot = new LinkedHashMap<>();
+        for (Map.Entry<String, Deque<Message>> entry : entries) {
+            List<StoredMessage> messages;
+            synchronized (entry.getValue()) {
+                messages = new ArrayList<>(entry.getValue().size());
                 for (Message message : entry.getValue()) {
                     String role = message instanceof UserMessage ? "user"
                             : message instanceof AssistantMessage ? "assistant" : null;
@@ -432,9 +482,9 @@ public class ChatService {
                         messages.add(new StoredMessage(role, message.getText() == null ? "" : message.getText()));
                     }
                 }
-                if (!messages.isEmpty()) {
-                    snapshot.put(entry.getKey(), messages);
-                }
+            }
+            if (!messages.isEmpty()) {
+                snapshot.put(entry.getKey(), messages);
             }
         }
         return snapshot;

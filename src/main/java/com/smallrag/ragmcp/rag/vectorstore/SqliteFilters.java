@@ -219,7 +219,8 @@ final class SqliteFilters {
     }
 
     /**
-     * @return -1/0/1；null 值视为最小；数值按数字比较，其余按字符串比较
+     * @return -1/0/1；null 值视为最小；仅当两侧都是 {@link Number} 时按数字比较，
+     *         其余（含数字样字符串）按字符串精确比较，与 Qdrant keyword 语义一致
      */
     private static int compare(Map<String, Object> metadata, String key, Object expected) {
         return compareValues(metadata.get(key), expected);
@@ -232,11 +233,14 @@ final class SqliteFilters {
             }
             return actual == null ? -1 : 1;
         }
-        BigDecimal left = toNumber(actual);
-        BigDecimal right = toNumber(expected);
-        if (left != null && right != null) {
-            return left.compareTo(right);
+        if (actual instanceof Number actualNumber && expected instanceof Number expectedNumber) {
+            BigDecimal left = toNumber(actualNumber);
+            BigDecimal right = toNumber(expectedNumber);
+            if (left != null && right != null) {
+                return left.compareTo(right);
+            }
         }
+        // 字符串保持精确比较：把 "0123" / "1e3" 当数字会让双后端结果分叉
         return String.valueOf(actual).compareTo(String.valueOf(expected));
     }
 

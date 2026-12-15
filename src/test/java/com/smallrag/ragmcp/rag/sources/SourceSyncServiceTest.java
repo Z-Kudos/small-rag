@@ -809,6 +809,40 @@ class SourceSyncServiceTest {
     }
 
     @Test
+    void syncStopsWhenSourcesLeaseIsTakenOverByAnotherLease() throws Exception {
+        Files.writeString(notes.resolve("a.md"), "# A\n正文 A", StandardCharsets.UTF_8);
+        Files.writeString(notes.resolve("b.md"), "# B\n正文 B", StandardCharsets.UTF_8);
+
+        // 反射读取 sync 线程的现役租约：测试需要在 upsert 回调里模拟“被强制释放后接管”
+        java.lang.reflect.Field currentField =
+                IndexActivityGuard.class.getDeclaredField("current");
+        currentField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        ThreadLocal<IndexActivityGuard.Lease> current =
+                (ThreadLocal<IndexActivityGuard.Lease>) currentField.get(guard);
+        java.util.concurrent.atomic.AtomicReference<IndexActivityGuard.Lease> replacement =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        org.mockito.Mockito.doAnswer(invocation -> {
+            IndexActivityGuard.Lease held = current.get();
+            guard.release(held);
+            Thread taker = new Thread(() -> replacement.set(
+                    guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow()));
+            taker.start();
+            taker.join();
+            return new RagService.IngestResult(invocation.getArgument(0), 1, 0);
+        }).when(ragService).upsert(anyString(), anyString(), anyMap());
+
+        try {
+            // 旧实现只比较 label：同名新租约接管后仍继续扫描；必须按租约身份停止
+            assertThatThrownBy(() -> service.sync(false))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("索引活动锁已丢失");
+        } finally {
+            guard.release(replacement.get());
+        }
+    }
+
+    @Test
     void lockContentionRetriesAtMostOnce() {
         ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
         SourceSyncService retrying = new SourceSyncService(ragService,

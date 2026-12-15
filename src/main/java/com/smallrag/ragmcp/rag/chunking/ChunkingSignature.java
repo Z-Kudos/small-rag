@@ -155,9 +155,22 @@ public final class ChunkingSignature {
             return "";
         }
         String normalized = endpoint.strip();
-        // 尾部斜杠不影响实际端点，归一化避免 "https://x/v1" 与 "https://x/v1/" 触发多余重切
-        while (normalized.endsWith("/")) {
+        // 尾部斜杠不影响实际端点；但不能把 "https://" 剥成 "https:"
+        while (normalized.length() > 1 && normalized.endsWith("/")
+                && !normalized.endsWith("://")) {
             normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        try {
+            java.net.URI uri = java.net.URI.create(normalized);
+            if (uri.getScheme() != null && uri.getRawAuthority() != null) {
+                // scheme/host 大小写不敏感：统一小写，避免等价端点产生不同签名触发多余重切；
+                // path 区分大小写，原样保留
+                String path = uri.getRawPath() == null ? "" : uri.getRawPath();
+                return uri.getScheme().toLowerCase(java.util.Locale.ROOT) + "://"
+                        + uri.getRawAuthority().toLowerCase(java.util.Locale.ROOT) + path;
+            }
+        } catch (IllegalArgumentException e) {
+            // 非法 URL 保留原样：只影响签名稳定性；启动校验会拒绝非法端点
         }
         return normalized;
     }

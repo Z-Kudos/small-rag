@@ -75,12 +75,13 @@ public class RagProperties {
     private int chunkOverlap = 100;
 
     /**
-     * 拼入 prompt 的上下文总字符预算，超出后按相似度从高到低截断。
+     * 拼入 prompt 的上下文总预算，单位为全宽字符当量（CJK=1、拉丁≈0.25，
+     * 见 {@code TextWeights}），超出后按相似度从高到低截断。
      */
     private int maxContextChars = 12000;
 
     /**
-     * 单条上下文片段的硬截断长度。
+     * 单条上下文片段的硬截断长度，单位同为全宽字符当量（CJK=1、拉丁≈0.25）。
      */
     private int maxChunkChars = 1200;
 

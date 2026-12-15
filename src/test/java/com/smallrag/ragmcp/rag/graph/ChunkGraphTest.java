@@ -57,6 +57,20 @@ class ChunkGraphTest {
     }
 
     @Test
+    void chunkTreeOrderPlacesParentBeforeItsChildren() {
+        // 父块没有 chunk_index：若 chunk_index 是首键，父块会永远排在子块之后
+        List<ChunkSummary> chunks = List.of(
+                chunk("child", "docA", "child", "docA#p0", "0", "0",
+                        "子块", "/data/a.md", null),
+                chunk("parent", "docA", "parent", "docA#p0", "0", null,
+                        "父块", "/data/a.md", null));
+
+        assertThat(ChunkGraph.orderedChunks(chunks))
+                .extracting(ChunkSummary::pointId)
+                .containsExactly("parent", "child");
+    }
+
+    @Test
     void linksAmbiguousWarningIsIdenticalForBuildAndCatalogExpansion() {
         List<ChunkSummary> chunks = List.of(
                 chunk("a1", "docA", "chunk", null, null, "0", "A 篇",

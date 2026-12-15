@@ -41,14 +41,14 @@ public class SqliteVectorStore implements VectorStore {
     private final String path;
     private final int dimension;
     private final EmbeddingModel embeddingModel;
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper;
     private final ReentrantLock writeLock;
 
     /**
-     * 独立使用（测试 / 单组件）时自带私有写锁。
+     * 独立使用（测试 / 单组件）时自带私有写锁与默认 mapper。
      */
     public SqliteVectorStore(RagProperties properties, EmbeddingModel embeddingModel) {
-        this(properties, embeddingModel, new ReentrantLock());
+        this(properties, embeddingModel, new ReentrantLock(), new ObjectMapper());
     }
 
     /**
@@ -58,10 +58,20 @@ public class SqliteVectorStore implements VectorStore {
      */
     public SqliteVectorStore(RagProperties properties, EmbeddingModel embeddingModel,
             ReentrantLock writeLock) {
+        this(properties, embeddingModel, writeLock, new ObjectMapper());
+    }
+
+    /**
+     * @param writeLock    与其他写路径共享的写锁
+     * @param objectMapper 容器管理的 JSON mapper（metadata 写入/解析与 MCP 输出同源）
+     */
+    public SqliteVectorStore(RagProperties properties, EmbeddingModel embeddingModel,
+            ReentrantLock writeLock, ObjectMapper objectMapper) {
         this.path = properties.getVectorStore().getSqlite().getPath();
         this.dimension = properties.getVectorStore().getSqlite().getDimension();
         this.embeddingModel = embeddingModel;
         this.writeLock = writeLock;
+        this.objectMapper = objectMapper;
         if (path == null || path.isBlank()) {
             throw new IllegalStateException("rag.vector-store.sqlite.path 不能为空");
         }
@@ -178,8 +188,13 @@ public class SqliteVectorStore implements VectorStore {
         try (Connection connection = SqliteSupport.open(path)) {
             connection.setAutoCommit(false);
             try {
-                // 与 DocumentPointsPort.deletePoints 一致：多批删除同一事务，失败整体回滚
-                SqliteSupport.deleteChunksByIds(connection, idList);
+                // 与 DocumentPointsPort.deletePoints 一致：先严格解析并规范化 UUID，
+                // 非法 id 抛 IllegalArgumentException，大写 UUID 仍能命中（TEXT 主键按二进制比较）
+                List<String> normalized = idList.stream()
+                        .map(id -> PointIds.parsePointId(id).toString())
+                        .toList();
+                // 多批删除同一事务，失败整体回滚
+                SqliteSupport.deleteChunksByIds(connection, normalized);
                 connection.commit();
             } catch (Exception e) {
                 try {
@@ -189,6 +204,9 @@ public class SqliteVectorStore implements VectorStore {
                 }
                 throw e;
             }
+        } catch (IllegalArgumentException e) {
+            // 参数错误保持原类型（端口契约）：不要伪装成后端失败
+            throw e;
         } catch (Exception e) {
             throw new IllegalStateException("SQLite 删除失败: " + path + "，原因=" + e.getMessage(), e);
         } finally {

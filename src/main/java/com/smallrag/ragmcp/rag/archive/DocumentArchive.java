@@ -96,45 +96,6 @@ public class DocumentArchive {
     }
 
     /**
-     * 归档目录路径（用于健康检查与诊断）。
-     *
-     * @return 绝对规范化路径
-     */
-    public Path directory() {
-        return directory;
-    }
-
-    /**
-     * 探测归档目录当前是否可写。
-     *
-     * <p>只读挂载下 {@link Files#isWritable(Path)} 可能仍返回 true，因此做一次真实写入探测。
-     *
-     * @return true 表示可写
-     */
-    public boolean isWritable() {
-        if (!enabled) {
-            return false;
-        }
-        Path probe = null;
-        try {
-            probe = Files.createTempFile(directory, ".health-", ".tmp");
-            Files.deleteIfExists(probe);
-            probe = null;
-            return true;
-        } catch (IOException e) {
-            return false;
-        } finally {
-            if (probe != null) {
-                try {
-                    Files.deleteIfExists(probe);
-                } catch (IOException e) {
-                    log.debug("清理归档健康探测文件失败: {}", probe, e);
-                }
-            }
-        }
-    }
-
-    /**
      * 保存或覆盖一篇原始文档。
      *
      * <p>先校验 id 与原文再加载索引：非法参数不应触发一次可能很重的目录扫描。
@@ -183,7 +144,7 @@ public class DocumentArchive {
      * 读取全部归档文档（含全文）；批量重建请优先使用 {@link #listSummaries()} + {@link #find(String)}。
      */
     public synchronized List<ArchivedDocument> listAll() {
-        if (!enabled || !Files.isDirectory(directory)) {
+        if (!enabled) {
             return List.of();
         }
 
@@ -213,6 +174,9 @@ public class DocumentArchive {
 
     /**
      * 按文档 id 读取归档记录；非法 id 与不存在的 id 一样返回空（Optional 语义统一）。
+     *
+     * <p>例外：归档文件存在但 IO 读取失败（权限、磁盘错误）时抛
+     * {@link IllegalStateException}，不把瞬时错误伪装成“不存在”。
      */
     public synchronized Optional<ArchivedDocument> find(String documentId) {
         if (!enabled || !isValidDocumentId(documentId)) {
@@ -265,8 +229,9 @@ public class DocumentArchive {
         if (!enabled) {
             return;
         }
-        ensureIndex();
+        // 先校验 id 再加载索引：非法参数不应触发一次可能很重的目录扫描
         Path path = fileFor(documentId);
+        ensureIndex();
         if (!Files.isRegularFile(path)) {
             log.warn("归档文档不存在，无法更新切分签名: {}", documentId);
             return;
@@ -302,8 +267,9 @@ public class DocumentArchive {
         if (!enabled) {
             return false;
         }
-        ensureIndex();
+        // 先校验 id 再加载索引：非法参数不应触发一次可能很重的目录扫描
         Path path = fileFor(documentId);
+        ensureIndex();
         if (!Files.isRegularFile(path)) {
             log.warn("归档文档不存在，无法更新元数据: {}", documentId);
             // 摘要索引里的陈旧条目必须移除并落盘：否则 TTL 每轮都会对同一个已消失的
@@ -441,8 +407,12 @@ public class DocumentArchive {
      * @throws IllegalStateException 归档目录无法枚举（权限、IO 错误等）
      */
     List<Path> documentFiles() {
-        if (!enabled || !Files.isDirectory(directory)) {
+        if (!enabled) {
             return List.of();
+        }
+        if (!Files.isDirectory(directory)) {
+            // 目录被删除/替换/未挂载 ≠ 空归档：空列表会被摘要索引当成“全部文档已删除”
+            throw new IllegalStateException("原始文档归档目录不存在或不可访问: " + directory);
         }
         try (var paths = Files.list(directory)) {
             return paths.filter(Files::isRegularFile)

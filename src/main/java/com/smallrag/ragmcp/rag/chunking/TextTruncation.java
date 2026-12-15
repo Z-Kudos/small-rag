@@ -16,8 +16,8 @@ public final class TextTruncation {
     /**
      * 截取前 {@code max} 个 UTF-16 单元；若边界落在代理对中间则回退一位。
      *
-     * @param text 原文本
-     * @param max  最大 UTF-16 单元数
+     * @param text 原文本；为 null 时返回 null（与 {@link #snippet(String, int)} 返回空串不同）
+     * @param max  最大 UTF-16 单元数；非正数返回空串
      * @return 截断后的文本；原文本不超长时原样返回
      */
     public static String atCodePoint(String text, int max) {

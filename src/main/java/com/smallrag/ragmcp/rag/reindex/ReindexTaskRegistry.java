@@ -162,7 +162,13 @@ final class ReindexTaskRegistry {
                 // 摘除标记与持久化删除在同一保存锁内协调：在途终态快照不会把任务写回复活
                 task.markTrimmed();
                 if (!task.deletePersisted()) {
-                    task.unmarkTrimmed();
+                    // 并发 trim 可能已把该任务摘除：只在仍是同一登记实例时撤销标记，
+                    // 否则会把已不在注册表中的任务重新标记为可写，让迟到快照把它写回后端
+                    synchronized (this) {
+                        if (tasks.get(taskId) == task) {
+                            task.unmarkTrimmed();
+                        }
+                    }
                     return;
                 }
             } else if (!stateStore.delete(taskId)) {

@@ -167,6 +167,34 @@ class SourceWatcherTest {
     }
 
     @Test
+    void symlinkedDirectoryInsideRootIsWatchedWhenFollowingSymlinks() throws Exception {
+        Path root = Files.createDirectories(tempDir.resolve("notes"));
+        Path external = Files.createDirectories(tempDir.resolve("external-notes"));
+        try {
+            Files.createSymbolicLink(root.resolve("linked"), external);
+        } catch (UnsupportedOperationException | IOException e) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "平台不支持符号链接: " + e);
+        }
+        RagProperties.Sources sources = new RagProperties.Sources();
+        sources.setDirectories(root.toString());
+        sources.setFollowSymlinks(true);
+        sources.setWatchDebounceSeconds(0);
+        CountDownLatch triggered = new CountDownLatch(1);
+        SourceWatcher watcher = new SourceWatcher(triggered::countDown);
+        try {
+            watcher.start(sources);
+
+            // 扫描会跟随根内链接目录导入文件，watcher 也必须注册该真实目录
+            Files.writeString(external.resolve("a.md"), "A", StandardCharsets.UTF_8);
+
+            assertThat(triggered.await(5, TimeUnit.SECONDS))
+                    .as("follow-symlinks=true 时根内链接目录必须被监听").isTrue();
+        } finally {
+            watcher.close();
+        }
+    }
+
+    @Test
     void startAfterCloseDoesNotLeakWatchService() throws Exception {
         Path root = Files.createDirectories(tempDir.resolve("notes"));
         RagProperties.Sources sources = new RagProperties.Sources();

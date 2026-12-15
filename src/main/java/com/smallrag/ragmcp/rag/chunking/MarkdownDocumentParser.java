@@ -146,6 +146,7 @@ final class MarkdownDocumentParser {
         String currentKey = null;
         List<String> currentValues = new ArrayList<>();
         boolean blockScalar = false;
+        char blockScalarStyle = 0;
 
         for (String rawLine : lines) {
             String line = rawLine.strip();
@@ -182,24 +183,39 @@ final class MarkdownDocumentParser {
             if (colon <= 0) {
                 continue;
             }
-            putFrontMatter(metadata, currentKey, currentValues);
+            putFrontMatter(metadata, currentKey, currentValues,
+                    blockScalarSeparator(blockScalar, blockScalarStyle));
             currentKey = line.substring(0, colon).strip().toLowerCase(Locale.ROOT);
             String value = line.substring(colon + 1).strip();
             currentValues = new ArrayList<>();
             blockScalar = value.matches("[|>][+-]?");
+            blockScalarStyle = blockScalar ? value.charAt(0) : 0;
             if (!value.isEmpty() && !blockScalar) {
                 currentValues.add(unquote(value));
             }
         }
-        putFrontMatter(metadata, currentKey, currentValues);
+        putFrontMatter(metadata, currentKey, currentValues,
+                blockScalarSeparator(blockScalar, blockScalarStyle));
         return metadata;
     }
 
-    private static void putFrontMatter(Map<String, Object> metadata, String key, List<String> values) {
+    /**
+     * 块标量的行连接符：{@code |} 保留换行，{@code >} 折叠为空格；
+     * 普通字段仍用逗号（与 flow 序列的历史格式一致）。
+     */
+    private static String blockScalarSeparator(boolean blockScalar, char style) {
+        if (!blockScalar) {
+            return ", ";
+        }
+        return style == '|' ? "\n" : " ";
+    }
+
+    private static void putFrontMatter(Map<String, Object> metadata, String key, List<String> values,
+            String separator) {
         if (key == null || values.isEmpty()) {
             return;
         }
-        String value = String.join(", ", values);
+        String value = String.join(separator, values);
         if (value.startsWith("[") && value.endsWith("]")) {
             // flow 序列逐元素去引号，使 ["a", "b"] 与 [a, b] 得到同样的标签；
             // 只按顶层逗号切分：引号或嵌套括号内的逗号属于元素本身
@@ -284,29 +300,44 @@ final class MarkdownDocumentParser {
                 char fenceChar = marker.charAt(0);
                 int fenceLength = marker.length();
                 List<String> content = new ArrayList<>();
+                // 开启围栏行不是代码内容：行尾空白属于围栏语法
                 content.add(line.stripTrailing());
                 i++;
                 while (i < lines.length) {
                     String current = lines[i];
-                    content.add(current.stripTrailing());
                     i++;
                     if (isFenceClose(current, fenceChar, fenceLength)) {
+                        // 关闭围栏同样不是代码内容
+                        content.add(current.stripTrailing());
                         break;
                     }
+                    // 代码内容原样保留（含行尾空白）：代码的空白属于内容
+                    content.add(current);
                 }
-                // 不 strip：代码的空白属于内容（首行缩进、块内空行都要保留）
                 blocks.add(new Block(BlockType.CODE, String.join("\n", content), 0, null));
                 continue;
             }
 
             String stripped = line.strip();
-            if (stripped.startsWith("$$")) {
+            if (stripped.startsWith("$$") && !isIndentedCodeLine(line)) {
                 List<String> content = new ArrayList<>();
                 content.add(line.stripTrailing());
                 i++;
                 if (!stripped.equals("$$") && stripped.endsWith("$$") && stripped.length() >= 4) {
                     // 单行 $$...$$（含空的 $$$$），不继续吞后续内容；未闭合的 "$$ x" 必须按多行块收集
                     blocks.add(new Block(BlockType.MATH, content.get(0).strip(), 0, null));
+                    continue;
+                }
+                boolean closed = false;
+                for (int j = i; j < lines.length; j++) {
+                    if ("$$".equals(lines[j].strip())) {
+                        closed = true;
+                        break;
+                    }
+                }
+                if (!closed) {
+                    // 没有闭合的 $$：按普通段落处理，不能把后续整篇吞进数学块
+                    blocks.add(new Block(BlockType.PARAGRAPH, line.strip(), 0, null));
                     continue;
                 }
                 while (i < lines.length) {
@@ -427,7 +458,7 @@ final class MarkdownDocumentParser {
             if (line.startsWith("    ") || line.startsWith("\t")) {
                 List<String> content = new ArrayList<>();
                 while (i < lines.length
-                        && (lines[i].startsWith("    ") || lines[i].startsWith("\t") || lines[i].isBlank())) {
+                        && (isIndentedCodeLine(lines[i]) || lines[i].isBlank())) {
                     content.add(lines[i]);
                     i++;
                 }
@@ -450,8 +481,28 @@ final class MarkdownDocumentParser {
         return blocks;
     }
 
+    /**
+     * 缩进代码行：4 个空格或制表符开头（与块级解析的判定一致）。
+     *
+     * <p>链接提取也要剔除这些行：代码示例里的链接不是文档的真实链接。
+     *
+     * @param line 单行文本
+     * @return 是否属于缩进代码
+     */
+    static boolean isIndentedCodeLine(String line) {
+        return line.startsWith("    ") || line.startsWith("\t");
+    }
+
     static boolean isFenceClose(String line, char fenceChar, int fenceLength) {
-        String stripped = line.strip();
+        // 与开启围栏对称：关闭围栏最多 3 个前导空格；4+ 空格是围栏内的缩进代码示例
+        int indent = 0;
+        while (indent < line.length() && indent < 4 && line.charAt(indent) == ' ') {
+            indent++;
+        }
+        if (indent > 3) {
+            return false;
+        }
+        String stripped = line.substring(indent).stripTrailing();
         if (stripped.isEmpty() || stripped.charAt(0) != fenceChar) {
             return false;
         }

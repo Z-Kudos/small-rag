@@ -55,11 +55,9 @@ public class SourceStateStore {
          * 兼容旧版状态：旧字段 {@code root} 存的是绝对路径，没有 {@code rootPath}。
          */
         public FileState {
-            if ((rootPath == null || rootPath.isBlank()) && root != null && !root.isBlank()) {
-                rootPath = root;
-                Path name = Path.of(root).getFileName();
-                root = name == null ? root : name.toString();
-            }
+            RootFields migrated = migrateLegacyRoot(root, rootPath);
+            root = migrated.root();
+            rootPath = migrated.rootPath();
         }
     }
 
@@ -82,6 +80,39 @@ public class SourceStateStore {
             long size,
             long modifiedMillis,
             String sha256) {
+
+        /**
+         * 与 {@link FileState} 相同的旧格式迁移：否则 rootPath 为 null 会让根保护与墓碑清理失效。
+         */
+        public IgnoredFile {
+            RootFields migrated = migrateLegacyRoot(root, rootPath);
+            root = migrated.root();
+            rootPath = migrated.rootPath();
+        }
+    }
+
+    /**
+     * 旧版状态里 {@code root} 是绝对路径且没有 {@code rootPath}：拆成 label + 绝对路径。
+     *
+     * @param root     源根标识（旧格式为绝对路径）
+     * @param rootPath 源根绝对路径
+     * @return 迁移后的两个字段
+     */
+    private static RootFields migrateLegacyRoot(String root, String rootPath) {
+        if ((rootPath == null || rootPath.isBlank()) && root != null && !root.isBlank()) {
+            Path name = Path.of(root).getFileName();
+            return new RootFields(name == null ? root : name.toString(), root);
+        }
+        return new RootFields(root, rootPath);
+    }
+
+    /**
+     * 迁移后的源根字段。
+     *
+     * @param root     源根标识
+     * @param rootPath 源根绝对路径
+     */
+    private record RootFields(String root, String rootPath) {
     }
 
     /**

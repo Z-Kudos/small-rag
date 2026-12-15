@@ -22,6 +22,23 @@ class LinkExtractorTest {
     }
 
     @Test
+    void ignoresLinksInIndentedCodeBlocks() {
+        String text = """
+                [real](real.md)
+
+                    [fake](fake.md) [[fake-wiki]]
+
+                \t[fake-tab](fake-tab.md)
+
+                [[real-wiki]]
+                """;
+
+        // 缩进代码块（4 空格或 tab）与围栏代码一样不是文档的真实链接
+        assertThat(LinkExtractor.extract(text)).containsExactly("real.md", "real-wiki");
+        assertThat(LinkExtractor.extractWikilinks(text)).containsExactly("real-wiki");
+    }
+
+    @Test
     void truncatesToMaxLinks() {
         StringBuilder text = new StringBuilder();
         for (int i = 0; i < 40; i++) {
@@ -131,16 +148,18 @@ class LinkExtractorTest {
         List<TextChunk> chunks = MarkdownChunker.chunk(markdown, 500, 0, " > ", Map.of());
 
         assertThat(chunks).hasSize(1);
-        String metadata = String.valueOf(chunks.get(0).metadata().getOrDefault("wikilinks", ""));
-        // 单点提取：chunker 元数据与 LinkExtractor 的共享方法完全一致（逗号拼接的原文目标）
-        assertThat(metadata).isEqualTo(String.join(",", LinkExtractor.extractWikilinks(markdown)));
-        assertThat(metadata).isEqualTo("笔记A,笔记B,notes/c.md");
+        // 数组形态：与 links 一致，避免逗号拼接的歧义
+        assertThat(chunks.get(0).metadata().get("wikilinks"))
+                .isEqualTo(LinkExtractor.extractWikilinks(markdown))
+                .isEqualTo(List.of("笔记A", "笔记B", "notes/c.md"));
     }
 
     @Test
     void extractWikilinksKeepsRawTargetsDeduped() {
         assertThat(LinkExtractor.extractWikilinks("[[a]] [[b|alias]] [[a]] [[c#x]]"))
                 .containsExactly("a", "b", "c");
+        // 目标字符类排除换行：[[a\nb]] 不是单个目标
+        assertThat(LinkExtractor.extractWikilinks("[[a\nb]] [[ok]]")).containsExactly("ok");
         assertThat(LinkExtractor.extractWikilinks(null)).isEmpty();
         assertThat(LinkExtractor.extractWikilinks("no links")).isEmpty();
     }

@@ -209,6 +209,20 @@ class ChunkingSignatureTest {
     }
 
     @Test
+    void semanticSignatureNormalizesEndpointHostCase() {
+        RagProperties upper = new RagProperties();
+        upper.getChunking().setStrategy(ChunkingStrategy.SEMANTIC);
+        upper.getEmbedding().setBaseUrl("https://Endpoint.Example/V1");
+
+        RagProperties lower = new RagProperties();
+        lower.getChunking().setStrategy(ChunkingStrategy.SEMANTIC);
+        lower.getEmbedding().setBaseUrl("https://endpoint.example/V1");
+
+        // host 大小写不敏感、path 大小写敏感：只有 host 差异被归一化
+        assertThat(ChunkingSignature.of(upper)).isEqualTo(ChunkingSignature.of(lower));
+    }
+
+    @Test
     void nonSemanticSignatureIgnoresEndpoint() {
         RagProperties first = new RagProperties();
         first.getEmbedding().setBaseUrl("https://endpoint-a.example/v1");

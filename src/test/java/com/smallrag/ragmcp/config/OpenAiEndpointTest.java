@@ -47,6 +47,10 @@ class OpenAiEndpointTest {
     @Test
     void stillRejectsMissingHostOrPath() {
         assertThat(OpenAiEndpoint.problem("http://:11434/v1")).contains("主机名");
+        // userinfo 之后的 authority 才是主机:端口；user@:11434 的主机名为空
+        assertThat(OpenAiEndpoint.problem("http://user@:11434/v1")).contains("主机名");
+        // 非 IPv6 的 host:1:2 不是合法 authority（旧实现只看最后一个冒号后的端口）
+        assertThat(OpenAiEndpoint.problem("http://host:1:2/v1")).contains("端口");
         assertThat(OpenAiEndpoint.problem("http://host:11434")).contains("/v1");
         assertThat(OpenAiEndpoint.problem("host:11434/v1")).contains("//");
     }

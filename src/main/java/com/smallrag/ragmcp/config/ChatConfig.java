@@ -50,7 +50,7 @@ public class ChatConfig {
                 // 任务级主动取消是唯一共享项：看门狗硬超时需要能取消在途模型调用
                 .interceptor(CancellationScope.interceptor());
         ClientOptions clientOptions = ClientOptions.builder()
-                .baseUrl(chat.getBaseUrl())
+                .baseUrl(normalizedBaseUrl(chat.getBaseUrl()))
                 .apiKey(chat.getApiKey())
                 .httpClient(httpClientBuilder.build())
                 .build();
@@ -78,6 +78,21 @@ public class ChatConfig {
                         .temperature(chat.getTemperature())
                         .build())
                 .build();
+    }
+
+    /**
+     * 去掉首尾空白与尾部斜杠：{@link OpenAiEndpoint} 校验时同样忽略尾斜杠，但 SDK 用
+     * {@code baseUrl + "/" + path} 拼装请求，原样传入会得到 {@code //chat/completions}。
+     *
+     * @param baseUrl 配置的 base-url，可为 null
+     * @return 交给 SDK 的规范化 base-url
+     */
+    static String normalizedBaseUrl(String baseUrl) {
+        String normalized = baseUrl == null ? "" : baseUrl.strip();
+        while (normalized.length() > 1 && normalized.endsWith("/")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        return normalized;
     }
 
     /**

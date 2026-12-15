@@ -457,6 +457,26 @@ class RagServiceTest {
     }
 
     @Test
+    void ingestRollbackKeepsOriginalFailureWhenArchiveDeleteThrows() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        doThrow(new IllegalStateException("qdrant down")).when(vectorStore).add(anyList());
+        RagProperties properties = new RagProperties();
+        DocumentArchive archive = mock(DocumentArchive.class);
+        doThrow(new IllegalStateException("archive delete down")).when(archive).delete(anyString());
+        RagService service = newService(vectorStore, properties).archive(archive).build();
+
+        // 归档删除失败不能覆盖真正的入库异常：调用方必须看到 qdrant down，归档错误作为 suppressed
+        assertThatThrownBy(() -> service.ingest("hello", null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("qdrant down")
+                .satisfies(error -> assertThat(error.getSuppressed())
+                        .hasSize(1)
+                        .allSatisfy(suppressed -> assertThat(suppressed)
+                                .isInstanceOf(IllegalStateException.class)
+                                .hasMessageContaining("archive delete down")));
+    }
+
+    @Test
     void reindexDocumentInvalidatesSignatureBeforeReindexingEvenOnError() {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();
@@ -959,7 +979,7 @@ class RagServiceTest {
 
         // 文本已通过 requireText：切分结果为空是切分器/配置问题，不能再报“text 不能为空”
         assertThatThrownBy(() -> reindexer.buildDocuments(UUID.randomUUID().toString(), Map.of(),
-                new ChunkingService.ChunkingResult(List.of(), List.of(), 0)))
+                new ChunkingService.ChunkingResult(List.of(), List.of())))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("切分结果为空")
                 .hasMessageNotContaining("text 不能为空");

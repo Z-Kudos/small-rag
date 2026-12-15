@@ -52,7 +52,7 @@ public class RagGraphTools {
      * @param seed  种子：{@code doc:<docId>}、{@code chunk:<pointId>}、{@code section|<docId>|<headingPath>}，
      *              或裸的文档 UUID / heading_path（包含"&gt;"时按章节匹配）
      * @param depth 扩展步数，默认 {@value #DEFAULT_GRAPH_DEPTH}，最大 {@value #MAX_GRAPH_DEPTH}；负数按 0
-     * @param limit 节点数上限，默认 {@value #DEFAULT_GRAPH_LIMIT}，最大 {@value #MAX_GRAPH_LIMIT}
+     * @param limit 节点数上限，默认 {@value #DEFAULT_GRAPH_LIMIT}，最大 {@value #MAX_GRAPH_LIMIT}，非正数按 1
      * @return 包含 nodes、edges、warnings 的 JSON；nodes 不含正文，用 rag_get_chunk 看正文。
      *         知识库为空且 seed 未命中时返回 {@code {"note":"知识库为空"}}（没有 nodes/edges 字段）
      */
@@ -60,7 +60,7 @@ public class RagGraphTools {
     public String ragGraph(
             @McpToolParam(description = "种子节点：doc:<uuid>、chunk:<pointId>、section|<docId>|<headingPath>，或裸文档 UUID/heading_path", required = true) String seed,
             @McpToolParam(description = "扩展步数，默认 " + DEFAULT_GRAPH_DEPTH + "，最大 " + MAX_GRAPH_DEPTH, required = false) Integer depth,
-            @McpToolParam(description = "节点数上限，默认 " + DEFAULT_GRAPH_LIMIT + "，最大 " + MAX_GRAPH_LIMIT, required = false) Integer limit) {
+            @McpToolParam(description = "节点数上限，默认 " + DEFAULT_GRAPH_LIMIT + "，最大 " + MAX_GRAPH_LIMIT + "（非正数按 1）", required = false) Integer limit) {
         log.debug("MCP rag_graph 调用，seed={}, depth={}, limit={}", seed, depth, limit);
         String invalidSeed = McpToolSupport.requireNonBlank(objectMapper, "seed", seed);
         if (invalidSeed != null) {
@@ -91,13 +91,13 @@ public class RagGraphTools {
      * 不降低构图的内存与耗时。超限时按边驱动截断：先按边顺序保留两端节点，
      * 保证子图有边可用，剩余额度再补节点（见 {@link ChunkGraph#truncateForExport}）。
      *
-     * @param limit 节点数上限，默认 {@value #DEFAULT_EXPORT_LIMIT}，最大 {@value #MAX_GRAPH_LIMIT}；
+     * @param limit 节点数上限，默认 {@value #DEFAULT_EXPORT_LIMIT}，最大 {@value #MAX_GRAPH_LIMIT}（非正数按 1）；
      *              只截断输出，超限标 truncated=true
      * @return 包含 nodes、edges、warnings、truncated 的 JSON
      */
     @McpTool(name = "rag_graph_export", description = "导出全库切片图 JSON（documents/sections/chunks 三层 + contains/section/parent_of/links_to 边），供外部可视化")
     public String ragGraphExport(
-            @McpToolParam(description = "节点数上限（仅截断输出，图仍从全库构建），默认 " + DEFAULT_EXPORT_LIMIT + "，最大 " + MAX_GRAPH_LIMIT, required = false) Integer limit) {
+            @McpToolParam(description = "节点数上限（仅截断输出，图仍从全库构建），默认 " + DEFAULT_EXPORT_LIMIT + "，最大 " + MAX_GRAPH_LIMIT + "（非正数按 1）", required = false) Integer limit) {
         log.debug("MCP rag_graph_export 调用，limit={}", limit);
         return McpToolSupport.call(objectMapper, "图导出", () -> {
             ChunkGraph.BuildResult full = ChunkGraph.build(chunkCatalog.listChunks(null));

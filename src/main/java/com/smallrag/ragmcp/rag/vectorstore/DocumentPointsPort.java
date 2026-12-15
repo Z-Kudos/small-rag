@@ -20,9 +20,13 @@ import java.util.Set;
  *   <tr><td>{@link #deletePoints}</td><td>null / 空集合为空操作；元素必须是 UUID 字符串
  *       （大小写不敏感，后端按小写规范形式访问），非法元素抛
  *       {@link IllegalArgumentException}（访问后端之前）</td>
- *       <td>失败抛 {@link IllegalStateException}，由调用方显式处理</td></tr>
+ *       <td>失败抛 {@link IllegalStateException}，由调用方显式处理。
+ *       <b>原子性因后端而异</b>：SQLite 把多批删除包在单事务里（失败整体回滚）；
+ *       Qdrant 逐批删除（尽力而为，失败时前面的批次可能已生效）。调用方必须按
+ *       “失败后状态未知”做幂等重试，不能假定零副作用</td></tr>
  *   <tr><td>{@link #cleanupOrphans}</td><td>无入参</td>
- *       <td>任一步失败抛 {@link IllegalStateException}</td></tr>
+ *       <td>任一步失败抛 {@link IllegalStateException}；同样可能已删除部分片段
+ *       （Qdrant 先删 legacy 片段再扫描父块），返回值只在成功时可信</td></tr>
  *   <tr><td>{@link #fetchParents}</td><td>null / 空集合返回空 map；元素是父块业务 id</td>
  *       <td>整体取回失败返回空 map（调用方回退为子块结果）</td></tr>
  * </table>

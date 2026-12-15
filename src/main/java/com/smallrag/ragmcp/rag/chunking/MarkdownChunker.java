@@ -44,7 +44,7 @@ public final class MarkdownChunker {
     public static final String FIELD_CONTENT_FORMAT = "content_format";
     /** 片段包含的 Markdown 块类型（逗号分隔）。 */
     public static final String FIELD_BLOCK_TYPES = "markdown_block_types";
-    /** 片段中的 wikilink 目标（逗号分隔）；无链接时不写入。 */
+    /** 片段中的 wikilink 目标（字符串数组，与 links 一致）；无链接时不写入。 */
     public static final String FIELD_WIKILINKS = "wikilinks";
     /** 片段来自超长块的拆分。 */
     public static final String FIELD_OVERSIZED_BLOCK = "oversized_block";
@@ -494,8 +494,9 @@ public final class MarkdownChunker {
                 .map(block -> block.type().name().toLowerCase(Locale.ROOT))
                 .distinct()
                 .collect(Collectors.joining(",")));
-        String wikilinks = String.join(",", LinkExtractor.extractWikilinks(text));
+        List<String> wikilinks = LinkExtractor.extractWikilinks(text);
         if (!wikilinks.isEmpty()) {
+            // 数组而不是逗号串：[[a,b]] 与 [[a]] [[b]] 必须可区分
             metadata.put(FIELD_WIKILINKS, wikilinks);
         }
         if (oversized) {

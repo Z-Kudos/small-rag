@@ -41,9 +41,9 @@ public final class LinkExtractor {
     /** 任意 URI scheme（{@code http:}、{@code file:}、{@code obsidian:} 等）。 */
     private static final Pattern SCHEME = Pattern.compile("^[a-zA-Z][a-zA-Z0-9+.-]*:");
 
-    /** wikilink：`[[target]]`、`[[target#anchor]]`、`[[target|alias]]`。 */
+    /** wikilink：`[[target]]`、`[[target#anchor]]`、`[[target|alias]]`；目标不含换行。 */
     private static final Pattern WIKILINK = Pattern.compile(
-            "\\[\\[([^\\]|#]{1,512})(?:[#|][^\\]]*)?]]");
+            "\\[\\[([^\\]|#\\n\\r]{1,512})(?:[#|][^\\]]*)?]]");
 
     private LinkExtractor() {
     }
@@ -102,7 +102,7 @@ public final class LinkExtractor {
     }
 
     /**
-     * 去掉围栏代码块与行内代码：代码示例里的链接不是文档的真实链接。
+     * 去掉围栏代码块、缩进代码块与行内代码：代码示例里的链接不是文档的真实链接。
      *
      * <p>围栏代码块（含围栏行与块内行）整体移除，行结构因此会改变；行内代码替换为空格，
      * 其余行原样保留（追加换行）。不能按行号对齐原文。
@@ -128,6 +128,9 @@ public final class LinkExtractor {
                 fenceChar = marker.charAt(0);
                 fenceLength = marker.length();
                 inFence = true;
+                continue;
+            }
+            if (MarkdownDocumentParser.isIndentedCodeLine(line)) {
                 continue;
             }
             prose.append(INLINE_CODE.matcher(line).replaceAll(" ")).append('\n');

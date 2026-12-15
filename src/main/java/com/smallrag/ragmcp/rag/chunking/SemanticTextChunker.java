@@ -20,9 +20,9 @@ import java.util.regex.Pattern;
  * <li>末尾块低于 {@code minChars} 时回收合并到前一块，避免一句话大小的碎块。</li>
  * </ol>
  *
- * <p>段落边界与换行符在合并时被保留，切块后仍保留原文的段落结构。
- * 代价是入库时需要额外调用一次 Embedding 模型。当前作为
- * {@code MarkdownChunker.chunkSemantic} 中超长文本块的句子级回落处理器。
+ * <p>段落边界在合并时被规范化为空行 {@code \n\n}；句子边界处的换行被归一化为空格
+ * （只有句子内部的换行原样保留）。代价是入库时需要额外调用一次 Embedding 模型。
+ * 当前作为 {@code MarkdownChunker.chunkSemantic} 中超长文本块的句子级回落处理器。
  *
  * @author zjk
  */
@@ -52,9 +52,9 @@ public final class SemanticTextChunker {
     private static final String OPENING = "\"'([{“‘「『【《〈（［｛";
 
     /**
-     * 句末标点：ASCII 与 CJK（含全角形式）共用。
+     * 其后接英文单词时应补空格的标点集合（含逗号、顿号、冒号，因此不是“句末标点”）。
      */
-    private static final String SENTENCE_END = ".!?;:。！？；：…，、";
+    private static final String SPACE_TRIGGER_PUNCTUATION = ".!?;:。！？；：…，、";
 
     /**
      * 常见英文缩写：句子切分后以此结尾的片段不构成句界，回并与后句。
@@ -533,6 +533,6 @@ public final class SemanticTextChunker {
         }
         return TextWeights.isAsciiWordChar(left)
                 || TextWeights.isWide(leftCodePoint)
-                || SENTENCE_END.indexOf(left) >= 0;
+                || SPACE_TRIGGER_PUNCTUATION.indexOf(left) >= 0;
     }
 }

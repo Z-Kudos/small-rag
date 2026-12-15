@@ -6,6 +6,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 
+import java.util.Locale;
+
 /**
  * 两个向量库后端共享的配置：RagProperties 与 QdrantProperties
  * 始终注册，避免 RagService 等只关心命名空间的组件绑定到具体后端。
@@ -51,7 +53,10 @@ public class CommonRagConfig {
     }
 
     private static String normalizeVectorStoreType(String type) {
-        return type == null || type.isBlank() ? DEFAULT_VECTOR_STORE_TYPE : type.trim();
+        // 与其他开关判定一致（equalsIgnoreCase / Spring Boot havingValue）：大小写不敏感
+        return type == null || type.isBlank()
+                ? DEFAULT_VECTOR_STORE_TYPE
+                : type.trim().toLowerCase(Locale.ROOT);
     }
 
     private static boolean isKnownVectorStoreType(String type) {

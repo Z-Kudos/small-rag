@@ -88,6 +88,7 @@ class RagSourceToolsTest {
     void deleteReturnsDeletedFlag() {
         when(ragService.delete("doc-1"))
                 .thenReturn(new RagService.DeleteResult(true, RagService.ArchiveStatus.DELETED));
+        when(sourceSyncService.removeFromState("doc-1")).thenReturn(true);
 
         assertThat(tools.ragDelete("doc-1"))
                 .contains("\"documentId\":\"doc-1\"")
@@ -129,6 +130,21 @@ class RagSourceToolsTest {
                 .thenReturn(new RagService.DeleteResult(true, RagService.ArchiveStatus.DELETED));
         doThrow(new IllegalStateException("状态文件不可写"))
                 .when(sourceSyncService).removeFromState("doc-1");
+
+        String json = tools.ragDelete("doc-1");
+
+        assertThat(json)
+                .contains("\"deleted\":true")
+                .contains("\"tombstoneCleaned\":false")
+                .doesNotContain("\"error\"");
+    }
+
+    @Test
+    void deleteReportsInternalTombstoneFailureAsWarningField() {
+        when(ragService.delete("doc-1"))
+                .thenReturn(new RagService.DeleteResult(true, RagService.ArchiveStatus.DELETED));
+        // 服务内部失败（状态不可写等）不抛异常，只返回 false：回执必须如实反映
+        when(sourceSyncService.removeFromState("doc-1")).thenReturn(false);
 
         String json = tools.ragDelete("doc-1");
 

@@ -19,10 +19,19 @@ import java.util.UUID;
 public class SqliteChunkCatalog implements ChunkCatalog {
 
     private final String path;
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper;
 
     public SqliteChunkCatalog(String path) {
+        this(path, new ObjectMapper());
+    }
+
+    /**
+     * @param path         同一 SQLite 数据库文件
+     * @param objectMapper 容器管理的 JSON mapper（与 MCP 输出/归档格式同源）
+     */
+    public SqliteChunkCatalog(String path, ObjectMapper objectMapper) {
         this.path = path;
+        this.objectMapper = objectMapper;
     }
 
     @Override

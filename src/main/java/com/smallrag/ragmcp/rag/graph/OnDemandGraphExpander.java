@@ -70,7 +70,8 @@ final class OnDemandGraphExpander {
         Map<String, ChunkGraph.GraphNode> nodes = new LinkedHashMap<>();
         Set<ChunkGraph.GraphEdge> edges = new LinkedHashSet<>();
         Deque<Map.Entry<String, Integer>> queue = new ArrayDeque<>();
-        Supplier<Map<String, String>> docIdByPath = new Lazy<>(() -> sourcePathsByDocId(catalog));
+        Supplier<Map<String, String>> docIdByPath =
+                new Lazy<>(() -> sourcePathsByDocId(catalog, warnings));
         nodes.put(start.id(), start);
         queue.add(Map.entry(start.id(), 0));
         while (!queue.isEmpty() && nodes.size() < maxNodes) {
@@ -335,13 +336,19 @@ final class OnDemandGraphExpander {
     }
 
     /** source_path（POSIX 归一化）→ doc_id 索引，仅在 links_to 解析需要时构建一次。 */
-    private static Map<String, String> sourcePathsByDocId(ChunkCatalog catalog) {
+    private static Map<String, String> sourcePathsByDocId(ChunkCatalog catalog, List<String> warnings) {
         Map<String, String> paths = new LinkedHashMap<>();
         for (ChunkSummary chunk : catalog.listChunks(null)) {
             String docId = ChunkGraph.stringField(chunk.metadata(), "doc_id");
             String sourcePath = ChunkGraph.stringField(chunk.metadata(), "source_path");
             if (docId != null && sourcePath != null) {
-                paths.putIfAbsent(LinkResolver.normalize(LinkResolver.toPosix(sourcePath)), docId);
+                String normalizedPath = LinkResolver.normalize(LinkResolver.toPosix(sourcePath));
+                String previous = paths.putIfAbsent(normalizedPath, docId);
+                if (previous != null && !previous.equals(docId)) {
+                    // 与全量建图同一诊断：精确路径匹配只会有第一个文档，冲突必须显式告警
+                    warnings.add("source_path_duplicate: path=" + normalizedPath
+                            + " docs=[" + previous + ", " + docId + "]");
+                }
             }
         }
         return paths;

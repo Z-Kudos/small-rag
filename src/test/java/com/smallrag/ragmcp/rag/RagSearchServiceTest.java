@@ -300,6 +300,7 @@ class RagSearchServiceTest {
                 .id(UUID.randomUUID().toString())
                 .text("指南 > 安装\n命中的子块")
                 .metadata(Map.of("chunk_type", "child", "parent_id", "doc-1#p0",
+                        "chunk_index", 0, "chunk_count", 1,
                         "heading_path", "指南 > 安装"))
                 .score(0.9)
                 .build();
@@ -314,7 +315,11 @@ class RagSearchServiceTest {
         assertThat(results).extracting(Document::getText).containsExactly("父块完整正文");
         // 展开结果的文档 id 是父块 pointId，而不是 parentId（真实数据里 parentId 不是 UUID）
         assertThat(results.getFirst().getId()).isEqualTo("uuid-1");
-        assertThat(results.getFirst().getMetadata()).containsEntry("matched_text", "命中的子块");
+        assertThat(results.getFirst().getMetadata())
+                .containsEntry("matched_text", "命中的子块")
+                // 展开结果是父块：类型必须改写，子块专属计数字段不得残留
+                .containsEntry("chunk_type", "parent")
+                .doesNotContainKeys("chunk_index", "chunk_count");
         assertThat(pointsPort.fetchParentsCalls).containsExactly(Set.of("doc-1#p0"));
 
         Filter.Expression filter = captorFilter(vectorStore);

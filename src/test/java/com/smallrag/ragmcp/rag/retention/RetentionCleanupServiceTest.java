@@ -11,10 +11,16 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.filter.Filter;
 
+import java.lang.reflect.Method;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -110,6 +116,61 @@ class RetentionCleanupServiceTest {
         verify(archive).delete("expired");
         verify(sourceSyncService).removeFromState("expired");
         assertThat(activity.owner()).isEmpty();
+    }
+
+    @Test
+    void dryRunReportNeverOverwritesRealReportWhenRacing() throws Exception {
+        Method recordReport = RetentionCleanupService.class.getDeclaredMethod(
+                "recordReport", RetentionCleanupService.CleanupReport.class);
+        recordReport.setAccessible(true);
+        RetentionCleanupService.CleanupReport real =
+                new RetentionCleanupService.CleanupReport(null, 0, 0, 3, 0, false, false, "real");
+        RetentionCleanupService.CleanupReport dry =
+                new RetentionCleanupService.CleanupReport(null, 0, 0, 0, 0, true, false, "dry");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 300; round++) {
+                // 每轮新建实例，让两个报告都从空状态开始竞争（否则第一轮之后预演总被拒绝，竞态不再出现）
+                RetentionCleanupService racing = new RetentionCleanupService(
+                        properties, vectorStore, archive, sourceSyncService, activity);
+                CyclicBarrier barrier = new CyclicBarrier(2);
+                Future<?> realTask = pool.submit(() -> {
+                    awaitBarrier(barrier);
+                    invokeRecord(recordReport, racing, real);
+                    return null;
+                });
+                Future<?> dryTask = pool.submit(() -> {
+                    awaitBarrier(barrier);
+                    invokeRecord(recordReport, racing, dry);
+                    return null;
+                });
+                realTask.get(5, TimeUnit.SECONDS);
+                dryTask.get(5, TimeUnit.SECONDS);
+
+                RetentionCleanupService.CleanupReport last =
+                        (RetentionCleanupService.CleanupReport) racing.status().get("lastRun");
+                assertThat(last.dryRun()).as("round %d", round).isFalse();
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static void awaitBarrier(CyclicBarrier barrier) {
+        try {
+            barrier.await(5, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static void invokeRecord(Method method, RetentionCleanupService target,
+            RetentionCleanupService.CleanupReport report) {
+        try {
+            method.invoke(target, report);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Test

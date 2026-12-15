@@ -198,6 +198,10 @@ class RagSearchService {
                 continue;
             }
             Map<String, Object> metadata = new LinkedHashMap<>(child.getMetadata());
+            // 返回的是父块：类型与子块专属计数必须改写，否则客户端会拿父块 id 当子块去编辑
+            metadata.put(ChunkingService.FIELD_CHUNK_TYPE, ChunkingService.CHUNK_TYPE_PARENT);
+            metadata.remove("chunk_index");
+            metadata.remove("chunk_count");
             metadata.put(ContextAssembler.MATCHED_TEXT, stripHeadingPrefix(child.getText(),
                     metadata.get(MarkdownChunker.FIELD_HEADING_PATH)));
             Document parentDoc = Document.builder()

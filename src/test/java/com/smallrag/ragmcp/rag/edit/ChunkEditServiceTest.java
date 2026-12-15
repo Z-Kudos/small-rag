@@ -282,7 +282,7 @@ class ChunkEditServiceTest {
         ChunkingService normalized = mock(ChunkingService.class);
         when(normalized.chunk("ab   cd", "doc-1")).thenReturn(new ChunkingService.ChunkingResult(
                 List.of(new TextChunk("ab cd", Map.of("chunk_type", "chunk"))),
-                List.of(), 0));
+                List.of()));
         ChunkCatalog catalog = catalogOf(List.of(new ChunkSummary("p-1", "ab cd", Map.of(
                 "doc_id", "doc-1", "chunk_type", "chunk"))));
         ChunkEditService editService = new ChunkEditService(catalog, archive, ragService, normalized,
@@ -327,7 +327,7 @@ class ChunkEditServiceTest {
         when(repeated.chunk("head dup tail", "doc-1")).thenReturn(new ChunkingService.ChunkingResult(
                 List.of(new TextChunk("head dup", Map.of("chunk_type", "chunk")),
                         new TextChunk("dup", Map.of("chunk_type", "chunk"))),
-                List.of(), 0));
+                List.of()));
         ChunkCatalog catalog = catalogOf(List.of(
                 new ChunkSummary("p-1", "head dup", Map.of(
                         "doc_id", "doc-1", "chunk_type", "chunk", "chunk_index", 0)),
@@ -353,7 +353,7 @@ class ChunkEditServiceTest {
         when(overlapping.chunk("ab cd ef gh", "doc-1")).thenReturn(new ChunkingService.ChunkingResult(
                 List.of(new TextChunk("ab cd", Map.of("chunk_type", "chunk")),
                         new TextChunk("cd ef", Map.of("chunk_type", "chunk"))),
-                List.of(), 0));
+                List.of()));
         ChunkCatalog catalog = catalogOf(List.of(
                 new ChunkSummary("p-1", "ab cd", Map.of("doc_id", "doc-1", "chunk_type", "chunk")),
                 new ChunkSummary("p-2", "cd ef", Map.of("doc_id", "doc-1", "chunk_type", "chunk"))));
@@ -376,7 +376,7 @@ class ChunkEditServiceTest {
         when(repeated.chunk("head dup mid dup", "doc-1")).thenReturn(new ChunkingService.ChunkingResult(
                 List.of(new TextChunk("head dup", Map.of("chunk_type", "chunk")),
                         new TextChunk("dup", Map.of("chunk_type", "chunk"))),
-                List.of(), 0));
+                List.of()));
         ChunkCatalog catalog = catalogOf(List.of(
                 new ChunkSummary("p-1", "head dup", Map.of("doc_id", "doc-1", "chunk_type", "chunk")),
                 new ChunkSummary("p-2", "dup", Map.of("doc_id", "doc-1", "chunk_type", "chunk"))));
@@ -397,7 +397,7 @@ class ChunkEditServiceTest {
     void whitespaceOnlyRechunkedChunkIsNotLocated() {
         ChunkingService whitespace = mock(ChunkingService.class);
         when(whitespace.chunk("abc", "doc-1")).thenReturn(new ChunkingService.ChunkingResult(
-                List.of(new TextChunk("   ", Map.of("chunk_type", "chunk"))), List.of(), 0));
+                List.of(new TextChunk("   ", Map.of("chunk_type", "chunk"))), List.of()));
         ChunkCatalog catalog = catalogOf(List.of(new ChunkSummary("p-1", "   ", Map.of(
                 "doc_id", "doc-1", "chunk_type", "chunk"))));
         ChunkEditService editService = new ChunkEditService(catalog, archive, ragService, whitespace,

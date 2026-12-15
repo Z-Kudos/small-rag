@@ -584,6 +584,37 @@ class DocumentArchiveTest {
         assertThat(archive.indexWriteCount()).isEqualTo(writesBeforeShutdown + 1);
     }
 
+    @Test
+    void missingArchiveDirectoryFailsEnumerationInsteadOfLookingEmpty() throws Exception {
+        DocumentArchive archive = archive();
+        String documentId = "abababab-abab-abab-abab-abababababab";
+        archive.save(documentId, "原文", Map.of(), "sig");
+        Path documents = tempDir.resolve("documents");
+        try (var paths = Files.walk(documents)) {
+            for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
+        }
+
+        // 目录消失（卸载、误删）不能被当成“空归档”：空列表会让摘要索引清空并落盘
+        assertThatThrownBy(archive::listAll)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("归档目录");
+    }
+
+    @Test
+    void markOperationsValidateIdBeforeLoadingIndex() {
+        CountingArchive archive = countingArchive();
+
+        assertThatThrownBy(() -> archive.markIndexed("not-a-uuid", "sig"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> archive.markMetadata("not-a-uuid", "key", "value"))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        // 非法参数不得先触发昂贵的目录枚举/索引加载
+        assertThat(archive.documentFileListings()).isZero();
+    }
+
     private DocumentArchive archive() {
         RagProperties properties = new RagProperties();
         properties.setArchiveDir(tempDir.resolve("documents").toString());

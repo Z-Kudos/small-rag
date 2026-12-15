@@ -254,8 +254,9 @@ class ArchiveSummaryIndex {
             IndexFile index = objectMapper.readValue(indexFile, IndexFile.class);
             if (index == null || index.version() != INDEX_VERSION || index.documents() == null
                     || index.fingerprints() == null
-                    // 条目集合必须一一对应、摘要语义自洽：半损坏索引按缺失处理并重建
-                    || !index.documents().keySet().equals(index.fingerprints().keySet())
+                    // 摘要必须是指纹的子集：重建时损坏/不可读文件只在指纹里，
+                    // 要求一一对应会让这类索引永远无法复用（每次启动全量重建）
+                    || !index.fingerprints().keySet().containsAll(index.documents().keySet())
                     || !entriesAreValid(index.documents())) {
                 return null;
             }

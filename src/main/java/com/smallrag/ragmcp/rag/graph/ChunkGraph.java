@@ -309,16 +309,24 @@ public final class ChunkGraph {
 
     static List<ChunkSummary> orderedChunks(List<ChunkSummary> chunks) {
         List<ChunkSummary> ordered = new ArrayList<>(chunks);
+        // 树序与 rag_chunks 一致：先按父块序号，同一父块下父块在子块之前，再按子块序号。
+        // 父块没有 chunk_index，若把它作为首键会永远排在子块之后。
         ordered.sort(Comparator
-                .comparingInt((ChunkSummary c) -> intField(c.metadata(), "chunk_index").orElse(Integer.MAX_VALUE))
-                .thenComparingInt(c -> intField(c.metadata(), "parent_index").orElse(Integer.MAX_VALUE))
+                .comparingInt((ChunkSummary c) -> intField(c.metadata(), "parent_index")
+                        .orElse(Integer.MAX_VALUE))
+                .thenComparingInt(c -> "parent".equals(c.metadata().get("chunk_type")) ? 0 : 1)
+                .thenComparingInt(c -> intField(c.metadata(), "chunk_index")
+                        .orElse(Integer.MAX_VALUE))
                 .thenComparing(ChunkSummary::pointId));
         return ordered;
     }
 
     /**
-     * warnings 只保留访问到的 chunk 的（{@code links_ambiguous: chunk=<id> ...}）；
-     * 不带 {@code chunk=} 的 warning（如 heading_ambiguous）按种子相关保留。
+     * warnings 只保留访问到的 chunk 的（{@code links_ambiguous: chunk=<id> ...}）。
+     *
+     * <p>不带 {@code chunk=} 标记的告警原样保留：它们要么是种子解析相关
+     * （{@code heading_ambiguous}），要么是全局元数据诊断（{@code source_path_duplicate}，
+     * 对任何 links_to 解析都相关，无法归属到单个 chunk）。
      */
     static List<String> filterWarnings(List<String> warnings, Set<String> visited) {
         return warnings.stream().filter(warning -> {

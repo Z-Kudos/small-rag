@@ -620,7 +620,10 @@ class ChatServiceTest {
         Files.createDirectories(chatDir);
         Map<String, List<Map<String, String>>> stored = new LinkedHashMap<>();
         for (int i = 0; i <= ChatService.MAX_SESSIONS; i++) {
-            stored.put("s-" + i, List.of(Map.of("role", "user", "text", "QUESTION-" + i)));
+            // 成对历史：加载会规范化并丢弃无回答的半轮
+            stored.put("s-" + i, List.of(
+                    Map.of("role", "user", "text", "QUESTION-" + i),
+                    Map.of("role", "assistant", "text", "ANSWER-" + i)));
         }
         objectMapper.writeValue(chatDir.resolve("sessions.json"), stored);
         stubSearch(document("doc-1", "片段"));
@@ -666,6 +669,76 @@ class ChatServiceTest {
                 .doesNotContain("M-21-")
                 .contains("M-22-")
                 .contains("M-23-");
+    }
+
+    @Test
+    void loadedHistoryIsNormalizedToAlternatingTurnsStartingWithUser() throws Exception {
+        Path chatDir = tempDir.resolve("archive").resolve(".chat");
+        Files.createDirectories(chatDir);
+        // 旧文件/手工编辑可能留下：assistant 开头、连续 user、末尾半轮（user 无回答）
+        objectMapper.writeValue(chatDir.resolve("sessions.json"), Map.of("odd", List.of(
+                Map.of("role", "assistant", "text", "ORPHAN-ASSISTANT"),
+                Map.of("role", "user", "text", "Q1"),
+                Map.of("role", "user", "text", "Q2"),
+                Map.of("role", "assistant", "text", "A2"),
+                Map.of("role", "user", "text", "HALF-TURN"))));
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        when(chatModel.call(any(Prompt.class))).thenReturn(response("ANSWER"));
+
+        ChatService loaded = newPersistentService();
+        loaded.chat("odd", "NEW", 3, null, null);
+
+        List<Message> instructions = capturedPrompts(1).getFirst().getInstructions();
+        // 去掉开头的 System 与末尾的新问题，只看恢复的历史
+        List<Message> history = instructions.subList(1, instructions.size() - 1);
+        assertThat(history).isNotEmpty();
+        assertThat(history.getFirst()).isInstanceOf(UserMessage.class);
+        for (int i = 0; i < history.size(); i++) {
+            assertThat(history.get(i))
+                    .isInstanceOf(i % 2 == 0 ? UserMessage.class : AssistantMessage.class);
+        }
+        // 孤儿 assistant 与半轮 user 被丢弃；连续 user 只保留后者（后一个问题对应 A2）
+        assertThat(history).extracting(Message::getText)
+                .containsExactly("Q2", "A2");
+    }
+
+    @Test
+    void snapshotWaitsForPairAndNeverPersistsHalfTurn() throws Exception {
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        when(chatModel.call(any(Prompt.class))).thenReturn(response("ANSWER"));
+
+        ChatService persistent = newPersistentService();
+        persistent.chat("pair", "QUESTION", 3, null, null);
+        Deque<Message> history = sessionHistory(persistent, "pair");
+
+        Thread snapshotter;
+        synchronized (history) {
+            // 模拟 appendToHistory 的两步写入中间：只有问句，回答尚未加入
+            history.addLast(new UserMessage("HALF-QUESTION"));
+            snapshotter = new Thread(() -> {
+                try {
+                    persistSessions(persistent);
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            snapshotter.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (System.nanoTime() < deadline && snapshotter.getState() != Thread.State.BLOCKED) {
+                Thread.sleep(10);
+            }
+            // 快照必须等这一轮成对写完，而不是看到半轮
+            assertThat(snapshotter.getState())
+                    .as("快照线程应等待会话历史锁").isEqualTo(Thread.State.BLOCKED);
+            history.addLast(new AssistantMessage("HALF-ANSWER"));
+        }
+        snapshotter.join(TimeUnit.SECONDS.toMillis(5));
+        assertThat(snapshotter.isAlive()).isFalse();
+
+        String stored = Files.readString(sessionFile());
+        assertThat(stored).contains("HALF-QUESTION").contains("HALF-ANSWER");
     }
 
     @Test

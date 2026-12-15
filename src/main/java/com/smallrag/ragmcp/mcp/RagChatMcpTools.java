@@ -40,11 +40,11 @@ public class RagChatMcpTools {
      * @param category  分类过滤（单值）；可用 rag_list_tags 查看
      * @return 包含 answer、sessionId 与 sources 的 JSON
      */
-    @McpTool(name = "rag_chat", description = "基于知识库的多轮对话：先检索相关资料再生成回答，返回 answer/sessionId/sources；复用 sessionId 延续会话（内存保留最近 10 轮）")
+    @McpTool(name = "rag_chat", description = "基于知识库的多轮对话：先检索相关资料再生成回答，返回 answer/sessionId/sources；复用 sessionId 延续会话（每会话保留最近 10 轮；归档目录可用时持久化，否则仅内存、重启即失）")
     public String ragChat(
             @McpToolParam(description = "会话 id，用于延续多轮对话；缺省时服务端生成并在结果中返回", required = false) String sessionId,
             @McpToolParam(description = "用户问题", required = true) String question,
-            @McpToolParam(description = "检索片段数量，缺省使用服务端配置（默认 4）", required = false) Integer topK,
+            @McpToolParam(description = "检索片段数量，缺省使用服务端配置（默认 4，非正数按默认值）", required = false) Integer topK,
             @McpToolParam(description = "标签列表，命中任一即保留；可用 rag_list_tags 查看", required = false) List<String> tags,
             @McpToolParam(description = "分类过滤（单值），可用 rag_list_tags 查看", required = false) String category) {
         log.debug("MCP rag_chat 调用，sessionId={}, question={}, topK={}, tags={}, category={}",
