@@ -296,12 +296,12 @@ class ChunkingServiceTest {
         ChunkingService service = new ChunkingService(properties, mock(EmbeddingModel.class));
         ChunkingService.ChunkingResult result = service.chunk("知识库内容。".repeat(80), "doc-1");
 
-        assertThat(result.parentCount()).isGreaterThan(0);
-        // 期望父块数由同一窗口直接切分独立算出，而不是从结果自身反推
-        List<TextChunk> expectedParents = MarkdownChunker.chunk(
-                "知识库内容。".repeat(80), 120, 10, " > ", Map.of());
-        assertThat(result.parentCount()).isEqualTo(expectedParents.size());
-        assertThat(result.parents()).hasSize(expectedParents.size());
+        assertThat(result.parentCount()).isEqualTo(5);
+        // 独立字面期望：480 当量正文、父窗口 120/10 → 首块 20 句，后续每块推进 110 当量，
+        // 末块只剩 8 句（含 2 字重叠）。用生产切分器现算期望会让两边一起错。
+        assertThat(result.parents()).hasSize(5);
+        assertThat(result.parents().getFirst().text()).isEqualTo("知识库内容。".repeat(20));
+        assertThat(result.parents().getLast().text()).isEqualTo("库内容。" + "知识库内容。".repeat(7));
 
         // 子块：只带 parent_id / parent_index，不再复制 parent_text
         assertThat(result.chunks()).isNotEmpty();
@@ -333,6 +333,24 @@ class ChunkingServiceTest {
             assertThat(parentTextById).containsKey(parentId);
             assertThat(parentTextById.get(parentId)).contains(child.text());
         }
+    }
+
+    @Test
+    void parentChildParentsCarryExtractedLinks() {
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.PARENT_CHILD);
+        properties.getChunking().getParentChild().setParentSize(120);
+        properties.getChunking().getParentChild().setParentOverlap(10);
+        properties.getChunking().getParentChild().setChildSize(40);
+        properties.getChunking().getParentChild().setChildOverlap(5);
+        ChunkingService service = new ChunkingService(properties, mock(EmbeddingModel.class));
+
+        ChunkingService.ChunkingResult result = service.chunk(
+                "参见 [指南](guide.md)。" + "知识库内容。".repeat(80), "doc-1");
+
+        // 父块是独立 point：links 也必须写进父块 metadata，否则图查询在父层丢失链接
+        assertThat(result.parents()).anySatisfy(parent ->
+                assertThat(parent.metadata().get("links")).isEqualTo(List.of("guide.md")));
     }
 
     @Test

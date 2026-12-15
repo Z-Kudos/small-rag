@@ -6,6 +6,7 @@ import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import com.smallrag.ragmcp.rag.chunking.ChunkingService;
 import com.smallrag.ragmcp.rag.vectorstore.CleanupResult;
 import com.smallrag.ragmcp.rag.vectorstore.QdrantDocumentPointsPort;
+import com.smallrag.ragmcp.rag.vectorstore.QdrantScrolls;
 import com.smallrag.ragmcp.rag.vectorstore.TestEmbeddingModels;
 import io.qdrant.client.PointIdFactory;
 import io.qdrant.client.QdrantClient;
@@ -202,10 +203,14 @@ class RagQdrantContainerIT {
         ScrollPoints request = ScrollPoints.newBuilder()
                 .setCollectionName(COLLECTION)
                 .setFilter(filter)
-                .setLimit(10_000)
+                .setLimit(QdrantScrolls.DEFAULT_PAGE_SIZE)
                 .build();
-        client.scrollAsync(request).get(30, TimeUnit.SECONDS).getResultList()
-                .forEach(point -> ids.add(UUID.fromString(point.getId().getUuid())));
+        // 复用生产分页循环：单页读取在集合超过一页时会静默截断，集合比较就失去意义
+        boolean complete = QdrantScrolls.paginate(request,
+                r -> client.scrollAsync(r).get(30, TimeUnit.SECONDS),
+                response -> response.getResultList().forEach(
+                        point -> ids.add(UUID.fromString(point.getId().getUuid()))));
+        assertThat(complete).as("scroll 分页不得出现重复 offset 环").isTrue();
         return ids;
     }
 

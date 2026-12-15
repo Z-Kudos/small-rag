@@ -29,10 +29,14 @@ class RecursiveTextChunkerTest {
 
     @Test
     void fallsBackToHardSplitWhenNoSeparatorMatches() {
-        List<String> chunks = RecursiveTextChunker.chunk("a".repeat(400), 50, 5, List.of("\n\n", "。"));
+        String text = "a".repeat(400);
+        List<String> chunks = RecursiveTextChunker.chunk(text, 50, 0, List.of("\n\n", "。"));
 
-        assertThat(chunks).hasSizeGreaterThan(1);
-        assertThat(chunks).allSatisfy(chunk -> assertThat(TextWeights.weight(chunk)).isLessThanOrEqualTo(50));
+        // 无分隔符可用时只能硬切：不丢字符、不重复字符。ASCII 权重 0.25 → 每块 200 字符（50 当量）
+        assertThat(chunks).hasSize(2);
+        assertThat(String.join("", chunks)).isEqualTo(text);
+        assertThat(chunks).allSatisfy(chunk ->
+                assertThat(TextWeights.weight(chunk)).isLessThanOrEqualTo(50));
     }
 
     @Test

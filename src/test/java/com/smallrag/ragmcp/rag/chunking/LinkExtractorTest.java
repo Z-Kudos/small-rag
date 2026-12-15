@@ -32,6 +32,23 @@ class LinkExtractorTest {
     }
 
     @Test
+    void capsMixedInlineAndWikilinksAtMaxLinks() {
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < 31; i++) {
+            text.append("[x](doc-").append(i).append(".md) ");
+        }
+        for (int i = 0; i < 5; i++) {
+            text.append("[[wiki-").append(i).append("]] ");
+        }
+
+        List<String> links = LinkExtractor.extract(text.toString());
+
+        // 两种类型共享上限：inline 先收集，第 32 项是第一个 wikilink
+        assertThat(links).hasSize(32);
+        assertThat(links.get(31)).isEqualTo("wiki-0");
+    }
+
+    @Test
     void stripsFragmentAndQuery() {
         List<String> links = LinkExtractor.extract("[a](a.md#section?id=1&x=2)");
 

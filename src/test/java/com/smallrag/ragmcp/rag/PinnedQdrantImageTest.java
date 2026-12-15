@@ -29,8 +29,9 @@ class PinnedQdrantImageTest {
     @Test
     void everyConsumerUsesTheSamePinnedImage() throws Exception {
         String pinned = Files.readString(PINNED).strip();
-        assertThat(pinned).as("钉版文件必须只有一行镜像引用")
-                .startsWith("docker.io/qdrant/qdrant@sha256:")
+        assertThat(pinned).as("钉版文件必须只有一行完整的镜像引用")
+                // 只校验前缀时，拼错的 63 位十六进制 digest 也会被复制到所有消费方
+                .matches("docker\\.io/qdrant/qdrant@sha256:[0-9a-f]{64}")
                 .doesNotContain("\n");
 
         for (ImageReference consumer : CONSUMERS) {

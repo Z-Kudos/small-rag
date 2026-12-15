@@ -393,15 +393,44 @@ class SemanticTextChunkerTest {
     }
 
     @Test
-    void minCharsAboveMaxIsClampedToMax() {
+    void minCharsAboveMaxDoesNotOverflowChunks() {
         EmbeddingModel model = vectorByText(Map.of(
                 "甲甲甲甲。", new float[]{1f, 0f},
                 "乙乙乙乙。", new float[]{0f, 1f}));
 
-        // minChars 10000 被钳制到 maxChars 8：语义断开不受未钳制的下限影响
+        // 回归保护：minChars 10000 > maxChars 8 时不得崩溃或产出超长块。
+        // clamp 本身在当前 merge 逻辑下不可观测（exceedsMax 已先断开），这里不宣称覆盖它。
         List<String> chunks = SemanticTextChunker.chunk(
                 "甲甲甲甲。乙乙乙乙。", model, 8, 10000, 0.5d, 64);
 
         assertThat(chunks).containsExactly("甲甲甲甲。", "乙乙乙乙。");
+    }
+
+    @Test
+    void blankTextReturnsEmptyWithoutEmbedding() {
+        EmbeddingModel model = mock(EmbeddingModel.class);
+
+        assertThat(SemanticTextChunker.chunk("   ", model, 800, 0, 0.5d, 64)).isEmpty();
+        assertThat(SemanticTextChunker.chunk(null, model, 800, 0, 0.5d, 64)).isEmpty();
+        // 空输入必须在任何 Embedding 调用之前短路
+        verifyNoInteractions(model);
+    }
+
+    @Test
+    void singleSentenceSkipsEmbedding() {
+        EmbeddingModel model = mock(EmbeddingModel.class);
+
+        assertThat(SemanticTextChunker.chunk("只有一句。", model, 800, 0, 0.5d, 64))
+                .containsExactly("只有一句。");
+        // 单句快速路径的唯一目的就是省掉一次 Embedding 调用
+        verifyNoInteractions(model);
+    }
+
+    @Test
+    void embedAllEmptyListReturnsEmptyWithoutCallingModel() {
+        EmbeddingModel model = mock(EmbeddingModel.class);
+
+        assertThat(SemanticTextChunker.embedAll(model, List.of(), 64)).isEmpty();
+        verifyNoInteractions(model);
     }
 }

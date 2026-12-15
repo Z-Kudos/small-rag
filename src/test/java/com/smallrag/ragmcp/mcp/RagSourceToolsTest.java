@@ -22,6 +22,8 @@ import static org.mockito.Mockito.when;
  */
 class RagSourceToolsTest {
 
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
     private final RagService ragService = mock(RagService.class);
     private final SourceSyncService sourceSyncService = mock(SourceSyncService.class);
     private final RagSourceTools tools =
@@ -71,13 +73,15 @@ class RagSourceToolsTest {
     }
 
     @Test
-    void updateReturnsIngestResult() {
+    void updateReturnsIngestResult() throws Exception {
         when(ragService.update("doc-1", "new text", Map.of("source", "faq")))
                 .thenReturn(new RagService.IngestResult("doc-1", 2, 1));
 
-        assertThat(tools.ragUpdate("doc-1", "new text", Map.of("source", "faq")))
-                .contains("\"chunkCount\":2")
-                .contains("\"parentCount\":1");
+        String json = tools.ragUpdate("doc-1", "new text", Map.of("source", "faq"));
+
+        // 数值断言走 JSON 字段：contains("\"parentCount\":1") 对 10 也成立
+        assertThat(MAPPER.readTree(json).path("chunkCount").intValue()).isEqualTo(2);
+        assertThat(MAPPER.readTree(json).path("parentCount").intValue()).isEqualTo(1);
     }
 
     @Test
@@ -155,14 +159,15 @@ class RagSourceToolsTest {
     }
 
     @Test
-    void ingestReturnsIngestResult() {
+    void ingestReturnsIngestResult() throws Exception {
         when(ragService.ingest("hello", Map.of("source", "manual")))
                 .thenReturn(new RagService.IngestResult("doc-9", 4, 2));
 
-        assertThat(tools.ragIngest("hello", Map.of("source", "manual")))
-                .contains("\"documentId\":\"doc-9\"")
-                .contains("\"chunkCount\":4")
-                .contains("\"parentCount\":2");
+        String json = tools.ragIngest("hello", Map.of("source", "manual"));
+
+        assertThat(json).contains("\"documentId\":\"doc-9\"");
+        assertThat(MAPPER.readTree(json).path("chunkCount").intValue()).isEqualTo(4);
+        assertThat(MAPPER.readTree(json).path("parentCount").intValue()).isEqualTo(2);
     }
 
     @Test

@@ -128,9 +128,10 @@ class SqliteSupportTest {
     @Test
     void busyTimeoutIsSetBeforeWalMode() throws Exception {
         String dbPath = tempDir.resolve("smallrag.sqlite").toString();
-        try (Connection real = SqliteSupport.open(dbPath)) {
-            List<String> executed = new ArrayList<>();
-            Connection recording = recordingConnection(real, executed);
+        List<String> executed = new ArrayList<>();
+        // 代理连接也纳入 try-with-resources：不然它会比 real 多活一轮，共享文件锁场景下可能 SQLITE_BUSY
+        try (Connection real = SqliteSupport.open(dbPath);
+             Connection recording = recordingConnection(real, executed)) {
 
             SqliteSupport.configure(recording);
 

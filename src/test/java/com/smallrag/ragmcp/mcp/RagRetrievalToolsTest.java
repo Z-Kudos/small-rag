@@ -30,6 +30,8 @@ import static org.mockito.Mockito.when;
  */
 class RagRetrievalToolsTest {
 
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
     private RagService ragService;
     private ChunkEditService chunkEditService;
     private ChunkCatalog chunkCatalog;
@@ -55,36 +57,63 @@ class RagRetrievalToolsTest {
     }
 
     @Test
-    void ragChunksListsDocumentChunks() {
+    void ragChunksListsDocumentChunks() throws Exception {
         String json = tools.ragChunks("doc-1", null);
 
         assertThat(json).contains("\"documentId\":\"doc-1\"")
-                .contains("\"count\":3")
                 .contains(PARENT_POINT);
+        // 数值断言走 JSON 字段：contains("\"count\":3") 对 "count":30 也成立
+        assertThat(MAPPER.readTree(json).path("count").intValue()).isEqualTo(3);
         // 顶层字段顺序稳定（LinkedHashMap），便于客户端/快照依赖
         assertThat(json).startsWith("{\"documentId\":\"doc-1\",\"count\":");
     }
 
     @Test
-    void ragChunksReportsTruncationAndClampsLimit() {
+    void ragChunksReportsTruncationAndClampsLimit() throws Exception {
         String one = tools.ragChunks("doc-1", 1);
-        assertThat(one).contains("\"count\":1").contains("\"truncated\":true");
+        assertThat(MAPPER.readTree(one).path("count").intValue()).isEqualTo(1);
+        assertThat(MAPPER.readTree(one).path("truncated").booleanValue()).isTrue();
 
         // 非正数钳到 1，而不是返回空列表
         String clamped = tools.ragChunks("doc-1", 0);
-        assertThat(clamped).contains("\"count\":1").contains("\"truncated\":true");
+        assertThat(MAPPER.readTree(clamped).path("count").intValue()).isEqualTo(1);
+        assertThat(MAPPER.readTree(clamped).path("truncated").booleanValue()).isTrue();
 
         // 上限大于总数时不截断
-        assertThat(tools.ragChunks("doc-1", 99)).contains("\"truncated\":false");
+        assertThat(MAPPER.readTree(tools.ragChunks("doc-1", 99)).path("truncated").booleanValue())
+                .isFalse();
+    }
+
+    @Test
+    void ragChunksClampsToMaxChunkLimit() throws Exception {
+        ChunkCatalog bigCatalog = mock(ChunkCatalog.class);
+        List<ChunkSummary> many = java.util.stream.IntStream
+                .range(0, RagRetrievalTools.MAX_CHUNK_LIMIT + 1)
+                .mapToObj(i -> new ChunkSummary("point-" + i, "片段" + i,
+                        Map.of("doc_id", "doc-1", "chunk_type", "chunk", "chunk_index", i)))
+                .toList();
+        when(bigCatalog.listChunks("doc-1")).thenReturn(many);
+        RagRetrievalTools bigTools =
+                new RagRetrievalTools(ragService, chunkEditService, bigCatalog, MAPPER);
+
+        String json = bigTools.ragChunks("doc-1", Integer.MAX_VALUE);
+
+        // 区分度：删掉 Math.min(MAX_CHUNK_LIMIT, limit) 时 count 是 501
+        assertThat(MAPPER.readTree(json).path("count").intValue())
+                .isEqualTo(RagRetrievalTools.MAX_CHUNK_LIMIT);
+        assertThat(MAPPER.readTree(json).path("truncated").booleanValue()).isTrue();
     }
 
     @Test
     void ragGetChunkDelegatesToEditService() {
-        when(chunkEditService.getChunk(PARENT_POINT)).thenReturn("{\"pointId\":\"" + PARENT_POINT + "\"}");
+        when(chunkEditService.getChunk(PARENT_POINT))
+                .thenReturn("{\"pointId\":\"" + PARENT_POINT + "\",\"text\":\"来自编辑服务\"}");
 
         String json = tools.ragGetChunk(PARENT_POINT);
 
-        assertThat(json).contains(PARENT_POINT);
+        // 区分度：即使不调用编辑服务、直接回显 pointId，旧断言也通过
+        assertThat(json).contains("来自编辑服务");
+        verify(chunkEditService).getChunk(PARENT_POINT);
     }
 
     @Test

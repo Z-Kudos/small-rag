@@ -3,7 +3,11 @@ package com.smallrag.ragmcp.rag;
 import com.smallrag.ragmcp.rag.IndexActivityGuard.Lease;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -221,5 +225,39 @@ class IndexActivityGuardTest {
         } finally {
             guard.release(outer);
         }
+    }
+
+    @Test
+    void concurrentTryAcquireLetsExactlyOneThreadWin() throws Exception {
+        int threads = 8;
+        CyclicBarrier barrier = new CyclicBarrier(threads);
+        ExecutorService executor = Executors.newFixedThreadPool(threads);
+        List<Lease> acquired = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch done = new CountDownLatch(threads);
+        try {
+            for (int i = 0; i < threads; i++) {
+                int index = i;
+                executor.submit(() -> {
+                    try {
+                        barrier.await(5, TimeUnit.SECONDS);
+                        guard.tryAcquire(IndexActivityGuard.reindex("task-" + index))
+                                .ifPresent(acquired::add);
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    } finally {
+                        done.countDown();
+                    }
+                });
+            }
+            assertThat(done.await(10, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            executor.shutdownNow();
+        }
+
+        // 核心 CAS 路径：N 个线程同时抢，必须恰好一个成功
+        assertThat(acquired).hasSize(1);
+        assertThat(guard.owner()).contains(acquired.getFirst().label());
+        assertThat(guard.release(acquired.getFirst())).isTrue();
+        assertThat(guard.owner()).isEmpty();
     }
 }

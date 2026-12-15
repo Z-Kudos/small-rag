@@ -17,19 +17,18 @@ import static org.assertj.core.api.Assertions.assertThat;
  * SQLite 后端的应用上下文冒烟测试：rag.vector-store.type=sqlite 时
  * 装配、schema 创建与启动校验成立，且不依赖任何外部服务。
  *
- * <p>只验证上下文装配，不做写入；两处维度显式设为 8 只保证两个后端配置来源一致
- * （覆盖 EMBEDDING_DIMENSION 回退 QDRANT_DIMENSION 的路径），并不代表 Embedding
- * 模型输出维度与 SQLite schema 一致。
+ * <p>只验证上下文装配，不做写入也不做检索：维度保持默认值，因此 SQLite schema
+ * 与自动装配的 Embedding 模型默认维度来自同一占位符，不会出现“schema 8 维、
+ * 模型 1536 维”的假一致。{@code EMBEDDING_DIMENSION → QDRANT_DIMENSION} 的占位符
+ * 回退属于 application.yml 的解析行为，本上下文测试显式覆盖维度时反而会让回退
+ * 不再求值，因此不在这里覆盖。
  *
  * @author zjk
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "rag.vector-store.type=sqlite",
         // 与生产同一来源：VECTOR_STORE_TYPE 同时绑定这两个键，必须同步
-        "spring.ai.vectorstore.type=sqlite",
-        "rag.vector-store.sqlite.dimension=8",
-        // EMBEDDING_DIMENSION 回退 QDRANT_DIMENSION：两处必须一致
-        "rag.qdrant.dimension=8"
+        "spring.ai.vectorstore.type=sqlite"
 })
 class SmallRagApplicationSqliteTest {
 

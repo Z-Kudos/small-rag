@@ -2,13 +2,18 @@ package com.smallrag.ragmcp.mcp;
 
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
+import com.smallrag.ragmcp.rag.vectorstore.ChunkSummary;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.stream.IntStream;
 
 import static com.smallrag.ragmcp.mcp.ChunkCatalogFixture.CHILD_1_POINT;
 import static com.smallrag.ragmcp.mcp.ChunkCatalogFixture.CHILD_2_POINT;
@@ -100,9 +105,24 @@ class RagGraphToolsTest {
                 .isEqualTo(1);
         assertThat(objectMapper.readTree(tools.ragGraph("doc:doc-1", 2, -5)).path("nodes").size())
                 .isEqualTo(1);
-        // 超过硬上限也只按全图返回，不越界
-        assertThat(objectMapper.readTree(tools.ragGraph("doc:doc-1", 2, Integer.MAX_VALUE))
-                .path("nodes").size()).isEqualTo(full.path("nodes").size());
+    }
+
+    @Test
+    void ragGraphClampsNodeLimitAtHardMaximum() throws Exception {
+        // 夹具只有个位数节点，远小于硬上限；要区分“是否真的截到 5000”必须超过上限
+        ChunkCatalog bigCatalog = mock(ChunkCatalog.class);
+        List<ChunkSummary> many = IntStream.range(0, RagGraphTools.MAX_GRAPH_LIMIT + 1)
+                .mapToObj(i -> new ChunkSummary(UUID.randomUUID().toString(), "片段" + i,
+                        Map.of("doc_id", "doc-1", "chunk_type", "chunk", "chunk_index", i)))
+                .toList();
+        when(bigCatalog.listChunks(null)).thenReturn(many);
+        when(bigCatalog.listChunks("doc-1")).thenReturn(many);
+        RagGraphTools bigTools = new RagGraphTools(ragService, bigCatalog, objectMapper);
+
+        JsonNode graph = objectMapper.readTree(bigTools.ragGraph("doc:doc-1", 2, Integer.MAX_VALUE));
+
+        // 区分度：删掉 Math.min(MAX_GRAPH_LIMIT, limit) 时节点数会是 5002
+        assertThat(graph.path("nodes").size()).isEqualTo(RagGraphTools.MAX_GRAPH_LIMIT);
     }
 
     @Test

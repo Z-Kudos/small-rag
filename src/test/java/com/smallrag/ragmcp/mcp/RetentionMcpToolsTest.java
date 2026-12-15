@@ -19,6 +19,8 @@ import static org.mockito.Mockito.when;
  */
 class RetentionMcpToolsTest {
 
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
     private final RetentionCleanupService cleanupService = mock(RetentionCleanupService.class);
     private final RetentionMcpTools tools = new RetentionMcpTools(cleanupService, new ObjectMapper());
 
@@ -70,14 +72,16 @@ class RetentionMcpToolsTest {
     }
 
     @Test
-    void retentionStatusDelegatesToService() {
+    void retentionStatusDelegatesToService() throws Exception {
         when(cleanupService.status()).thenReturn(Map.of(
                 "enabled", true, "ttlSeconds", 3600L, "maxDocumentsPerRun", 5));
 
-        assertThat(tools.ragRetentionStatus())
-                .contains("\"enabled\":true")
-                .contains("\"ttlSeconds\":3600")
-                .contains("\"maxDocumentsPerRun\":5");
+        String json = tools.ragRetentionStatus();
+
+        assertThat(json).contains("\"enabled\":true");
+        // 数值断言走 JSON 字段：contains("\"ttlSeconds\":3600") 对 36000 也成立
+        assertThat(MAPPER.readTree(json).path("ttlSeconds").longValue()).isEqualTo(3600L);
+        assertThat(MAPPER.readTree(json).path("maxDocumentsPerRun").intValue()).isEqualTo(5);
         verify(cleanupService).status();
     }
 

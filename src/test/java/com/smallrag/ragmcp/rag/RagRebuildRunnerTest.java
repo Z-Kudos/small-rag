@@ -366,6 +366,30 @@ class RagRebuildRunnerTest {
     }
 
     @Test
+    void nullSkipDocumentIdsIsTreatedAsEmptySet() {
+        ArchivedDocument first = archived("第一篇文章", "a");
+        stubArchive(archive, first);
+
+        // 区分性：若 null 分支被删（直接 Set.copyOf），这里会 NPE
+        RagService.RebuildResult result = runner().reindexArchived(false, ReindexListener.NOOP, null);
+
+        assertThat(result.succeeded()).isEqualTo(1);
+        assertThat(result.failed()).isZero();
+    }
+
+    @Test
+    void nonClearReindexOnEmptyArchiveCompletesWithZeroCounts() {
+        when(archive.listSummaries()).thenReturn(List.of());
+        List<ReindexProgress> events = new ArrayList<>();
+
+        // clearFirst=false 且归档为空：正常完成，而不是像 rebuild 一样拒绝
+        RagService.RebuildResult result = runner().reindexArchived(false, events::add);
+
+        assertThat(result).isEqualTo(new RagService.RebuildResult(0, 0, 0, false));
+        assertThat(events.getLast().stage()).isEqualTo(ReindexProgress.Stage.COMPLETED);
+    }
+
+    @Test
     void rebuildRefusesToClearWhenArchiveIsCorrupt() {
         String readableId = UUID.randomUUID().toString();
         String corruptId = UUID.randomUUID().toString();
@@ -552,6 +576,7 @@ class RagRebuildRunnerTest {
             }, "direct-reindex-archived");
             other.start();
             other.join(5_000);
+            assertThat(other.isAlive()).as("线程未在超时内退出").isFalse();
         } finally {
             guard.release(lease);
         }

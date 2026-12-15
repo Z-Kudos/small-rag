@@ -40,12 +40,14 @@ class ContextAssemblerTest {
     }
 
     @Test
-    void fallbackClampsAnchorEndToTextLength() {
+    void fallbackAnchorUsesOnlyMatchedHeadPrefix() {
         RagProperties properties = new RagProperties();
         properties.setMaxChunkChars(70);
 
-        // 锚点只有头部 64 字符能匹配，且命中位置在文本尾部：
-        // anchorEnd 必须钳制到 text.length()，否则 substring 越界
+        // 完整锚点匹配失败（anchor 的 Z 尾部不在原文中），退化用锚点头部 64 字符定位：
+        // 命中的 64 个 H 位于文本尾部，窗口必须围绕命中处而不是围绕整个 anchor。
+        // located 的匹配长度必然落在原文内，ContextAssembler 里的 Math.min(text.length(), ...)
+        // 是不可达的纯防御，本用例无法（也不需要）区分它。
         String anchor = "H".repeat(64) + "Z".repeat(100);
         String text = "a".repeat(300) + "H".repeat(64);
 
@@ -53,7 +55,6 @@ class ContextAssemblerTest {
                 .buildContext(List.of(document(text, anchor)));
 
         assertThat(context).isEqualTo("[1] …" + "a".repeat(208) + "H".repeat(64) + "\n");
-        assertThat(context).doesNotContain("Z");
     }
 
     @Test

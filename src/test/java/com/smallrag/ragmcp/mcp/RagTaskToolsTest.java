@@ -62,13 +62,16 @@ class RagTaskToolsTest {
     }
 
     @Test
-    void taskStatusReturnsLatestTask() {
+    void taskStatusReturnsLatestTask() throws Exception {
         when(reindexTaskService.status(null)).thenReturn(Optional.of(taskView("task-3", "reindex", "reindexing", 50)));
 
-        assertThat(tools.ragTaskStatus(null))
+        String json = tools.ragTaskStatus(null);
+
+        assertThat(json)
                 .contains("\"taskId\":\"task-3\"")
-                .contains("\"status\":\"reindexing\"")
-                .contains("\"percent\":50");
+                .contains("\"status\":\"reindexing\"");
+        // 数值断言走 JSON 字段：contains("\"percent\":50") 对 500 也成立
+        assertThat(MAPPER.readTree(json).path("percent").intValue()).isEqualTo(50);
     }
 
     @Test
@@ -81,14 +84,22 @@ class RagTaskToolsTest {
     @Test
     void taskStatusForUnknownIdIsAnErrorNotEmptyIdle() {
         when(reindexTaskService.status("missing")).thenReturn(Optional.empty());
-        when(reindexTaskService.status("  ")).thenReturn(Optional.empty());
 
         // 拼错或被 LRU 清理的 id 不能伪装成“从未执行过任务”
         assertThat(tools.ragTaskStatus("missing"))
                 .contains("\"error\"")
                 .contains("任务不存在或已被清理: missing")
                 .doesNotContain("\"status\":\"IDLE\"");
-        assertThat(tools.ragTaskStatus("  ")).contains("\"status\":\"IDLE\"");
+    }
+
+    @Test
+    void taskStatusBlankIdResolvesLatestTask() {
+        // 空白 id 的真实语义是“最近一次任务”（ReindexTaskRegistry.resolve），不是未知 id
+        when(reindexTaskService.status("  ")).thenReturn(Optional.of(taskView("task-6", "reindex", "completed", 100)));
+
+        assertThat(tools.ragTaskStatus("  "))
+                .contains("\"taskId\":\"task-6\"")
+                .contains("\"status\":\"completed\"");
     }
 
     @Test

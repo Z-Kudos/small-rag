@@ -57,6 +57,19 @@ class ChunkingSignatureTest {
     }
 
     @Test
+    void separatorOrderChangesSignature() {
+        RagProperties properties = new RagProperties();
+        properties.getChunking().setStrategy(ChunkingStrategy.RECURSIVE);
+        properties.getChunking().getRecursive().setSeparators(List.of("\n\n", "。"));
+        String first = ChunkingSignature.of(properties);
+
+        properties.getChunking().getRecursive().setSeparators(List.of("。", "\n\n"));
+
+        // 分隔符按顺序尝试，顺序不同切分结果不同：签名不能把列表当集合
+        assertThat(ChunkingSignature.of(properties)).isNotEqualTo(first);
+    }
+
+    @Test
     void irrelevantParametersDoNotChangeSignature() {
         RagProperties properties = new RagProperties();
         properties.getChunking().setStrategy(ChunkingStrategy.FIXED);

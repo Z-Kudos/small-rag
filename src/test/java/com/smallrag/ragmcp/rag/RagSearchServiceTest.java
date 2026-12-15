@@ -66,9 +66,13 @@ class RagSearchServiceTest {
     }
 
     private static Filter.Expression captorFilter(VectorStore vectorStore) {
+        return captorRequest(vectorStore).getFilterExpression();
+    }
+
+    private static SearchRequest captorRequest(VectorStore vectorStore) {
         ArgumentCaptor<SearchRequest> request = ArgumentCaptor.forClass(SearchRequest.class);
         verify(vectorStore).similaritySearch(request.capture());
-        return request.getValue().getFilterExpression();
+        return request.getValue();
     }
 
     private static Filter.Expression asExpression(Filter.Operand operand) {
@@ -206,12 +210,19 @@ class RagSearchServiceTest {
     @Test
     void searchWithTagsAndCategoryBuildsCombinedFilter() {
         VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = fixedProperties();
+        properties.setMinScore(0.42);
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
-        RagSearchService service = fixedService(vectorStore, mock(EmbeddingModel.class));
+        RagSearchService service = searchService(vectorStore, properties,
+                new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
 
         service.search("任意问题", 4, true, List.of("rag"), "技术");
 
-        Filter.Expression filter = captorFilter(vectorStore);
+        SearchRequest request = captorRequest(vectorStore);
+        // 过滤会缩小候选集：按 4 倍召回；阈值必须来自配置而不是被丢掉
+        assertThat(request.getTopK()).isEqualTo(16);
+        assertThat(request.getSimilarityThreshold()).isEqualTo(0.42);
+        Filter.Expression filter = request.getFilterExpression();
         assertThat(filter).isNotNull();
         // 组合方式必须是 AND（tags/category 同时满足），而不是命中任一
         assertThat(combinators(filter)).isNotEmpty().containsOnly(Filter.ExpressionType.AND);
@@ -301,6 +312,8 @@ class RagSearchServiceTest {
 
         // 区分度：不按 parent_id 取回父块时，结果会是子块原文
         assertThat(results).extracting(Document::getText).containsExactly("父块完整正文");
+        // 展开结果的文档 id 是父块 pointId，而不是 parentId（真实数据里 parentId 不是 UUID）
+        assertThat(results.getFirst().getId()).isEqualTo("uuid-1");
         assertThat(results.getFirst().getMetadata()).containsEntry("matched_text", "命中的子块");
         assertThat(pointsPort.fetchParentsCalls).containsExactly(Set.of("doc-1#p0"));
 
@@ -348,6 +361,29 @@ class RagSearchServiceTest {
         // 同一父块只展开一次，且保留最高分子块的 matched_text
         assertThat(results).extracting(Document::getText).containsExactly("父块一", "父块二");
         assertThat(results.getFirst().getMetadata()).containsEntry("matched_text", "较高分子块");
+    }
+
+    @Test
+    void parentExpansionWithoutMmrKeepsHighestScoresAndTruncates() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        FakeDocumentPointsPort pointsPort = new FakeDocumentPointsPort();
+        RagProperties properties = parentChildProperties();
+        properties.setMmrLambda(1d);
+        // 输入故意乱序：不排序时按输入顺序截取会得到“父块零、父块一”
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(
+                childHit("doc-1#p0", "低分子块", 0.5),
+                childHit("doc-1#p1", "最高分子块", 0.9),
+                childHit("doc-1#p2", "中间分子块", 0.7)));
+        pointsPort.parents = Map.ofEntries(
+                parent("doc-1#p0", "父块零", null),
+                parent("doc-1#p1", "父块一", null),
+                parent("doc-1#p2", "父块二", null));
+        RagSearchService service = searchService(vectorStore, properties, pointsPort, mock(EmbeddingModel.class));
+
+        List<Document> results = service.search("问题", 2, true, null, null);
+
+        // 区分度：去掉 selectTop 的分数排序时得到输入顺序（父块零、父块一）
+        assertThat(results).extracting(Document::getText).containsExactly("父块一", "父块二");
     }
 
     @Test
@@ -496,7 +532,8 @@ class RagSearchServiceTest {
 
     private static Map.Entry<String, ParentPoint> parent(String parentId, String text, List<Float> vector) {
         float[] v = vector == null ? null : toFloatArray(vector);
-        return Map.entry(parentId, new ParentPoint(parentId, parentId, text, v));
+        // pointId 必须与 parentId 可区分：误把 parentId 当文档 id 时断言才能发现
+        return Map.entry(parentId, new ParentPoint(parentId, "point-" + parentId, text, v));
     }
 
     private static float[] toFloatArray(List<Float> vector) {

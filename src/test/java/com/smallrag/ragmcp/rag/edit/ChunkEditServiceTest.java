@@ -220,6 +220,30 @@ class ChunkEditServiceTest {
     }
 
     @Test
+    void deleteChunkOfLastChunkDeletesWholeDocumentAndClearsState() {
+        archivedWith("KLMNOP");
+
+        String json = service.deleteChunk("p-2", true, "KLMNOP");
+
+        // 删空最后一个片段：与 rag_delete 一致整篇删除并清理导入墓碑
+        assertThat(json).contains("\"documentId\":\"doc-1\"");
+        verify(ragService).delete("doc-1");
+        verify(sourceSyncService).removeFromState("doc-1");
+        verify(ragService, never()).update(anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void stripHeadingPrefixRemovesOnlyTheHeadingLine() {
+        assertThat(ChunkEditService.stripHeadingPrefix("指南 > 安装\n正文", "指南 > 安装"))
+                .isEqualTo("正文");
+        // heading 只是开头的一部分：不是完整前缀时原样保留
+        assertThat(ChunkEditService.stripHeadingPrefix("指南 > 安装\n正文", "指南"))
+                .isEqualTo("指南 > 安装\n正文");
+        assertThat(ChunkEditService.stripHeadingPrefix("正文", null)).isEqualTo("正文");
+        assertThat(ChunkEditService.stripHeadingPrefix(null, "指南")).isEmpty();
+    }
+
+    @Test
     void unknownPointIdIsRejected() {
         assertThatThrownBy(() -> service.getChunk("no-such-point"))
                 .isInstanceOf(IllegalArgumentException.class)

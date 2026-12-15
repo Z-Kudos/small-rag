@@ -94,10 +94,9 @@ class EmbeddingConfigTest {
         ArgumentCaptor<Timeout> captor = ArgumentCaptor.forClass(Timeout.class);
         verify(builder).timeout(captor.capture());
         Timeout timeout = captor.getValue();
+        // 只断言配置值传入的接缝；write/request 的形状与下限由 OpenAiHttpTimeoutsTest 权威覆盖
         assertThat(timeout.connect()).isEqualTo(Duration.ofSeconds(2));
         assertThat(timeout.read()).isEqualTo(Duration.ofSeconds(3));
-        assertThat(timeout.write()).isEqualTo(Duration.ofSeconds(3));
-        assertThat(timeout.request()).isEqualTo(Duration.ofSeconds(5));
 
         // 任务级主动取消：拦截器必须注册到同一个 HTTP 客户端
         verify(builder).interceptor(any(Interceptor.class));

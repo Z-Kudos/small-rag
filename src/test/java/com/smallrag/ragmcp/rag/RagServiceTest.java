@@ -834,6 +834,18 @@ class RagServiceTest {
     }
 
     @Test
+    void queryConvergesUnexpectedSearchFailureToPlainText() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenThrow(
+                new RuntimeException("检索后端不可用", new IllegalStateException("collection missing")));
+        RagService service = newService(vectorStore, new RagProperties()).build();
+
+        // 非熔断异常：返回可读提示并带最内层根因，而不是把英文堆栈透给用户
+        assertThat(service.query("任意问题", 3))
+                .isEqualTo("知识库检索失败，请确认向量库与 Embedding 模型可用：collection missing");
+    }
+
+    @Test
     void queryReturnsBudgetExceededAnswerWhenContextBudgetTooSmall() {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();

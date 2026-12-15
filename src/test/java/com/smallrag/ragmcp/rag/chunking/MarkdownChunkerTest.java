@@ -490,4 +490,13 @@ class MarkdownChunkerTest {
 
         assertThat(threshold).isEqualTo(0.75d);
     }
+
+    @Test
+    void overlapIsCappedAtHalfOfMax() {
+        String markdown = ("字".repeat(50) + "\n\n").repeat(4);
+
+        // overlap 超过上限一半时与恰好一半等价（上限在 10% 回落判断之前生效）
+        assertThat(MarkdownChunker.chunk(markdown, 20, 100, " > ", Map.of()))
+                .isEqualTo(MarkdownChunker.chunk(markdown, 20, 10, " > ", Map.of()));
+    }
 }

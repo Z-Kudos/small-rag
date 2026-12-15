@@ -191,4 +191,15 @@ class TextWeightsTest {
         assertThat(TextWeights.fitCharsBefore(text, 100, 0.5)).isEqualTo(2);
         assertThat(TextWeights.fitCharsBefore(text, 100, 0.25)).isEqualTo(2);
     }
+
+    @Test
+    void fitCharsFromOffsetMatchesSubstring() {
+        String full = "abc 向量数据库 def，长文本内容";
+
+        // 非零 offset 与先截子串再算等价（码点对齐不因起点偏移而漂移）
+        for (double maxWeight : new double[] { 0.5d, 1d, 2.5d, 4d, 100d }) {
+            assertThat(TextWeights.fitChars(full, 3, maxWeight))
+                    .isEqualTo(TextWeights.fitChars(full.substring(3), maxWeight));
+        }
+    }
 }

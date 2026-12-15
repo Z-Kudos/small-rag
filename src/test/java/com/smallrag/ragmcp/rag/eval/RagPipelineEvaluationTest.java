@@ -64,9 +64,19 @@ class RagPipelineEvaluationTest {
             String expectedDocId = context.docIds().get(query.getValue());
             List<String> ranked = rank(context.service().search(query.getKey(), 3, false));
 
-            hits.add(EvalMetrics.hitAtK(ranked, Set.of(expectedDocId), 3));
-            rrs.add(EvalMetrics.reciprocalRank(ranked, Set.of(expectedDocId), 3));
-            ndcgs.add(EvalMetrics.ndcgAtK(ranked, Set.of(expectedDocId), 3));
+            double hit = EvalMetrics.hitAtK(ranked, Set.of(expectedDocId), 3);
+            double rr = EvalMetrics.reciprocalRank(ranked, Set.of(expectedDocId), 3);
+            double ndcg = EvalMetrics.ndcgAtK(ranked, Set.of(expectedDocId), 3);
+            // 逐条断言并带上 query：均值只报 0.75 时无法知道是哪条退化
+            assertThat(hit).as("hit query=%s expected=%s ranked=%s", query.getKey(), expectedDocId, ranked)
+                    .isEqualTo(1d);
+            assertThat(rr).as("rr query=%s expected=%s ranked=%s", query.getKey(), expectedDocId, ranked)
+                    .isCloseTo(1d, within(1e-9));
+            assertThat(ndcg).as("ndcg query=%s expected=%s ranked=%s", query.getKey(), expectedDocId, ranked)
+                    .isCloseTo(1d, within(1e-9));
+            hits.add(hit);
+            rrs.add(rr);
+            ndcgs.add(ndcg);
         }
 
         assertThat(EvalMetrics.mean(hits)).isEqualTo(1d);

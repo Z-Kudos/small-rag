@@ -374,6 +374,43 @@ class QdrantConfigTest {
     }
 
     @Test
+    void ensureFailsFastWhenCollectionProbeTimesOut() {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        properties.setInitTimeoutMs(1);
+        // 永不完成的 future：get(timeout) 必须走 TimeoutException 分支，而不是无限等待
+        when(client.collectionExistsAsync(COLLECTION))
+                .thenReturn(com.google.common.util.concurrent.SettableFuture.create());
+        QdrantCollectionManager manager = new QdrantCollectionManager(
+                client, properties, mock(ScheduledExecutorService.class));
+
+        assertThatThrownBy(manager::ensure)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("集合初始化失败");
+    }
+
+    @Test
+    void ensurePropagatesInterruptAndKeepsFlag() {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        when(client.collectionExistsAsync(COLLECTION))
+                .thenReturn(com.google.common.util.concurrent.SettableFuture.create());
+        QdrantCollectionManager manager = new QdrantCollectionManager(
+                client, properties, mock(ScheduledExecutorService.class));
+
+        Thread.currentThread().interrupt();
+        try {
+            // 中断是取消信号：必须保留中断标志并显式报告，不能当成普通超时吞掉
+            assertThatThrownBy(manager::ensure)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("中断");
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
     void interruptedProbeFailureIsNotSwallowedAsUnavailable() {
         QdrantClient client = mock(QdrantClient.class);
         when(client.countAsync(COLLECTION)).thenAnswer(invocation -> {

@@ -136,17 +136,16 @@ class ChatConfigTest {
     }
 
     @Test
-    void chatTimeoutsAreIndependentFromEmbedding() {
+    void chatTimeoutUsesChatConfig() {
         RagProperties.Chat chat = new RagProperties.Chat();
         chat.setConnectTimeoutMs(2_000);
         chat.setReadTimeoutMs(3_000);
 
         Timeout timeout = ChatConfig.chatTimeout(chat);
 
+        // 只断言输入到输出的映射；write/request 的形状与下限由 OpenAiHttpTimeoutsTest 权威覆盖
         assertThat(timeout.connect()).isEqualTo(Duration.ofSeconds(2));
         assertThat(timeout.read()).isEqualTo(Duration.ofSeconds(3));
-        assertThat(timeout.write()).isEqualTo(Duration.ofSeconds(3));
-        assertThat(timeout.request()).isEqualTo(Duration.ofSeconds(5));
     }
 
     @Test

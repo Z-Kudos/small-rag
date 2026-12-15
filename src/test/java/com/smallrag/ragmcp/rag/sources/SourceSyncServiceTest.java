@@ -449,6 +449,25 @@ class SourceSyncServiceTest {
     }
 
     @Test
+    void maxFilesPerScanTruncationDoesNotDeleteUnprocessedFiles() throws Exception {
+        write(notes, "a.md", "AAA");
+        write(notes, "b.md", "BBB");
+        assertThat(service.sync(false).indexed()).isEqualTo(2);
+
+        properties.getSources().setMaxFilesPerScan(1);
+        properties.getSources().setDeleteMissing(true);
+        write(notes, "a.md", "AAA-changed");
+        write(notes, "b.md", "BBB-changed");
+
+        SourceSyncService.Summary summary = service.sync(false);
+
+        assertThat(summary.truncated()).isTrue();
+        // seenKeys 来自完整扫描而不是“本轮已处理”：被截断的 b.md 不得被当成已删除
+        verify(ragService, never()).delete(anyString());
+        assertThat(summary.deleted()).isZero();
+    }
+
+    @Test
     void rejectsWhenReindexActivityIsRunning() {
         IndexActivityGuard.Lease lease =
                 guard.tryAcquire(IndexActivityGuard.reindex("task-1")).orElseThrow();

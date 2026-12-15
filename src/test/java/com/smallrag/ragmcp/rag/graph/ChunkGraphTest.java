@@ -4,6 +4,7 @@ import com.smallrag.ragmcp.rag.vectorstore.ChunkSummary;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static com.smallrag.ragmcp.rag.graph.GraphTestSupport.catalogOf;
 import static com.smallrag.ragmcp.rag.graph.GraphTestSupport.chunk;
@@ -87,6 +88,19 @@ class ChunkGraphTest {
         // depth=1 时 chunk 处于 frontier 不再展开，父块 ↔ 子块的边仍需与诱导子图一致
         assertThat(edgesOf(fromCatalog, "parent_of"))
                 .containsExactlyInAnyOrderElementsOf(edgesOf(fromFull, "parent_of"));
+    }
+
+    @Test
+    void linksMetaAcceptsListAndLegacyCommaString() {
+        // 旧 payload 的字符串形态：逗号拆分、strip、丢弃空项
+        assertThat(ChunkGraph.linksMeta(Map.of("links", " b.md ,, c.md ")))
+                .containsExactly("b.md", "c.md");
+        // 已知限制（Javadoc 已记录）：目标本身含逗号时无法与多项区分
+        assertThat(ChunkGraph.linksMeta(Map.of("links", "a,b.md"))).containsExactly("a", "b.md");
+        // 新写入的列表形态原样使用
+        assertThat(ChunkGraph.linksMeta(Map.of("links", List.of("a.md")))).containsExactly("a.md");
+        assertThat(ChunkGraph.linksMeta(Map.of())).isEmpty();
+        assertThat(ChunkGraph.linksMeta(Map.of("links", "   "))).isEmpty();
     }
 
     @Test

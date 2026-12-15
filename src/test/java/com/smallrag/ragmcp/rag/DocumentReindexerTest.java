@@ -43,6 +43,7 @@ class DocumentReindexerTest {
             }, "direct-document-reindex");
             other.start();
             other.join(5_000);
+            assertThat(other.isAlive()).as("线程未在超时内退出").isFalse();
         } finally {
             guard.release(lease);
         }

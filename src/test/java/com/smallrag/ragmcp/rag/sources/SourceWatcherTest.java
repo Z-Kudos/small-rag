@@ -1,6 +1,7 @@
 package com.smallrag.ragmcp.rag.sources;
 
 import com.smallrag.ragmcp.config.RagProperties;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -32,6 +33,19 @@ class SourceWatcherTest {
 
     @TempDir
     Path tempDir;
+
+    /**
+     * 线程按名字查找：上一个用例的 watcher 线程若尚未退出，本用例会挂到旧线程上
+     * （假阳性/偶发失败）。每个用例结束后等它真正退出。
+     */
+    @AfterEach
+    void awaitWatcherThreadExit() throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline && watcherThread() != null) {
+            Thread.sleep(10);
+        }
+        assertThat(watcherThread()).as("watcher 线程必须在用例结束后退出").isNull();
+    }
 
     @Test
     void registersNewDirectoryRelativeToSourceRoot() throws Exception {

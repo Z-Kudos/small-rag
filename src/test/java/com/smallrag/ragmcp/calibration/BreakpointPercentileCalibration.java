@@ -100,8 +100,9 @@ class BreakpointPercentileCalibration {
             for (String document : documents) {
                 List<TextChunk> chunks = MarkdownChunker.chunkSemantic(
                         document,
-                        defaults.getChunkSize(),
-                        defaults.getChunking().getSemantic().getMinChunkChars(),
+                        // 与生产同一口径：max<=0 回落 chunk-size，min 夹在 [0,max]
+                        ChunkingService.effectiveSemanticMaxChars(defaults),
+                        ChunkingService.effectiveSemanticMinChars(defaults),
                         ChunkingService.effectiveHeadingSeparator(defaults),
                         Map.of(),
                         model,

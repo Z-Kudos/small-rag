@@ -187,21 +187,25 @@ class ReindexTaskServiceWatchdogTest extends ReindexTaskServiceTestSupport {
         service = newService();
         ReindexTaskService.ReindexTaskView first = service.submit("reindex", false);
 
-        // 硬超时后进入宽限期：任务已撤销，但锁暂未释放
-        ReindexTaskService.ReindexTaskView revoked = awaitRevoked(first.taskId(), 10);
-        assertThat(revoked.status()).isEqualTo("reindexing");
-        assertThat(revoked.revoked()).isTrue();
-        assertThat(revoked.error()).contains("看门狗");
-        assertThat(revoked.lockReleaseAt()).isNotBlank();
-        assertThatThrownBy(() -> service.submit("reindex", false))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("撤销");
+        try {
+            // 硬超时后进入宽限期：任务已撤销，但锁暂未释放
+            ReindexTaskService.ReindexTaskView revoked = awaitRevoked(first.taskId(), 10);
+            assertThat(revoked.status()).isEqualTo("reindexing");
+            assertThat(revoked.revoked()).isTrue();
+            assertThat(revoked.error()).contains("看门狗");
+            assertThat(revoked.lockReleaseAt()).isNotBlank();
+            assertThatThrownBy(() -> service.submit("reindex", false))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("撤销");
 
-        // 宽限期到期后强制释放锁：无需重启即可提交新任务
-        ReindexTaskService.ReindexTaskView second = submitEventually(20);
-        assertThat(awaitTerminal(first.taskId(), 20).status()).isEqualTo("failed");
-        assertThat(awaitTerminal(second.taskId(), 10).status()).isEqualTo("completed");
-        releaseFirst.set(true);
+            // 宽限期到期后强制释放锁：无需重启即可提交新任务
+            ReindexTaskService.ReindexTaskView second = submitEventually(20);
+            assertThat(awaitTerminal(first.taskId(), 20).status()).isEqualTo("failed");
+            assertThat(awaitTerminal(second.taskId(), 10).status()).isEqualTo("completed");
+        } finally {
+            // worker 循环刻意忽略中断：断言失败时也必须放行，否则线程永远空转
+            releaseFirst.set(true);
+        }
     }
 
     @Test

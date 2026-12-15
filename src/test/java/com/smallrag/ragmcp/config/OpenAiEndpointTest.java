@@ -50,4 +50,11 @@ class OpenAiEndpointTest {
         assertThat(OpenAiEndpoint.problem("http://host:11434")).contains("/v1");
         assertThat(OpenAiEndpoint.problem("host:11434/v1")).contains("//");
     }
+
+    @Test
+    void rejectsNullBlankAndNonHttpSchemes() {
+        assertThat(OpenAiEndpoint.problem(null)).contains("不能为空");
+        assertThat(OpenAiEndpoint.problem("   ")).contains("不能为空");
+        assertThat(OpenAiEndpoint.problem("ftp://host/v1")).contains("http");
+    }
 }
