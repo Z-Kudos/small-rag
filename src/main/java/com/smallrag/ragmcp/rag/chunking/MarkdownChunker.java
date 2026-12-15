@@ -399,11 +399,7 @@ public final class MarkdownChunker {
                 String tail = overlapTail(buffer.lastFlushedText(), overlap);
                 Block syntheticTail = new Block(BlockType.PARAGRAPH, tail, 0, null);
                 double allowed = maxChars - blockLength - TextWeights.weight(separator(syntheticTail, block));
-                if (allowed <= 0) {
-                    tail = "";
-                } else if (TextWeights.weight(tail) > allowed) {
-                    tail = tail.substring(TextWeights.fitCharsBefore(tail, tail.length(), allowed));
-                }
+                tail = boundedTail(tail, allowed);
                 if (!tail.isBlank()) {
                     buffer.addTail(new Block(BlockType.PARAGRAPH, tail, 0, null));
                 }
@@ -549,5 +545,25 @@ public final class MarkdownChunker {
             return "";
         }
         return text.substring(TextWeights.fitCharsBefore(text, text.length(), overlap));
+    }
+
+    /**
+     * 把候选 overlap 尾部裁剪到剩余预算内，保证合成块（尾部 + 分隔符 + 本块）不超过 maxChars。
+     *
+     * <p>{@link TextWeights#fitCharsBefore} 保证返回位置之后的后缀权重不超过预算；
+     * 但当预算连一个码点都放不下时它返回 endIndex（空后缀）。此时必须丢弃整个尾部：
+     * 不能为了“保留至少一个码点”的重叠而回退一个码点，否则块会超出上限、
+     * 在 Embedding 侧被截断。
+     *
+     * @param tail    候选尾部（来自上一块的 overlap 后缀）
+     * @param allowed 本块与分隔符之外剩余的权重预算，可为负
+     * @return 权重不超过 allowed 的后缀；放不下一个码点时为空串
+     */
+    private static String boundedTail(String tail, double allowed) {
+        if (tail.isEmpty() || allowed <= 0d) {
+            return "";
+        }
+        int start = TextWeights.fitCharsBefore(tail, tail.length(), allowed);
+        return start < tail.length() ? tail.substring(start) : "";
     }
 }

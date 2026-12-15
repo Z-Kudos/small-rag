@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -35,6 +36,13 @@ final class MarkdownDocumentParser {
             "^\\s*\\|?\\s*:?-{3,}:?\\s*(?:\\|\\s*:?-{3,}:?\\s*)+\\|?\\s*$");
     private static final Pattern CALLOUT = Pattern.compile("^\\s*>\\s*\\[!.*");
 
+    /**
+     * 能证明 {@code --- ... ---} 是 frontmatter 的已知键：与 {@link #putFrontMatter}
+     * 提取的字段一致。未知键不构成证据（见 {@link #parseFrontMatter}）。
+     */
+    private static final Set<String> KNOWN_FRONT_MATTER_KEYS =
+            Set.of("title", "tags", "aliases", "description");
+
     private MarkdownDocumentParser() {
     }
 
@@ -59,11 +67,15 @@ final class MarkdownDocumentParser {
     /**
      * 解析 YAML frontmatter，返回正文和可用的元数据。
      *
-     * <p>识别是启发式的：文档以 {@code ---} 开头，且在下一条 {@code ---}/{@code ...}
-     * 之前存在列 0 的 {@code key:} 行时，整段按 frontmatter 处理。这与常见 Markdown
-     * 工具一致，但也意味着“水平线 + 含 {@code Note: ...} 的正文 + 水平线”会被误判并
-     * 吞掉中间正文：{@code ---\nNote: 正文\n---} 不产出任何片段。该歧义是已知行为，
-     * 由测试固定，不在此静默改变判定。
+     * <p>识别是启发式的：文档以列 0 的 {@code ---} 开头，在下一条列 0 的
+     * {@code ---}/{@code ...} 之前存在列 0 的<b>已知键</b>（{@code title}、{@code tags}、
+     * {@code aliases}、{@code description}）时，整段按 frontmatter 处理。键名口径与
+     * {@link #parseFrontMatterMetadata} 一致：{@code strip()} 后不区分大小写；缩进行是
+     * 上一键的续行，注释行（{@code #}）与列表项（{@code - }）不算键。
+     *
+     * <p>未知键不构成 frontmatter 证据：{@code ---\nNote: 正文\n---} 按普通 Markdown
+     * 解析（水平线 + 段落/Setext 标题），正文不会被静默吞掉。代价是真正的
+     * frontmatter 若只含未知键会被当作正文，因此常用字段必须列在已知键集合中。
      */
     private static Parsed parseFrontMatter(String markdown) {
         String[] lines = markdown.split("\n", -1);
@@ -84,15 +96,16 @@ final class MarkdownDocumentParser {
             return new Parsed(markdown, Map.of());
         }
 
-        // 只有中间确实存在 YAML key 时才按 frontmatter 处理，避免把 "---\n正文\n---" 误判
-        boolean hasYamlKey = false;
+        // 只有中间确实存在已知 YAML 键时才按 frontmatter 处理：
+        // 任意 key: 行会把 "---\nNote: 正文\n---" 这样的正文误判并整段丢弃
+        boolean hasKnownKey = false;
         for (int i = 1; i < end; i++) {
-            if (lines[i].matches("^[A-Za-z0-9_-]+\\s*:.*")) {
-                hasYamlKey = true;
+            if (isKnownFrontMatterKeyLine(lines[i])) {
+                hasKnownKey = true;
                 break;
             }
         }
-        if (!hasYamlKey) {
+        if (!hasKnownKey) {
             return new Parsed(markdown, Map.of());
         }
 
@@ -103,6 +116,26 @@ final class MarkdownDocumentParser {
                 .replaceFirst("^(?:[ \t]*\n)+", "")
                 .stripTrailing();
         return new Parsed(body, metadata);
+    }
+
+    /**
+     * 列 0 的已知 frontmatter 键行判定，与 {@link #parseFrontMatterMetadata} 的键识别一致：
+     * 缩进行是续行、注释与列表项不是键，键名 strip 后转小写再比对。
+     */
+    private static boolean isKnownFrontMatterKeyLine(String rawLine) {
+        if (rawLine.isEmpty() || Character.isWhitespace(rawLine.charAt(0))) {
+            return false;
+        }
+        String line = rawLine.strip();
+        if (line.isEmpty() || line.startsWith("#") || line.startsWith("- ")) {
+            return false;
+        }
+        int colon = line.indexOf(':');
+        if (colon <= 0) {
+            return false;
+        }
+        String key = line.substring(0, colon).strip().toLowerCase(Locale.ROOT);
+        return KNOWN_FRONT_MATTER_KEYS.contains(key);
     }
 
     /**
@@ -561,7 +594,10 @@ final class MarkdownDocumentParser {
                 currentBlocks.add(block);
             }
         }
-        if (hasContent(currentBlocks)) {
+        if (hasContent(currentBlocks) || (!currentBlocks.isEmpty() && !sections.isEmpty())) {
+            // 末尾仅标题的 section 也保留：它前面已有正文 section 时，
+            // 标题文字（如 --- ... --- 被拒绝为 frontmatter 后的 Setext 正文）
+            // 不进入任何后续 section 的 heading_path，丢弃就会静默丢内容。
             sections.add(new Section(currentMetadata, currentBlocks));
         }
         if (sections.isEmpty() && !blocks.isEmpty()) {

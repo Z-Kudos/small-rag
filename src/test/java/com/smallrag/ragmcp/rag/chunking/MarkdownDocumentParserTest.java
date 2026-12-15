@@ -391,6 +391,69 @@ class MarkdownDocumentParserTest {
     }
 
     @Test
+    void unknownKeyBlockBetweenHorizontalRulesStaysBody() {
+        // "Note:" 不是已知 frontmatter 键：不能整段吞掉，正文必须保留
+        ParsedDocument document = MarkdownDocumentParser.parse("---\nNote: 正文\n---", " > ", Map.of());
+
+        assertThat(document.blocks()).isNotEmpty();
+        assertThat(document.blocks().stream().map(Block::text).collect(Collectors.joining("\n")))
+                .contains("Note: 正文");
+        assertThat(document.sections()).isNotEmpty();
+        assertThat(document.sections()).allSatisfy(section -> assertThat(section.metadata())
+                .doesNotContainKey("frontmatter_title")
+                .doesNotContainKey("frontmatter_tags")
+                .doesNotContainKey("frontmatter_aliases")
+                .doesNotContainKey("frontmatter_description"));
+    }
+
+    @Test
+    void knownFrontMatterKeyStillStripsBlock() {
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "---\ntitle: X\n---\n正文。", " > ", Map.of());
+
+        assertThat(document.sections()).isNotEmpty();
+        assertThat(document.sections()).allSatisfy(section -> assertThat(section.metadata())
+                .containsEntry("frontmatter_title", "X"));
+        assertThat(document.blocks()).noneMatch(block -> block.text().contains("title: X"));
+        assertThat(document.blocks()).anyMatch(block -> block.text().contains("正文。"));
+    }
+
+    @Test
+    void knownKeyMatchingIgnoresCaseAndSurroundingSpaces() {
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "---\n  TAGS : [a, b]\n---\n正文。", " > ", Map.of());
+
+        // 缩进行是续行，不算键：没有列 0 的已知键 → 正文保留
+        assertThat(document.blocks()).anyMatch(block -> block.text().contains("TAGS"));
+
+        ParsedDocument columnZero = MarkdownDocumentParser.parse(
+                "---\nTAGS : [a, b]\n---\n正文。", " > ", Map.of());
+
+        assertThat(columnZero.sections().getFirst().metadata())
+                .containsEntry("frontmatter_tags", "a, b");
+    }
+
+    @Test
+    void unknownKeysWithOneKnownKeyAreFrontMatter() {
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "---\ndraft: true\ntitle: X\n---\n正文。", " > ", Map.of());
+
+        // 至少一个已知键就按 frontmatter 处理（未知键仍被剔除，只是不进元数据）
+        assertThat(document.sections().getFirst().metadata()).containsEntry("frontmatter_title", "X");
+        assertThat(document.blocks()).noneMatch(block -> block.text().contains("draft: true"));
+    }
+
+    @Test
+    void commentLineWithKnownKeyIsNotAFrontMatterKey() {
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "---\n# title: X\n---\n正文。", " > ", Map.of());
+
+        // 注释不是键（parseFrontMatterMetadata 同样跳过）：块内无已知键 → 正文保留
+        assertThat(document.blocks().stream().map(Block::text).collect(Collectors.joining("\n")))
+                .contains("# title: X");
+    }
+
+    @Test
     void fourDollarSignsIsSingleLineMathNotMultilineStart() {
         ParsedDocument document = MarkdownDocumentParser.parse("$$$$\n\n正文。", " > ", Map.of());
 

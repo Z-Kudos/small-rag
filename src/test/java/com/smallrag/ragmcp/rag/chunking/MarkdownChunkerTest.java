@@ -211,6 +211,32 @@ class MarkdownChunkerTest {
     }
 
     @Test
+    void overlapTailNeverPushesChunkOverMaxChars() {
+        // 第二块（全宽“甲”=1.0）后剩余预算 0.5 < 一个全宽码点：
+        // fitCharsBefore 返回 endIndex（空后缀）。若调用方把它当成“至少保留一个码点”，
+        // 合成块将是“甲\n\n甲”=2.5 > maxChars=2；正确行为是丢弃放不下的尾部。
+        List<TextChunk> chunks = MarkdownChunker.chunk("甲甲\n\n甲", 2, 1, " > ", Map.of());
+
+        assertThat(chunks).extracting(TextChunk::text).containsExactly("甲甲", "甲");
+        assertThat(chunks).allSatisfy(chunk ->
+                assertThat(TextWeights.weight(chunk.text())).isLessThanOrEqualTo(2));
+    }
+
+    @Test
+    void overlapTailIsTrimmedToRemainingBudget() {
+        // 第一块 30 个窄字符（7.5），overlap=4 → 候选尾部 16 个窄字符（4.0）；
+        // 第二块 6 个全宽字符（6.0）+ 分隔符 0.5 → 只剩 3.5，尾部必须裁到 14 个窄字符。
+        String markdown = "a".repeat(30) + "\n\n" + "甲".repeat(6);
+
+        List<TextChunk> chunks = MarkdownChunker.chunk(markdown, 10, 4, " > ", Map.of());
+
+        assertThat(chunks).hasSize(2);
+        assertThat(chunks.get(1).text()).isEqualTo("a".repeat(14) + "\n\n" + "甲".repeat(6));
+        assertThat(chunks).allSatisfy(chunk ->
+                assertThat(TextWeights.weight(chunk.text())).isLessThanOrEqualTo(10));
+    }
+
+    @Test
     void semanticTailMergeUsesRealBlockSeparator() {
         EmbeddingModel model = mock(EmbeddingModel.class);
         when(model.embed(anyList())).thenAnswer(invocation -> {
@@ -343,9 +369,15 @@ class MarkdownChunkerTest {
     }
 
     @Test
-    void keyLikeLineBetweenHorizontalRulesIsTreatedAsFrontMatter() {
-        // 已知歧义：列 0 的 key: 行会让 --- ... --- 被当作 frontmatter 吞掉（见 MarkdownDocumentParser Javadoc）
-        assertThat(MarkdownChunker.chunk("---\nNote: 正文\n---", 500, 0, " > ", Map.of())).isEmpty();
+    void unknownKeyBetweenHorizontalRulesKeepsBody() {
+        // 未知键不是 frontmatter 证据：块内没有已知键时整段留作正文（水平线 + 段落/Setext 标题）
+        List<TextChunk> chunks = MarkdownChunker.chunk("---\nNote: 正文\n---", 500, 0, " > ", Map.of());
+
+        assertThat(chunks).isNotEmpty();
+        assertThat(chunks).anySatisfy(chunk -> assertThat(chunk.text()).contains("Note: 正文"));
+        assertThat(chunks).allSatisfy(chunk -> assertThat(chunk.metadata())
+                .doesNotContainKey("frontmatter_title")
+                .doesNotContainKey("frontmatter_tags"));
     }
 
     @Test

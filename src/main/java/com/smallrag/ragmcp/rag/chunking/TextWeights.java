@@ -137,6 +137,10 @@ public final class TextWeights {
      * 落在代理对中间时再回退到代理对起点，因此任何预算下都不会返回代理对中间的位置。
      * 调用方无需自行对齐或裁剪；text 为 null 时与 {@link #fitChars(String, double)}
      * 一致返回 0。
+     *
+     * <p>预算不足以容纳一个码点（或 maxWeight 非正）时返回对齐后的 endIndex：
+     * 此时后缀为空、权重为 0。需要硬上限的调用方应把这种“无进展”结果当作
+     * 没有可保留的字符（丢弃整个后缀），不要为了保留重叠而额外回退一个码点。
      */
     public static int fitCharsBefore(String text, int endIndex, double maxWeight) {
         if (text == null) {
