@@ -599,21 +599,21 @@ final class MarkdownDocumentParser {
             return false;
         }
         // GFM 还要求表头与分隔行单元格数一致：| a | b | + | --- | 不是表格（cmark 同判）
-        return countNonEmptyCells(lines[index]) == countNonEmptyCells(separator);
+        return countCells(lines[index]) == countCells(separator);
     }
 
     /**
-     * 统计表格行按未转义 {@code |} 切分后的非空单元格数。
+     * 统计表格行的单元格数：按未转义 {@code |} 切分，只丢弃首/尾管道产生的空段。
      *
      * <p>{@code \|} 是单元格内的转义竖线，不参与切分（反斜杠按奇偶配对，
-     * {@code \\|} 仍是分隔符）；前后导 {@code |} 产生的空段不计。与
-     * {@link #TABLE_SEPARATOR} 的“每格至少 3 个连字符”一样，空单元格不构成一列。
+     * {@code \\|} 仍是分隔符）。内部空单元格仍是一列（GFM 允许空表头格，
+     * 如 {@code | | b |} 是两列）；仅行首/行尾的空段由外围管道产生、不构成列。
      *
      * @param row 表格行
-     * @return 非空单元格数
+     * @return 单元格数
      */
-    private static int countNonEmptyCells(String row) {
-        int cells = 0;
+    private static int countCells(String row) {
+        List<String> segments = new ArrayList<>();
         int start = 0;
         boolean escaped = false;
         for (int i = 0; i < row.length(); i++) {
@@ -623,16 +623,18 @@ final class MarkdownDocumentParser {
             } else if (value == '\\') {
                 escaped = true;
             } else if (value == '|') {
-                if (!row.substring(start, i).isBlank()) {
-                    cells++;
-                }
+                segments.add(row.substring(start, i));
                 start = i + 1;
             }
         }
-        if (!row.substring(start).isBlank()) {
-            cells++;
+        segments.add(row.substring(start));
+        if (!segments.isEmpty() && segments.getFirst().isBlank()) {
+            segments.removeFirst();
         }
-        return cells;
+        if (!segments.isEmpty() && segments.getLast().isBlank()) {
+            segments.removeLast();
+        }
+        return segments.size();
     }
 
     /**

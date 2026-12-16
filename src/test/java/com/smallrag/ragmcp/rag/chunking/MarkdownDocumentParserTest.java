@@ -664,6 +664,26 @@ class MarkdownDocumentParserTest {
     }
 
     @Test
+    void emptyHeaderCellStillCountsAsColumn() {
+        // GFM 允许空表头格：| | b | 是两列（cmark-gfm/GitHub 同样渲染），不能因空值误拒
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "| | b |\n| --- | --- |\n| v1 | v2 |\n", " > ", Map.of());
+
+        assertThat(document.blocks()).extracting(Block::type)
+                .containsExactly(BlockType.TABLE);
+    }
+
+    @Test
+    void interiorEmptyHeaderCellStillCountsAsColumn() {
+        // 内部空单元格（| a || b |）同样是三列
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "| a || b |\n| --- | --- | --- |\n", " > ", Map.of());
+
+        assertThat(document.blocks()).extracting(Block::type)
+                .containsExactly(BlockType.TABLE);
+    }
+
+    @Test
     void pipeHeaderWithDashOnlyUnderlineIsSetextHeadingNotTable() {
         // GFM 表格要求分隔行也含单元格分隔（|）；纯 --- 不是一列分隔行。
         // CommonMark/cmark 对 a | b + --- 的输出是 <h2>a | b</h2>。
