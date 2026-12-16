@@ -644,6 +644,26 @@ class MarkdownDocumentParserTest {
     }
 
     @Test
+    void tableHeaderWithFewerCellsThanSeparatorIsNotTable() {
+        // GFM 要求表头与分隔行单元格数一致：| a | b | + | --- | 不是表格（cmark 同判，r9 也是段落）
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "| a | b |\n| --- |\n", " > ", Map.of());
+
+        assertThat(document.blocks()).extracting(Block::type)
+                .containsExactly(BlockType.PARAGRAPH);
+    }
+
+    @Test
+    void tableHeaderWithMoreCellsThanSeparatorIsNotTable() {
+        // 反方向同样不一致：| a | + | --- | --- | 不是表格
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "| a |\n| --- | --- |\n", " > ", Map.of());
+
+        assertThat(document.blocks()).extracting(Block::type)
+                .containsExactly(BlockType.PARAGRAPH);
+    }
+
+    @Test
     void pipeHeaderWithDashOnlyUnderlineIsSetextHeadingNotTable() {
         // GFM 表格要求分隔行也含单元格分隔（|）；纯 --- 不是一列分隔行。
         // CommonMark/cmark 对 a | b + --- 的输出是 <h2>a | b</h2>。

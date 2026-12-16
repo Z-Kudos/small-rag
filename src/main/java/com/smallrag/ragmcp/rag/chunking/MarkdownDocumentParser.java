@@ -589,12 +589,50 @@ final class MarkdownDocumentParser {
     }
 
     private static boolean isTableStart(String[] lines, int index) {
-        return lines[index].contains("|")
-                && index + 1 < lines.length
-                // 分隔行也必须含 |：纯 --- 不是一列分隔行（否则 a | b + --- 会被吞成 TABLE+HR，
-                // 而 CommonMark 是 Setext 标题）
-                && lines[index + 1].contains("|")
-                && TABLE_SEPARATOR.matcher(lines[index + 1]).matches();
+        if (index + 1 >= lines.length || !lines[index].contains("|")) {
+            return false;
+        }
+        String separator = lines[index + 1];
+        // 分隔行也必须含 |：纯 --- 不是一列分隔行（否则 a | b + --- 会被吞成 TABLE+HR，
+        // 而 CommonMark 是 Setext 标题）
+        if (!separator.contains("|") || !TABLE_SEPARATOR.matcher(separator).matches()) {
+            return false;
+        }
+        // GFM 还要求表头与分隔行单元格数一致：| a | b | + | --- | 不是表格（cmark 同判）
+        return countNonEmptyCells(lines[index]) == countNonEmptyCells(separator);
+    }
+
+    /**
+     * 统计表格行按未转义 {@code |} 切分后的非空单元格数。
+     *
+     * <p>{@code \|} 是单元格内的转义竖线，不参与切分（反斜杠按奇偶配对，
+     * {@code \\|} 仍是分隔符）；前后导 {@code |} 产生的空段不计。与
+     * {@link #TABLE_SEPARATOR} 的“每格至少 3 个连字符”一样，空单元格不构成一列。
+     *
+     * @param row 表格行
+     * @return 非空单元格数
+     */
+    private static int countNonEmptyCells(String row) {
+        int cells = 0;
+        int start = 0;
+        boolean escaped = false;
+        for (int i = 0; i < row.length(); i++) {
+            char value = row.charAt(i);
+            if (escaped) {
+                escaped = false;
+            } else if (value == '\\') {
+                escaped = true;
+            } else if (value == '|') {
+                if (!row.substring(start, i).isBlank()) {
+                    cells++;
+                }
+                start = i + 1;
+            }
+        }
+        if (!row.substring(start).isBlank()) {
+            cells++;
+        }
+        return cells;
     }
 
     /**
