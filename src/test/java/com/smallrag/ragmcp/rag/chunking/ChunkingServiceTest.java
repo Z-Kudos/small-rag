@@ -299,7 +299,8 @@ class ChunkingServiceTest {
 
         assertThat(result.parentCount()).isEqualTo(5);
         // 独立字面期望：480 当量正文、父窗口 120/10 → 首块 20 句，后续每块推进 110 当量，
-        // 末块只剩 8 句（含 2 字重叠）。用生产切分器现算期望会让两边一起错。
+        // 末块 46 当量（“库内容。”4 当量 + 7 整句 42 当量，其中首句与上一块重叠 10 当量）。
+        // 用生产切分器现算期望会让两边一起错。
         assertThat(result.parents()).hasSize(5);
         assertThat(result.parents().getFirst().text()).isEqualTo("知识库内容。".repeat(20));
         assertThat(result.parents().getLast().text()).isEqualTo("库内容。" + "知识库内容。".repeat(7));

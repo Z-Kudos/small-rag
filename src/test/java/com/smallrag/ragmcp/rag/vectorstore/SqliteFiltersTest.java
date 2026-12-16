@@ -201,6 +201,32 @@ class SqliteFiltersTest {
     }
 
     @Test
+    void unsupportedOperandShapesThrowIllegalArgument() {
+        // F-8-9：matches 的不支持形态必须显式抛 IllegalArgumentException（静默降级会把
+        // 过滤错误伪装成“不匹配”）。注：ExpressionType 枚举当前 13 个值全部被 switch
+        // 覆盖，default 分支不可触发；这里锁定可达的不支持操作数/键/值形态分支。
+        Filter.Expression andWithKeyOperand = new Filter.Expression(Filter.ExpressionType.AND,
+                new Filter.Key("x"),
+                new Filter.Expression(Filter.ExpressionType.EQ,
+                        new Filter.Key("k"), new Filter.Value("v")));
+        assertThatThrownBy(() -> SqliteFilters.matches(andWithKeyOperand, Map.of("k", "v")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("不支持的过滤操作数");
+
+        Filter.Expression eqWithValueKey = new Filter.Expression(Filter.ExpressionType.EQ,
+                new Filter.Value("x"), new Filter.Value("v"));
+        assertThatThrownBy(() -> SqliteFilters.matches(eqWithValueKey, Map.of()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("必须是字段名");
+
+        Filter.Expression eqWithKeyValue = new Filter.Expression(Filter.ExpressionType.EQ,
+                new Filter.Key("k"), new Filter.Key("v"));
+        assertThatThrownBy(() -> SqliteFilters.matches(eqWithKeyValue, Map.of("k", "v")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("必须是字面量");
+    }
+
+    @Test
     void gteMatchesScalarAndAnyArrayElement() {
         Filter.Expression expression = new Filter.Expression(Filter.ExpressionType.GTE,
                 new Filter.Key("score"), new Filter.Value(5));

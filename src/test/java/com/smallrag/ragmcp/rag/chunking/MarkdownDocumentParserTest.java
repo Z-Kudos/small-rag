@@ -521,6 +521,46 @@ class MarkdownDocumentParserTest {
     }
 
     @Test
+    void nestedListItemsStayInParentBlock() {
+        // F-7-17：缩进的嵌套项属于外层列表块（leadingSpaces > indent 不断块）；
+        // 同缩进的下一外层项才断块
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "- 外层项\n  - 内层项\n  1. 内层有序项\n- 外层二项", " > ", Map.of());
+
+        assertThat(document.blocks()).extracting(Block::type)
+                .containsExactly(BlockType.LIST_ITEM, BlockType.LIST_ITEM);
+        assertThat(document.blocks().getFirst().text())
+                .contains("外层项").contains("内层项").contains("内层有序项");
+        assertThat(document.blocks().getLast().text()).isEqualTo("- 外层二项");
+    }
+
+    @Test
+    void listContinuesAfterBlankLineWithIndentedContent() {
+        // F-7-17：空行后跟缩进内容仍是同一列表块（blank 分支按下一非空行判定续行）；
+        // 旧行为（遇空行即断块）会让续行内容掉成独立段落
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "- 项一\n\n  续行内容\n- 项二", " > ", Map.of());
+
+        assertThat(document.blocks()).extracting(Block::type)
+                .containsExactly(BlockType.LIST_ITEM, BlockType.LIST_ITEM);
+        assertThat(document.blocks().getFirst().text())
+                .contains("项一").contains("续行内容");
+        assertThat(document.blocks().getLast().text()).isEqualTo("- 项二");
+    }
+
+    @Test
+    void quoteContinuesAfterBlankLine() {
+        // F-7-17：引用块空行续行（空行下邻行仍以 > 开头并入同一 QUOTE 块）
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "> 引用一\n\n> 引用二\n\n后续段落。", " > ", Map.of());
+
+        assertThat(document.blocks()).extracting(Block::type)
+                .containsExactly(BlockType.QUOTE, BlockType.PARAGRAPH);
+        assertThat(document.blocks().getFirst().text())
+                .contains("引用一").contains("引用二");
+    }
+
+    @Test
     void indentedFrontMatterOpeningIsNotFrontMatter() {
         ParsedDocument document = MarkdownDocumentParser.parse(
                 "  ---\ntitle: 标题\n---\n正文。", " > ", Map.of());

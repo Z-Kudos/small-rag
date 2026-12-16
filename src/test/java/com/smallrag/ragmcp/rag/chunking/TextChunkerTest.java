@@ -136,6 +136,21 @@ class TextChunkerTest {
     }
 
     @Test
+    void wordBoundaryBackoffIsCappedAtMaxBackoffChars() {
+        // F-6-9：最近词边界（空格，位置 4）距硬切点 40 字符——超过 MAX_WORD_BACKOFF(32)
+        // 回退上限后必须原样硬切（首块 40 字符），不得一路回退到 36 字符外的该空格
+        String text = "abcd " + "x".repeat(200);
+
+        List<String> chunks = TextChunker.chunk(text, 10, 0);
+
+        assertThat(chunks).hasSizeGreaterThan(1);
+        assertThat(chunks.getFirst()).hasSize(40);
+        assertThat(String.join("", chunks)).isEqualTo(text);
+        assertThat(chunks).allSatisfy(chunk ->
+                assertThat(TextWeights.weight(chunk)).isLessThanOrEqualTo(10));
+    }
+
+    @Test
     void blankTextReturnsEmptyList() {
         assertThat(TextChunker.chunk("   ", 800, 100)).isEmpty();
         assertThat(TextChunker.chunk(null, 800, 100)).isEmpty();

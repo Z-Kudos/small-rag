@@ -106,6 +106,33 @@ class RecursiveTextChunkerTest {
     }
 
     @Test
+    void nullSeparatorsFallBackToHardSplit() {
+        // F-6-9：separators=null 与空列表同一口径（硬切）——删除 null 守卫会 NPE
+        String text = "a".repeat(400);
+
+        List<String> chunks = RecursiveTextChunker.chunk(text, 50, 0, null);
+
+        assertThat(chunks).hasSize(2);
+        assertThat(String.join("", chunks)).isEqualTo(text);
+        assertThat(chunks).allSatisfy(chunk ->
+                assertThat(TextWeights.weight(chunk)).isLessThanOrEqualTo(50));
+    }
+
+    @Test
+    void nullAndEmptySeparatorElementsAreSkipped() {
+        // F-6-9：列表含 null/空串元素时跳过并继续用后续分隔符（删除判空守卫会 NPE 或死循环）
+        String text = "甲句内容。乙句内容。丙句内容。丁句内容。";
+        List<String> separators = java.util.Arrays.asList(null, "", "。");
+
+        List<String> chunks = RecursiveTextChunker.chunk(text, 10, 0, separators);
+
+        assertThat(String.join("", chunks)).isEqualTo(text);
+        assertThat(chunks).allSatisfy(chunk ->
+                assertThat(TextWeights.weight(chunk)).isLessThanOrEqualTo(10));
+        assertThat(chunks).anyMatch(chunk -> chunk.endsWith("。"));
+    }
+
+    @Test
     void blankTextReturnsEmptyList() {
         assertThat(RecursiveTextChunker.chunk("   ", 100, 10, SEPARATORS)).isEmpty();
         assertThat(RecursiveTextChunker.chunk(null, 100, 10, SEPARATORS)).isEmpty();

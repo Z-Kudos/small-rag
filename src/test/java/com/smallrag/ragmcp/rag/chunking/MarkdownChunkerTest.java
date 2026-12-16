@@ -260,6 +260,30 @@ class MarkdownChunkerTest {
     }
 
     @Test
+    void semanticTailBelowMinCharsStaysSeparateWhenMergeExceedsMax() {
+        // F-7-17：SemanticMerge.finish 的“合并后超限则放弃回收”分支——
+        // 尾块 3 < minChars 6 本应被回收进上一块，但合并文本 10+3 超 maxChars=12，
+        // 必须保持独立成块而不是产出超限片段（删除权重守卫时本用例会红）
+        EmbeddingModel model = mock(EmbeddingModel.class);
+        when(model.embed(anyList())).thenAnswer(invocation -> {
+            List<String> texts = invocation.getArgument(0);
+            List<float[]> vectors = new ArrayList<>(texts.size());
+            for (String text : texts) {
+                vectors.add(text.contains("乙") ? new float[] { 0f, 1f } : new float[] { 1f, 0f });
+            }
+            return vectors;
+        });
+
+        List<TextChunk> chunks = MarkdownChunker.chunkSemantic(
+                "甲".repeat(9) + "。\n\n乙乙。", 12, 6, " > ", Map.of(), model, 0.9, 0d, 64);
+
+        assertThat(chunks).extracting(TextChunk::text)
+                .containsExactly("甲".repeat(9) + "。", "乙乙。");
+        assertThat(chunks).allSatisfy(chunk ->
+                assertThat(TextWeights.weight(chunk.text())).isLessThanOrEqualTo(12));
+    }
+
+    @Test
     void blankInputReturnsEmptyList() {
         assertThat(MarkdownChunker.chunk("  \n ", 100, 0, " > ", Map.of())).isEmpty();
         assertThat(MarkdownChunker.chunk(null, 100, 0, " > ", Map.of())).isEmpty();

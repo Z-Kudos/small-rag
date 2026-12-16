@@ -31,6 +31,34 @@ class SqliteSupportTest {
     }
 
     @Test
+    void cosineWithUnusableVectorsIsNegativeInfinity() {
+        // F-8-9：零向量/不等长/null/空数组都是静默跳过路径，必须统一为 -Infinity 而不是 NaN 或异常
+        assertThat(SqliteSupport.cosineSimilarity(new float[]{0f, 0f}, new float[]{1f, 1f}))
+                .isEqualTo(Double.NEGATIVE_INFINITY);
+        assertThat(SqliteSupport.cosineSimilarity(new float[]{1f, 0f}, new float[]{0f, 0f}))
+                .isEqualTo(Double.NEGATIVE_INFINITY);
+        assertThat(SqliteSupport.cosineSimilarity(new float[]{1f, 2f}, new float[]{1f, 2f, 3f}))
+                .isEqualTo(Double.NEGATIVE_INFINITY);
+        assertThat(SqliteSupport.cosineSimilarity(null, new float[]{1f}))
+                .isEqualTo(Double.NEGATIVE_INFINITY);
+        assertThat(SqliteSupport.cosineSimilarity(new float[]{1f}, null))
+                .isEqualTo(Double.NEGATIVE_INFINITY);
+        assertThat(SqliteSupport.cosineSimilarity(new float[0], new float[0]))
+                .isEqualTo(Double.NEGATIVE_INFINITY);
+    }
+
+    @Test
+    void decodeVectorToleratesNullAndCorruptBlobs() {
+        // F-8-9：读侧容错——null 与非 4 倍数损坏 BLOB 返回空数组（永不抛、永不返回 null）
+        assertThat(SqliteSupport.decodeVector(null)).isEmpty();
+        assertThat(SqliteSupport.decodeVector(new byte[5])).isEmpty();
+        assertThat(SqliteSupport.decodeVector(new byte[0])).isEmpty();
+        // 对照：合法 BLOB 仍正常解码
+        assertThat(SqliteSupport.decodeVector(SqliteSupport.encodeVector(new float[] {2f})))
+                .containsExactly(2f);
+    }
+
+    @Test
     void ensureSchemaRunsDdlOncePerDatabasePath() throws Exception {
         String dbPath = tempDir.resolve("smallrag.sqlite").toString();
         List<String> executed = new ArrayList<>();

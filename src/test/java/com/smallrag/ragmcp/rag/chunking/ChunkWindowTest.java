@@ -36,6 +36,15 @@ class ChunkWindowTest {
     }
 
     @Test
+    void maxOverlapAtOrAboveSizeStillFallsBackToTenPercent() {
+        // F-6-9 组合边界：maxOverlap >= size 时上限不改变结果，overlap>=size 仍回落 10%
+        assertThat(ChunkWindow.normalizeOverlap(100, 250, 150)).isEqualTo(10);
+        // 对照顺序：上限先截断到 < size 时不触发回落——若先回落再套上限，
+        // 这里会得到 10 而非 50（判别 normalizeOverlap 内“上限先行”的两行次序）
+        assertThat(ChunkWindow.normalizeOverlap(100, 250, 50)).isEqualTo(50);
+    }
+
+    @Test
     void negativeMaxOverlapMeansNoOverlap() {
         assertThat(ChunkWindow.normalizeOverlap(100, 50, -1)).isZero();
     }

@@ -375,6 +375,22 @@ class SemanticTextChunkerTest {
     }
 
     @Test
+    void leadingClosingQuoteIsReattachedToPreviousSentence() {
+        // F-6-9：句首闭引号回挂路径（此前无直接用例）。句界在第一个 。 之后切分，
+        // 第二句以 " 开头；因前文有未闭合的同种引号，该引号是闭引号，须回挂到前句末尾，
+        // 否则合并时会把空格插到引号之前。vectorByText 按精确句子文本供向量：
+        // 回挂写错时嵌入文本对不上会直接失败。连续歧义引号（""）的过期计数缺陷
+        // 归 F-6-1/T7，本用例只锁定无歧义的单引号回挂语义。
+        EmbeddingModel model = vectorByText(Map.of(
+                "He said \"你好。\"", new float[]{1f, 0f},
+                "她走了。", new float[]{0f, 1f}));
+
+        assertThat(SemanticTextChunker.chunk(
+                "He said \"你好。\"她走了。", model, 800, 0, 0.5d, 64))
+                .containsExactly("He said \"你好。\"", "她走了。");
+    }
+
+    @Test
     void possessiveApostropheDoesNotTurnNextQuoteIntoCloser() {
         // 区分度：旧实现把 students' 计入引号配对（奇数），下一句的 ' 被当成闭引号回挂
         assertThat(SemanticTextChunker.chunk(

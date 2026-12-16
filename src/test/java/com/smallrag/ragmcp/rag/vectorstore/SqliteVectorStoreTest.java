@@ -651,6 +651,23 @@ class SqliteVectorStoreTest {
     }
 
     @Test
+    void ensureReadyFailsWhenStoredVectorsHaveTwoDifferentDimensions() throws Exception {
+        // F-8-9：库内同时存在两种维度（8 与 16）时，无论配置取哪一个都必须失败——
+        // 旧用例只有单一错误维度，覆盖不到 lengths.size() > 1 的分支
+        try (Connection connection = SqliteSupport.open(dbPath)) {
+            insertChunk(connection, "id-1", "d1", "chunk", 8);
+            insertChunk(connection, "id-2", "d1", "chunk", 16);
+        }
+        SqliteVectorStore store = new SqliteVectorStore(properties(8), TestEmbeddingModels.hashing(8));
+
+        assertThatThrownBy(store::ensureReady)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("维度")
+                .hasMessageContaining("8")
+                .hasMessageContaining("16");
+    }
+
+    @Test
     void ensureReadyAcceptsStoredVectorsMatchingMetaAndConfig() throws Exception {
         try (Connection connection = SqliteSupport.open(dbPath)) {
             insertChunk(connection, "id-1", "d1", "chunk", 32);
