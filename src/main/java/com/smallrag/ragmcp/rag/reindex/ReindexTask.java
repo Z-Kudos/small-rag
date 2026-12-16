@@ -138,7 +138,7 @@ final class ReindexTask implements ReindexListener {
         this.currentDocumentId = view.currentDocumentId();
         this.lastProgressAtMillis = parseMillis(view.lastProgressAt());
         this.finishedAt = view.finishedAt();
-        this.error = view.error();
+        this.error = Exceptions.redactSecrets(view.error());
         this.terminal = TERMINAL_STATUSES.contains(view.status());
         this.revoked = view.revoked();
         this.cancelRequested = view.cancelRequested();

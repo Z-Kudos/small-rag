@@ -2,6 +2,8 @@ package com.smallrag.ragmcp.rag.reindex;
 
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -34,6 +36,26 @@ class ReindexTaskTest {
                 "connect http://user:s3cr3t99@host/v1 failed auth sk-secretvalue1")));
 
         assertThat(task.snapshot().error())
+                .contains("***@host")
+                .doesNotContain("s3cr3t99")
+                .doesNotContain("sk-secretvalue1");
+    }
+
+    @Test
+    void restoredTaskRedactsSecretsInErrorField() {
+        // N-1：脱敏修复前落盘的 error 恢复时须脱敏，否则经 rag_task_status 原样出界
+        String now = Instant.now().toString();
+        ReindexTaskService.ReindexTaskView view = new ReindexTaskService.ReindexTaskView(
+                "task-restored", "reindex", "failed", 1, 1, 0, 1, 100, null, now,
+                false, false, now, now, false,
+                "connect http://user:s3cr3t99@host/v1 failed auth sk-secretvalue1",
+                false, null);
+        ReindexTask restored = new ReindexTask(
+                new ReindexStateStore.PersistedTask(view, false, Set.of()), guard,
+                new ReindexStateStore(stateBackend), ignored -> {
+                });
+
+        assertThat(restored.snapshot().error())
                 .contains("***@host")
                 .doesNotContain("s3cr3t99")
                 .doesNotContain("sk-secretvalue1");
