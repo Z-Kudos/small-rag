@@ -271,6 +271,21 @@ class DocumentArchiveTest {
     }
 
     @Test
+    void invalidateAllSignaturesFailsClosedWhenDocumentFileMissing() throws Exception {
+        DocumentArchive archive = archive();
+        String documentId = "89898989-8989-4898-8989-898989898989";
+        archive.save(documentId, "原文", Map.of(), "signature-1");
+        archive.flush();
+        // 摘要里仍有此篇，但文件已消失：与 markMetadata 缺失用例同一外部删除场景
+        Files.deleteIfExists(tempDir.resolve("documents").resolve(documentId + ".json"));
+
+        // 文件缺失同样 fail-closed：不能静默少失效一篇后让调用方清空向量库
+        assertThatThrownBy(archive::invalidateAllSignatures)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining(documentId);
+    }
+
+    @Test
     void invalidateAllSignaturesFailsWhenArchiveDisabled() throws Exception {
         Path notADirectory = tempDir.resolve("not-a-directory");
         Files.writeString(notADirectory, "x");

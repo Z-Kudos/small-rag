@@ -123,6 +123,13 @@ class RagRebuildRunner {
                 // 清空之后任意崩溃点签名都已为 null，启动自愈会重切，而不是因旧签名被判为
                 // 已最新而永久缺向量（审计 F-3-1）；失效后崩溃只多一次重切，不丢数据
                 documentArchive.invalidateAllSignatures();
+                // 失效是整轮 O(N) 写盘：期间看门狗可能撤销写权限、用户可能取消，清空前必须复检。
+                // 此时放弃清空是安全的：签名已为 null，启动自愈会重切；撤销照常上抛，取消照常发 CANCELLED。
+                DocumentReindexer.requireWritable(progress, "清空向量库");
+                if (progress.isCancelled()) {
+                    progress.onProgress(cancelledProgress(0, 0, 0, 0));
+                    return new RagService.RebuildResult(0, 0, 0, false);
+                }
                 clearVectors(progress);
             }
 

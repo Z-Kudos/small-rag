@@ -566,6 +566,60 @@ class RagRebuildRunnerTest {
     }
 
     @Test
+    void rebuildDoesNotClearVectorsWhenWriteGateRevokedDuringInvalidation() {
+        stubArchive(archive, archived("归档正文"));
+        AtomicBoolean revoked = new AtomicBoolean();
+        doAnswer(invocation -> {
+            revoked.set(true);
+            return 1;
+        }).when(archive).invalidateAllSignatures();
+        ReindexListener listener = new ReindexListener() {
+            @Override
+            public void onProgress(ReindexProgress progress) {
+            }
+
+            @Override
+            public boolean isWritable() {
+                return !revoked.get();
+            }
+        };
+
+        // 失效期间看门狗撤销写权限：必须在清空前复检并中止；签名已失效，启动自愈会重切
+        assertThatThrownBy(() -> runner().reindexArchived(true, listener))
+                .isInstanceOf(ReindexRevokedException.class);
+        verify(vectorStore, never()).delete(any(Filter.Expression.class));
+    }
+
+    @Test
+    void rebuildDoesNotClearVectorsWhenCancelledDuringInvalidation() {
+        stubArchive(archive, archived("归档正文"));
+        AtomicBoolean cancelled = new AtomicBoolean();
+        doAnswer(invocation -> {
+            cancelled.set(true);
+            return 1;
+        }).when(archive).invalidateAllSignatures();
+        List<ReindexProgress> events = new ArrayList<>();
+        ReindexListener listener = new ReindexListener() {
+            @Override
+            public void onProgress(ReindexProgress progress) {
+                events.add(progress);
+            }
+
+            @Override
+            public boolean isCancelled() {
+                return cancelled.get();
+            }
+        };
+
+        RagService.RebuildResult result = runner().reindexArchived(true, listener);
+
+        // 失效期间取消：必须在清空前复检并返回取消结果；签名已失效，启动自愈会重切
+        assertThat(result.succeeded()).isZero();
+        assertThat(events.getLast().stage()).isEqualTo(ReindexProgress.Stage.CANCELLED);
+        verify(vectorStore, never()).delete(any(Filter.Expression.class));
+    }
+
+    @Test
     void rebuildInvalidatesSignaturesBeforeClearingVectors(@TempDir Path tempDir) {
         String firstId = "55555555-5555-4555-8555-555555555555";
         String secondId = "66666666-6666-4666-8666-666666666666";
@@ -591,6 +645,9 @@ class RagRebuildRunnerTest {
         // 清空的瞬间签名必须已全部失效：此后任意崩溃点，启动自愈都会重切而不是永久跳过
         assertThat(result.succeeded()).isEqualTo(2);
         assertThat(signaturesAtClear).hasSize(2).allSatisfy(signature -> assertThat(signature).isNull());
+        // 重建成功后两篇签名都已恢复为当前签名，不再停留在失效状态
+        assertThat(realArchive.find(firstId).orElseThrow().chunkSignature()).isEqualTo("test-signature");
+        assertThat(realArchive.find(secondId).orElseThrow().chunkSignature()).isEqualTo("test-signature");
     }
 
     @Test
