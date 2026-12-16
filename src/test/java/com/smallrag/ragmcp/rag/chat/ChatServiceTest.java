@@ -728,14 +728,22 @@ class ChatServiceTest {
 
             Future<ChatService.ChatResult> b = pool.submit(
                     () -> persistent.chat("session-b", "QUESTION-B", 3, null, null));
-            // 有界超时：B 必须在不等待 A 的情况下完成并落盘
-            b.get(2, TimeUnit.SECONDS);
+            // 确定性证明“B 不等 A”：A 仍阻塞在 releaseA 闩锁上时 B 已完成（F-10-10）；
+            // get 的限时只是完成信号的调度界限，正常路径不消耗该等待
+            b.get(5, TimeUnit.SECONDS);
+            assertThat(a.isDone()).as("A 仍被闩锁阻塞时 B 已完成，证明 B 没有等 A").isFalse();
 
             String stored = Files.readString(sessionFile());
             assertThat(stored).contains("session-b").contains("QUESTION-B").contains("ANSWER-B");
 
             releaseA.countDown();
             a.get(5, TimeUnit.SECONDS);
+
+            // F-10-11 落盘顺序：A 后完成时按最新快照落盘，不得把先完成的 B 整表覆盖丢弃
+            String settled = Files.readString(sessionFile());
+            assertThat(settled)
+                    .contains("session-a").contains("QUESTION-A").contains("ANSWER-A")
+                    .contains("session-b").contains("QUESTION-B").contains("ANSWER-B");
         } finally {
             releaseA.countDown();
             pool.shutdownNow();
@@ -777,8 +785,10 @@ class ChatServiceTest {
                     throw new IllegalStateException(e);
                 }
             });
-            // history 锁被外部持有：持久化只读不可变快照，必须在有界超时内完成
-            persist.get(2, TimeUnit.SECONDS);
+            // history 锁被外部持有（holder 仍在闩锁内）：持久化只读不可变快照即可完成，
+            // 限时只是完成信号的调度界限，正常路径不消耗（F-10-10 同类处理）
+            persist.get(5, TimeUnit.SECONDS);
+            assertThat(release.getCount()).as("持久化完成时原闩锁仍被持有").isEqualTo(1);
         } finally {
             release.countDown();
             holder.join(5_000);

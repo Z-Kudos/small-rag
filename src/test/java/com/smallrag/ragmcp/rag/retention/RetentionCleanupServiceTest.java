@@ -11,6 +11,7 @@ import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import com.smallrag.ragmcp.rag.chunking.ChunkingService;
 import com.smallrag.ragmcp.rag.sources.SourceSyncService;
 import com.smallrag.ragmcp.rag.vectorstore.DocumentPointsPort;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -26,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -73,6 +75,14 @@ class RetentionCleanupServiceTest {
         activity = new IndexActivityGuard();
         service = new RetentionCleanupService(properties, vectorStore, archive, ragService,
                 sourceSyncService, activity);
+    }
+
+    @AfterEach
+    void tearDown() {
+        // 调度器线程必须在每个用例后停掉：断言失败时也不能把定时清理泄漏到后续用例（F-10-10）
+        if (service != null) {
+            service.shutdown();
+        }
     }
 
     private ArchivedDocumentSummary summary(String id, Instant updatedAt) {
@@ -435,42 +445,62 @@ class RetentionCleanupServiceTest {
     void onApplicationReadySchedulesImmediateCleanupWhenDelayIsZero() throws Exception {
         properties.getRetention().setStartupDelaySeconds(0);
         properties.getRetention().setScanIntervalSeconds(0);
-        when(archive.listSummaries()).thenReturn(List.of());
+        // 以闩锁确定性观测定时清理已实际启动（scheduler 不可注入，F-10-10），
+        // 再等待报告写入这一状态条件，而不是靠固定轮询猜时机
+        CountDownLatch cleanupStarted = new CountDownLatch(1);
+        when(archive.listSummaries()).thenAnswer(invocation -> {
+            cleanupStarted.countDown();
+            return List.of();
+        });
 
-        service.onApplicationReady();
+        try {
+            service.onApplicationReady();
 
-        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
-        while (System.nanoTime() < deadline && service.status().get("lastRun") == null) {
-            Thread.sleep(10);
+            assertThat(cleanupStarted.await(5, TimeUnit.SECONDS))
+                    .as("延迟为 0 时定时清理必须立即启动").isTrue();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (System.nanoTime() < deadline && service.status().get("lastRun") == null) {
+                Thread.sleep(10);
+            }
+            assertThat(service.status().get("lastRun")).isNotNull();
+        } finally {
+            service.shutdown();
         }
-        assertThat(service.status().get("lastRun")).isNotNull();
-        service.shutdown();
     }
 
     @Test
     void scheduledFailureKeepsTheDetailedReport() throws Exception {
         properties.getRetention().setStartupDelaySeconds(0);
         properties.getRetention().setScanIntervalSeconds(0);
-        when(archive.listSummaries()).thenThrow(new IllegalStateException("archive down"));
+        CountDownLatch cleanupStarted = new CountDownLatch(1);
+        when(archive.listSummaries()).thenAnswer(invocation -> {
+            cleanupStarted.countDown();
+            throw new IllegalStateException("archive down");
+        });
 
-        service.onApplicationReady();
+        try {
+            service.onApplicationReady();
 
-        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
-        Object lastRun = null;
-        while (System.nanoTime() < deadline) {
-            lastRun = service.status().get("lastRun");
-            if (lastRun != null) {
-                break;
+            assertThat(cleanupStarted.await(5, TimeUnit.SECONDS))
+                    .as("延迟为 0 时定时清理必须立即启动").isTrue();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            Object lastRun = null;
+            while (System.nanoTime() < deadline) {
+                lastRun = service.status().get("lastRun");
+                if (lastRun != null) {
+                    break;
+                }
+                Thread.sleep(10);
             }
-            Thread.sleep(10);
+            RetentionCleanupService.CleanupReport report =
+                    (RetentionCleanupService.CleanupReport) lastRun;
+            // safeRun 不得用丢字段的兜底报告覆盖 cleanup 写入的详细失败报告
+            assertThat(report).isNotNull();
+            assertThat(report.cutoff()).isNotNull();
+            assertThat(report.message()).contains("archive down");
+        } finally {
+            service.shutdown();
         }
-        RetentionCleanupService.CleanupReport report =
-                (RetentionCleanupService.CleanupReport) lastRun;
-        // safeRun 不得用丢字段的兜底报告覆盖 cleanup 写入的详细失败报告
-        assertThat(report).isNotNull();
-        assertThat(report.cutoff()).isNotNull();
-        assertThat(report.message()).contains("archive down");
-        service.shutdown();
     }
 
     @Test

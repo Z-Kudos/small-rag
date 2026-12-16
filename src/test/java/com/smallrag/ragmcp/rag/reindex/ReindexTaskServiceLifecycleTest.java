@@ -282,7 +282,7 @@ class ReindexTaskServiceLifecycleTest extends ReindexTaskServiceTestSupport {
     }
 
     @Test
-    void shutdownDoesNotWaitForInterruptedTaskWithoutWorker() {
+    void shutdownDoesNotWaitForInterruptedTaskWithoutWorker() throws Exception {
         String taskId = UUID.randomUUID().toString();
         stateBackend.save(new ReindexStateStore.PersistedTask(
                 view(taskId, "reindex", "reindexing", 2, 1, 1, 0, "doc-1", null),
@@ -291,13 +291,26 @@ class ReindexTaskServiceLifecycleTest extends ReindexTaskServiceTestSupport {
         service = newService();
         assertThat(service.hasRecoveredTask()).isTrue();
 
-        long started = System.nanoTime();
-        service.shutdown();
-        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        // 以完成闩锁观测关停返回、代替墙钟elapsed 比较（F-9-7）：无 worker 的 interrupted
+        // 任务不应空等 awaitTerminal——若误等，闩锁只能在 SHUTDOWN_WAIT_MS 后触发；
+        // 界限仍绑定该常量（awaitTerminal 内部用 System.nanoTime，无注入时钟点，
+        // 彻底去时间化需改生产代码，不在测试侧范围）。返回后另以落盘状态锁定真实不变式。
+        CountDownLatch shutdownDone = new CountDownLatch(1);
+        Thread shutdownThread = new Thread(() -> {
+            service.shutdown();
+            shutdownDone.countDown();
+        }, "test-shutdown-no-worker");
+        shutdownThread.start();
+        assertThat(shutdownDone.await(ReindexTaskService.SHUTDOWN_WAIT_MS, TimeUnit.MILLISECONDS))
+                .as("无 worker 任务的关停不得等待 SHUTDOWN_WAIT_MS")
+                .isTrue();
+        shutdownThread.join(5_000);
+        assertThat(shutdownThread.isAlive()).isFalse();
 
-        // 无 worker 的 interrupted 任务不应空等 awaitTerminal：回退路径一旦等待就会耗尽
-        // 整个 SHUTDOWN_WAIT_MS 超时，因此以该常量（而不是魔法数字）作为区分阈值
-        assertThat(elapsedMillis).isLessThan(ReindexTaskService.SHUTDOWN_WAIT_MS);
+        // 真实不变式：关停落盘 interrupted 快照且保留检查点（不是等到终态）
+        ReindexStateStore.PersistedTask persisted = persistedTask(stateBackend, taskId);
+        assertThat(persisted.view().status()).isEqualTo("interrupted");
+        assertThat(persisted.completedDocumentIds()).containsExactly("doc-1");
         service = null;
     }
 
@@ -529,7 +542,10 @@ class ReindexTaskServiceLifecycleTest extends ReindexTaskServiceTestSupport {
                     // 忽略，继续存活
                 }
             }
-            return new RagService.RebuildResult(1, 1, 0, false);
+            // 放行后以撤销异常收尾（F-9-8）：旧 worker 的 fail() 在挂起视图下仍写
+            // interrupted；若改为正常返回，finish() 的 completed 会覆盖已落盘的
+            // interrupted，把“重启后状态”变成执行顺序相关的断言
+            throw new ReindexRevokedException("关停后写权限已撤销");
         });
 
         service = newService();
@@ -548,7 +564,12 @@ class ReindexTaskServiceLifecycleTest extends ReindexTaskServiceTestSupport {
             assertThat(persisted.completedDocumentIds())
                     .containsExactlyInAnyOrder("doc-0", "doc-1", "doc-2", "doc-3", "doc-4");
 
-            // 模拟重启：同一状态后端上的新实例
+            // 模拟真实重启（F-9-8）：先让旧 worker 退出并释放租约（其 finally 是关停保留
+            // 租约的最终释放者），再在同一后端上构造新实例——旧进程在真实重启中已不存在，
+            // 不允许旧 worker 在新实例断言之后把终态迟到写回共享后端
+            stopWorker.countDown();
+            awaitLeaseReleased(5);
+
             service = newService();
             ReindexTaskService.ReindexTaskView restored = service.status(taskId).orElseThrow();
             assertThat(restored.status()).isEqualTo("interrupted");
@@ -762,7 +783,9 @@ class ReindexTaskServiceLifecycleTest extends ReindexTaskServiceTestSupport {
                     // 忽略中断：让关停落盘 interrupted（携带 cancelRequested）
                 }
             }
-            return new RagService.RebuildResult(1, 1, 0, false);
+            // 放行后以撤销异常收尾（F-9-8，同 shutdownPersistsInterruptedSnapshotWithCompletedIds）：
+            // 挂起视图下 fail() 仍写 interrupted 快照，保留 cancelRequested 语义
+            throw new ReindexRevokedException("关停后写权限已撤销");
         });
 
         service = newService();
@@ -771,6 +794,11 @@ class ReindexTaskServiceLifecycleTest extends ReindexTaskServiceTestSupport {
         try {
             service.cancel(taskId);
             service.shutdown();
+
+            // 模拟真实重启（F-9-8）：旧 worker 退出并释放租约后再构造新实例，
+            // 避免其迟到终态写回共享后端干扰恢复断言
+            stopWorker.countDown();
+            awaitLeaseReleased(5);
 
             service = newService();
             // 关停时已请求取消的意图不得丢失：恢复后应直接 cancelled 而非可续接的 interrupted

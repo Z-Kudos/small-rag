@@ -2,6 +2,7 @@ package com.smallrag.ragmcp.rag.sources;
 
 import com.smallrag.ragmcp.config.RagProperties;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -14,7 +15,9 @@ import java.nio.file.StandardWatchEventKinds;
 import java.nio.file.WatchEvent;
 import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -35,16 +38,44 @@ class SourceWatcherTest {
     Path tempDir;
 
     /**
-     * 线程按名字查找：上一个用例的 watcher 线程若尚未退出，本用例会挂到旧线程上
-     * （假阳性/偶发失败）。每个用例结束后等它真正退出。
+     * 用例开始前的 watcher 线程快照：本类只认“本用例新建”的线程，不再按名字全局
+     * findFirst——并行执行时别的用例的 watcher 同名存在会误判到旧线程（F-10-10）。
      */
+    private final Set<Thread> watcherThreadsBefore = new HashSet<>();
+
+    @BeforeEach
+    void snapshotWatcherThreads() {
+        watcherThreadsBefore.clear();
+        watcherThreadsBefore.addAll(currentWatcherThreads());
+    }
+
+    /** 本用例新建的 watcher 线程（当前存活集合减去开始前快照）。 */
+    private Set<Thread> newWatcherThreads() {
+        Set<Thread> fresh = currentWatcherThreads();
+        fresh.removeAll(watcherThreadsBefore);
+        return fresh;
+    }
+
+    /** 等待并返回本用例新建的 watcher 线程；不是按名字全局取第一条。 */
+    private Thread awaitNewWatcherThread() throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            Set<Thread> fresh = newWatcherThreads();
+            if (!fresh.isEmpty()) {
+                return fresh.iterator().next();
+            }
+            Thread.sleep(5);
+        }
+        throw new AssertionError("本用例未启动新的 watcher 线程");
+    }
+
     @AfterEach
     void awaitWatcherThreadExit() throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (System.nanoTime() < deadline && watcherThread() != null) {
-            Thread.sleep(10);
+        // 只 join 本用例新建的线程：已退出者 join 立即返回，存活者等到真正退出
+        for (Thread thread : newWatcherThreads()) {
+            thread.join(TimeUnit.SECONDS.toMillis(5));
+            assertThat(thread.isAlive()).as("watcher 线程必须在用例结束后退出").isFalse();
         }
-        assertThat(watcherThread()).as("watcher 线程必须在用例结束后退出").isNull();
     }
 
     @Test
@@ -83,8 +114,7 @@ class SourceWatcherTest {
         AtomicReference<Throwable> uncaught = new AtomicReference<>();
         try {
             watcher.start(sources);
-            Thread watchThread = watcherThread();
-            assertThat(watchThread).as("watcher 线程已启动").isNotNull();
+            Thread watchThread = awaitNewWatcherThread();
             // 只挂在该线程上：不修改全局默认处理器，避免并行测试互相干扰
             watchThread.setUncaughtExceptionHandler((thread, error) -> uncaught.set(error));
 
@@ -207,8 +237,9 @@ class SourceWatcherTest {
         watcher.start(sources, service);
 
         // 关闭是终态：之后的 start 不得留下线程，并应关闭传入的 service
+        // （只断言本用例没有新建线程，不受其他同名线程存活影响，F-10-10）
         verify(service).close();
-        assertThat(watcherThread()).isNull();
+        assertThat(newWatcherThreads()).isEmpty();
     }
 
     @Test
@@ -252,10 +283,13 @@ class SourceWatcherTest {
                 List.of(new SourceScanner.Root(root, "notes")))).doesNotThrowAnyException();
     }
 
-    private static Thread watcherThread() {
-        return Thread.getAllStackTraces().keySet().stream()
-                .filter(thread -> "rag-source-watch".equals(thread.getName()))
-                .findFirst()
-                .orElse(null);
+    private static Set<Thread> currentWatcherThreads() {
+        Set<Thread> threads = new HashSet<>();
+        for (Thread thread : Thread.getAllStackTraces().keySet()) {
+            if ("rag-source-watch".equals(thread.getName()) && thread.isAlive()) {
+                threads.add(thread);
+            }
+        }
+        return threads;
     }
 }

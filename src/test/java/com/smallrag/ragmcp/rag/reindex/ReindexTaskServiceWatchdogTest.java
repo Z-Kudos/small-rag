@@ -93,13 +93,17 @@ class ReindexTaskServiceWatchdogTest extends ReindexTaskServiceTestSupport {
         assertThat(failed.status()).isEqualTo("failed");
         assertThat(failed.error()).contains("看门狗");
         assertThat(failed.revoked()).isTrue();
-        assertThat(failed.lockReleaseAt()).isNull();
+        // 注：不在终态视图上断言 lockReleaseAt——慢 CI 下 worker 可能晚于 join 超时退出，
+        // 宽限期调度会先写入该时间戳，与立即读取竞争（F-9-7）；改为锁释放完成后的
+        // 状态回读（最终必须为 null），见下方第二任务完成后的断言。
 
         // 锁已释放：仍可在同一实例上提交新任务
         doReturn(new RagService.RebuildResult(0, 0, 0, false))
                 .when(ragService).reindexArchived(anyBoolean(), any(), any());
         ReindexTaskService.ReindexTaskView second = submitEventually(10);
         assertThat(awaitTerminal(second.taskId(), 5).status()).isEqualTo("completed");
+        // 状态式断言：锁已交接（submitEventually 成功）后，旧任务的宽限期时间戳必须已清零
+        assertThat(service.status(submitted.taskId()).orElseThrow().lockReleaseAt()).isNull();
     }
 
     @Test
@@ -202,6 +206,8 @@ class ReindexTaskServiceWatchdogTest extends ReindexTaskServiceTestSupport {
             ReindexTaskService.ReindexTaskView second = submitEventually(20);
             assertThat(awaitTerminal(first.taskId(), 20).status()).isEqualTo("failed");
             assertThat(awaitTerminal(second.taskId(), 10).status()).isEqualTo("completed");
+            // 宽限期时间戳在强制释放后必须被清零（与上邻用例共同锁定 markLockReleased）
+            assertThat(service.status(first.taskId()).orElseThrow().lockReleaseAt()).isNull();
         } finally {
             // worker 循环刻意忽略中断：断言失败时也必须放行，否则线程永远空转
             releaseFirst.set(true);
