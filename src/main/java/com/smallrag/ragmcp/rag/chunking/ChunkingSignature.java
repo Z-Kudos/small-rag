@@ -52,11 +52,14 @@ public final class ChunkingSignature {
      * →v0.0.6-r9（frontmatter 已知键启发式；末尾标题-only 分节保留；overlap 尾部按上限收敛；
      * Markdown 解析边界收紧（围栏行尾空白、未闭合数学块、缩进代码）；semantic 合并空白规范化；
      * 半角宽度区间与合并歧义复核）。
+     * →v0.0.6-r10（第九轮切分行为变更清单：task-7-report.md §2 共 14 项，含 Setext 下划线缩进、
+     * 多行段落+下划线、惰性续行、单列表格、CRLF 围栏、块标量相对缩进、默认分隔符单一来源、
+     * 宽字符区间与句首引号回挂）。
      * 版本号变化时旧归档会自动重切。
      *
      * <p>包级可见以便测试直接引用版本字面值，无需反射私有字段。
      */
-    static final String VERSION = "v0.0.6-r9";
+    static final String VERSION = "v0.0.6-r10";
 
     private ChunkingSignature() {
     }

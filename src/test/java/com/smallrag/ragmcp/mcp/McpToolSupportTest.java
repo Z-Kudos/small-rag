@@ -107,7 +107,7 @@ class McpToolSupportTest {
     void redactSecretsLeavesUuidAndPointIdUntouched() {
         // 误伤守卫：UUID 与点 id 是正常诊断信息，新模式不得把它们误吞
         String text = "doc=123e4567-e89b-12d3-a456-426614174000 "
-                + "chunk:123e4567-e89b-12d3-a456-426614174000:v0.0.6-r9:3";
+                + "chunk:123e4567-e89b-12d3-a456-426614174000:v0.0.6-r10:3";
 
         assertThat(McpToolSupport.redactSecrets(text)).isEqualTo(text);
     }
