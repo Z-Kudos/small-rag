@@ -561,6 +561,111 @@ class MarkdownDocumentParserTest {
     }
 
     @Test
+    void indentedQuoteAndListLinesAreIndentedCode() {
+        // F-7-2（行为变更）：顶层 4 空格/制表符缩进的 > 与 - 项按 CommonMark 是缩进代码，
+        // 不得先被引用/列表分支吃掉（数学分支已有同款 !isIndentedCodeLine 守卫）
+        ParsedDocument quoted = MarkdownDocumentParser.parse(
+                "    > 不是引用，是代码示例", " > ", Map.of());
+        assertThat(quoted.blocks()).singleElement().satisfies(block -> {
+            assertThat(block.type()).isEqualTo(BlockType.CODE);
+            assertThat(block.text()).contains("> 不是引用");
+        });
+
+        ParsedDocument listed = MarkdownDocumentParser.parse(
+                "    - 不是列表，是代码示例", " > ", Map.of());
+        assertThat(listed.blocks()).singleElement().satisfies(block -> {
+            assertThat(block.type()).isEqualTo(BlockType.CODE);
+            assertThat(block.text()).contains("- 不是列表");
+        });
+    }
+
+    @Test
+    void setextUnderlineAllowsAtMostThreeLeadingSpaces() {
+        // F-7-3（行为变更）：下划线行 4+ 空格缩进只是段落续行，不是 Setext 下划线
+        ParsedDocument indented = MarkdownDocumentParser.parse(
+                "标题文字\n    ---", " > ", Map.of());
+        assertThat(indented.blocks()).extracting(Block::type)
+                .containsExactly(BlockType.PARAGRAPH);
+        assertThat(indented.blocks().getFirst().text())
+                .contains("标题文字").contains("---");
+
+        // 3 空格仍可升级（守卫上限不误杀合法 Setext）
+        ParsedDocument legal = MarkdownDocumentParser.parse(
+                "标题文字\n   ---", " > ", Map.of());
+        assertThat(legal.blocks()).singleElement().satisfies(block -> {
+            assertThat(block.type()).isEqualTo(BlockType.HEADING);
+            assertThat(block.headingText()).isEqualTo("标题文字");
+        });
+    }
+
+    @Test
+    void multiLineParagraphPlusUnderlineBecomesWholeHeading() {
+        // F-7-4（行为变更）：a\nb\n--- 是内容为 "a\nb" 的两行 Setext 标题，
+        // 旧行为拆成“段落 a”+“标题 b”丢一行
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "第一行\n第二行\n---\n\n正文。", " > ", Map.of());
+
+        assertThat(document.blocks()).extracting(Block::type)
+                .containsExactly(BlockType.HEADING, BlockType.PARAGRAPH);
+        assertThat(document.blocks().getFirst().headingText())
+                .contains("第一行").contains("第二行");
+        assertThat(document.blocks().getFirst().text())
+                .contains("第一行").contains("第二行");
+    }
+
+    @Test
+    void quoteAndListSupportLazyContinuation() {
+        // F-7-5（行为变更）：无标记的普通行紧跟引用/列表首行时是惰性续行，仍属同一块
+        ParsedDocument quoted = MarkdownDocumentParser.parse(
+                "> 引用首行\n惰性续行\n\n后续段落。", " > ", Map.of());
+        assertThat(quoted.blocks()).extracting(Block::type)
+                .containsExactly(BlockType.QUOTE, BlockType.PARAGRAPH);
+        assertThat(quoted.blocks().getFirst().text())
+                .contains("引用首行").contains("惰性续行");
+
+        ParsedDocument listed = MarkdownDocumentParser.parse(
+                "- 列表首行\n惰性续行\n\n后续段落。", " > ", Map.of());
+        assertThat(listed.blocks()).extracting(Block::type)
+                .containsExactly(BlockType.LIST_ITEM, BlockType.PARAGRAPH);
+        assertThat(listed.blocks().getFirst().text())
+                .contains("列表首行").contains("惰性续行");
+    }
+
+    @Test
+    void singleColumnTableIsRecognized() {
+        // F-7-6（行为变更）：单列表格 | a | / | --- | 是 GFM 合法表格（旧分隔行至少两格）
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "| 列 |\n| --- |\n| 值 |", " > ", Map.of());
+
+        assertThat(document.blocks()).singleElement().satisfies(block -> {
+            assertThat(block.type()).isEqualTo(BlockType.TABLE);
+            assertThat(block.text()).contains("| 列 |").contains("| 值 |");
+        });
+    }
+
+    @Test
+    void blockScalarKeepsRelativeIndentation() {
+        // F-7-19（行为变更）：| 字面块标量保留相对基准缩进的行内缩进，旧行为逐行 strip
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "---\ndescription: |\n  代码行\n    缩进的代码\n  尾行\n---\n正文", " > ", Map.of());
+
+        assertThat(document.sections().getFirst().metadata())
+                .containsEntry("frontmatter_description", "代码行\n  缩进的代码\n尾行");
+    }
+
+    @Test
+    void emptyHeadingLineIsParagraphContent() {
+        // F-7-12 锁定：# 后无标题文字的行不是标题、也不是块起始，须作段落内容收集
+        // （为“空内容兜底改为显式失败”的重构守卫：改动后不得因此抛错或吞行）
+        ParsedDocument document = MarkdownDocumentParser.parse(
+                "# \n正文内容。", " > ", Map.of());
+
+        assertThat(document.blocks()).extracting(Block::type)
+                .containsExactly(BlockType.PARAGRAPH);
+        assertThat(document.blocks().getFirst().text()).contains("#").contains("正文内容。");
+    }
+
+    @Test
     void indentedFrontMatterOpeningIsNotFrontMatter() {
         ParsedDocument document = MarkdownDocumentParser.parse(
                 "  ---\ntitle: 标题\n---\n正文。", " > ", Map.of());

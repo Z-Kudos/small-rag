@@ -53,131 +53,76 @@ public class ChunkingService {
     private final EmbeddingModel embeddingModel;
 
     /**
-     * 内置默认分隔符：{@code recursive.separators} 为 null 或空列表时使用。
-     */
-    private static final List<String> DEFAULT_SEPARATORS =
-            List.of("\n\n", "\n", "。", "！", "？", "；", "，", " ");
-
-    /**
      * 默认标题路径分隔符：未配置或空白时使用。
+     * 实现在 {@link ChunkingSettings}（F-7-16：纯解析层），此处仅保留公开常量入口。
      */
-    public static final String DEFAULT_HEADING_SEPARATOR = " > ";
+    public static final String DEFAULT_HEADING_SEPARATOR = ChunkingSettings.DEFAULT_HEADING_SEPARATOR;
 
     /**
      * 有效分隔符：null 或空列表回落到内置默认值。
      *
-     * <p>切分器与 {@link ChunkingSignature} 共用同一函数，保证“显式配置默认列表”
-     * 与“未配置”产生相同签名（不触发多余重切），而真实变化仍会改变签名。
+     * <p>委托 {@link ChunkingSettings}（F-7-16），切分器与 {@link ChunkingSignature}
+     * 共用同一函数，保证“显式配置默认列表”与“未配置”产生相同签名（不触发多余重切），
+     * 而真实变化仍会改变签名。
      *
      * @param configured 配置的分隔符列表，可为 null
      * @return 实际参与切分的分隔符列表
      */
     public static List<String> effectiveSeparators(List<String> configured) {
-        return (configured == null || configured.isEmpty()) ? DEFAULT_SEPARATORS : configured;
+        return ChunkingSettings.effectiveSeparators(configured);
     }
 
     /**
      * 有效切分策略：null 回落到 {@link ChunkingStrategy#PARENT_CHILD}。
      *
-     * <p>切分器与 {@link ChunkingSignature} 的唯一来源，避免两处默认值漂移。
+     * <p>委托 {@link ChunkingSettings}，是切分器与签名唯一来源，避免两处默认值漂移。
      *
      * @param properties 当前 RAG 配置
      * @return 实际参与切分的策略
      */
     public static ChunkingStrategy effectiveStrategy(RagProperties properties) {
-        ChunkingStrategy strategy = properties.getChunking().getStrategy();
-        return strategy == null ? ChunkingStrategy.PARENT_CHILD : strategy;
+        return ChunkingSettings.effectiveStrategy(properties);
     }
 
     /**
-     * 有效语义切分上限：{@code semantic.max-chunk-chars <= 0} 时回落到
-     * {@code rag.chunk-size}，并按实际切分的口径归一化到至少 1。
+     * 有效语义切分上限：委托 {@link ChunkingSettings}。
      *
      * @param properties 当前 RAG 配置
      * @return 实际参与语义切分的单块上限
      */
     public static int effectiveSemanticMaxChars(RagProperties properties) {
-        int configured = properties.getChunking().getSemantic().getMaxChunkChars();
-        return ChunkWindow.normalizeSize(configured > 0 ? configured : properties.getChunkSize());
+        return ChunkingSettings.effectiveSemanticMaxChars(properties);
     }
 
     /**
-     * 有效语义切分下限：夹在 {@code [0, max]} 之间。
-     *
-     * <p>切分器与 {@link ChunkingSignature} 共用同一函数，避免“下限大于上限”这种
-     * 实际等价配置产生不同签名而触发多余重切。
+     * 有效语义切分下限：委托 {@link ChunkingSettings}，
+     * 避免“下限大于上限”这种实际等价配置产生不同签名。
      *
      * @param properties 当前 RAG 配置
      * @return 实际参与语义切分的单块目标最小长度
      */
     public static int effectiveSemanticMinChars(RagProperties properties) {
-        int min = properties.getChunking().getSemantic().getMinChunkChars();
-        return Math.max(0, Math.min(min, effectiveSemanticMaxChars(properties)));
+        return ChunkingSettings.effectiveSemanticMinChars(properties);
     }
 
     /**
-     * 有效标题路径分隔符：null 或空白回落到 {@link #DEFAULT_HEADING_SEPARATOR}。
+     * 有效标题路径分隔符：委托 {@link ChunkingSettings}。
      *
      * @param properties 当前 RAG 配置
      * @return 实际参与 heading_path 拼接的分隔符
      */
     public static String effectiveHeadingSeparator(RagProperties properties) {
-        return effectiveHeadingSeparator(properties.getChunking().getMarkdown().getHeadingSeparator());
+        return ChunkingSettings.effectiveHeadingSeparator(properties);
     }
 
     /**
-     * 有效标题路径分隔符：null 或空白回落到 {@link #DEFAULT_HEADING_SEPARATOR}。
+     * 有效标题路径分隔符：委托 {@link ChunkingSettings}。
      *
      * @param configured 配置的分隔符，可为 null
      * @return 实际参与 heading_path 拼接的分隔符
      */
     public static String effectiveHeadingSeparator(String configured) {
-        return (configured == null || configured.isBlank()) ? DEFAULT_HEADING_SEPARATOR : configured;
-    }
-
-    /**
-     * 有效切分窗口（大小与重叠）：按 {@link ChunkWindow} 规则归一化，
-     * Markdown 切分的重叠上限为窗口大小的一半。
-     *
-     * @param size    配置的窗口大小
-     * @param overlap 配置的重叠
-     * @return 实际参与切分的窗口
-     */
-    static Window effectiveWindow(int size, int overlap) {
-        int effectiveSize = ChunkWindow.normalizeSize(size);
-        return new Window(effectiveSize,
-                ChunkWindow.normalizeOverlap(effectiveSize, overlap, effectiveSize / 2));
-    }
-
-    /**
-     * 有效父块窗口。
-     *
-     * @param properties 当前 RAG 配置
-     * @return 实际参与父块切分的窗口
-     */
-    public static Window effectiveParentWindow(RagProperties properties) {
-        RagProperties.ParentChild config = properties.getChunking().getParentChild();
-        return effectiveWindow(config.getParentSize(), config.getParentOverlap());
-    }
-
-    /**
-     * 有效子块窗口。
-     *
-     * @param properties 当前 RAG 配置
-     * @return 实际参与子块切分的窗口
-     */
-    public static Window effectiveChildWindow(RagProperties properties) {
-        RagProperties.ParentChild config = properties.getChunking().getParentChild();
-        return effectiveWindow(config.getChildSize(), config.getChildOverlap());
-    }
-
-    /**
-     * 归一化后的切分窗口。
-     *
-     * @param size    有效窗口大小（至少 1）
-     * @param overlap 有效重叠（0 ≤ overlap ≤ size/2）
-     */
-    public record Window(int size, int overlap) {
+        return ChunkingSettings.effectiveHeadingSeparator(configured);
     }
 
     /**
@@ -228,14 +173,15 @@ public class ChunkingService {
         RagProperties.Semantic config = properties.getChunking().getSemantic();
         return withChunkType(prependHeadingPath(MarkdownChunker.chunkSemantic(
                 text,
-                effectiveSemanticMaxChars(properties),
-                effectiveSemanticMinChars(properties),
-                effectiveHeadingSeparator(properties),
                 Map.of(),
                 embeddingModel,
-                config.getSimilarityThreshold(),
-                config.getBreakpointPercentile(),
-                config.getBatchSize())));
+                new MarkdownChunker.SemanticOptions(
+                        effectiveSemanticMaxChars(properties),
+                        effectiveSemanticMinChars(properties),
+                        effectiveHeadingSeparator(properties),
+                        config.getSimilarityThreshold(),
+                        config.getBreakpointPercentile(),
+                        config.getBatchSize()))));
     }
 
     private ChunkingResult parentChild(String text, String documentId) {
@@ -245,8 +191,8 @@ public class ChunkingService {
                     "Parent-Child 切分需要非空的 documentId（用于生成 parent_id）");
         }
         String separator = effectiveHeadingSeparator(properties);
-        Window parentWindow = effectiveParentWindow(properties);
-        Window childWindow = effectiveChildWindow(properties);
+        ChunkingSettings.Window parentWindow = ChunkingSettings.effectiveParentWindow(properties);
+        ChunkingSettings.Window childWindow = ChunkingSettings.effectiveChildWindow(properties);
         List<TextChunk> parents = MarkdownChunker.chunk(
                 text,
                 parentWindow.size(),

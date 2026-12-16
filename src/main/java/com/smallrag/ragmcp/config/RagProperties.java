@@ -170,11 +170,18 @@ public class RagProperties {
     public static class Recursive {
 
         /**
-         * 分隔符优先级，从粗到细。按字面量匹配，不是正则表达式。
+         * 默认分隔符的单一来源（F-7-1）：字段初值引用本常量，切分层
+         * （{@code ChunkingSettings.effectiveSeparators} / 超长块回落）空配置回落也引用它，
+         * 不再存在第二份“默认值”列表。
          */
-        private List<String> separators = List.of(
+        public static final List<String> DEFAULT_SEPARATORS = List.of(
                 "\n\n", "\n", "。", "！", "？", "；", "…",
                 ". ", "! ", "? ", "; ", "，", ", ", " ");
+
+        /**
+         * 分隔符优先级，从粗到细。按字面量匹配，不是正则表达式。
+         */
+        private List<String> separators = DEFAULT_SEPARATORS;
     }
 
     /**

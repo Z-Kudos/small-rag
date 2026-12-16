@@ -129,7 +129,13 @@ class ChunkingSignatureTest {
 
     @Test
     void nullAndExplicitDefaultSeparatorsProduceSameSignature() {
-        List<String> defaults = List.of("\n\n", "\n", "。", "！", "？", "；", "，", " ");
+        // F-7-1：单一来源——直接以 RagProperties 字段真实默认值作显式默认（14 项），
+        // 不再用切分器内部另一份 8 项列表冒充“默认”
+        List<String> defaults = new RagProperties().getChunking().getRecursive().getSeparators();
+        assertThat(ChunkingService.effectiveSeparators(null))
+                .isEqualTo(defaults)
+                .isSameAs(defaults);
+        assertThat(ChunkingService.effectiveSeparators(List.of())).isEqualTo(defaults);
 
         RagProperties nullSeparators = new RagProperties();
         nullSeparators.getChunking().setStrategy(ChunkingStrategy.RECURSIVE);

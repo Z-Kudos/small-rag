@@ -12,7 +12,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -73,17 +75,37 @@ public final class MarkdownChunker {
         // 服务层用同样的 ChunkWindow 规则只是为了签名与切分口径一致。
         int effectiveMax = ChunkWindow.normalizeSize(maxChars);
         int effectiveOverlap = ChunkWindow.normalizeOverlap(effectiveMax, overlap, effectiveMax / 2);
-        String separator = ChunkingService.effectiveHeadingSeparator(headingSeparator);
+        String separator = ChunkingSettings.effectiveHeadingSeparator(headingSeparator);
         Map<String, Object> inherited = inheritedMetadata == null ? Map.of() : inheritedMetadata;
 
-        MarkdownDocumentParser.ParsedDocument document =
-                MarkdownDocumentParser.parse(markdown, separator, inherited);
+        // F-7-11：生产路径只取 sections（parseSections），不经携带块列表的 ParsedDocument
+        List<Section> sections = MarkdownDocumentParser.parseSections(markdown, separator, inherited);
 
         List<TextChunk> chunks = new ArrayList<>();
-        for (Section section : document.sections()) {
+        for (Section section : sections) {
             chunks.addAll(chunkSection(section, effectiveMax, effectiveOverlap));
         }
         return chunks;
+    }
+
+    /**
+     * 语义切分参数对象（F-7-14）：收拢原九个位置参数中属于切分配置的六项，
+     * 相邻 double/int 不再靠位置区分，新增参数只改本记录与一处构造点。
+     *
+     * @param maxChars             单块最大字符数
+     * @param minChars             单块目标最小字符数，未达到时优先继续合并
+     * @param headingSeparator     标题路径分隔符，例如 " > "
+     * @param threshold            合并阈值：文本块向量与当前块质心的余弦相似度低于该值时断开
+     * @param breakpointPercentile 断点分位数（0~1）：&gt; 0 时忽略 threshold，改用节内相邻
+     *                             文本块相似度的该分位数作为断点阈值，对语言与模型分布差异更鲁棒
+     * @param batchSize            单次 Embedding 请求的文本块数，必须为正数
+     */
+    public record SemanticOptions(int maxChars,
+            int minChars,
+            String headingSeparator,
+            double threshold,
+            double breakpointPercentile,
+            int batchSize) {
     }
 
     /**
@@ -96,47 +118,41 @@ public final class MarkdownChunker {
      * 回落到句子级语义切分（{@link SemanticTextChunker}）。
      *
      * @param markdown          Markdown 原文
-     * @param maxChars          单块最大字符数
-     * @param minChars          单块目标最小字符数，未达到时优先继续合并
-     * @param headingSeparator  标题路径分隔符，例如 " > "
      * @param inheritedMetadata 从上层继承的元数据，可为空
      * @param embeddingModel    用于计算文本块向量的模型
-     * @param threshold         合并阈值：文本块向量与当前块质心的余弦相似度低于该值时断开
-     * @param breakpointPercentile 断点分位数（0~1）：&gt; 0 时忽略 threshold，改用节内相邻
-     *                           文本块相似度的该分位数作为断点阈值，对语言与模型分布差异更鲁棒
-     * @param batchSize         单次 Embedding 请求的文本块数
+     * @param options           切分配置（见 {@link SemanticOptions}）
      * @return 按原文顺序排列的片段
+     * @throws IllegalArgumentException options 为 null，或 batchSize 小于 1（F-6-5）
      */
     public static List<TextChunk> chunkSemantic(String markdown,
-            int maxChars,
-            int minChars,
-            String headingSeparator,
             Map<String, Object> inheritedMetadata,
             EmbeddingModel embeddingModel,
-            double threshold,
-            double breakpointPercentile,
-            int batchSize) {
+            SemanticOptions options) {
         if (markdown == null || markdown.isBlank()) {
             return List.of();
         }
+        Objects.requireNonNull(options, "SemanticOptions 不能为 null");
+        if (options.batchSize() < 1) {
+            throw new IllegalArgumentException("batchSize 必须 >= 1，当前值: " + options.batchSize());
+        }
 
-        int effectiveMax = ChunkWindow.normalizeSize(maxChars);
-        int effectiveMin = Math.max(0, Math.min(minChars, effectiveMax));
-        String separator = ChunkingService.effectiveHeadingSeparator(headingSeparator);
+        int effectiveMax = ChunkWindow.normalizeSize(options.maxChars());
+        int effectiveMin = Math.max(0, Math.min(options.minChars(), effectiveMax));
+        String separator = ChunkingSettings.effectiveHeadingSeparator(options.headingSeparator());
         Map<String, Object> inherited = inheritedMetadata == null ? Map.of() : inheritedMetadata;
 
-        MarkdownDocumentParser.ParsedDocument document =
-                MarkdownDocumentParser.parse(markdown, separator, inherited);
-        List<Section> sections = document.sections();
-        Map<String, float[]> vectorByText = embedTextBlocks(sections, embeddingModel, batchSize, effectiveMax);
-        double effectiveThreshold = breakpointPercentile > 0d
-                ? breakpointThreshold(sections, vectorByText, threshold, breakpointPercentile)
-                : threshold;
+        List<Section> sections = MarkdownDocumentParser.parseSections(markdown, separator, inherited);
+        Map<String, float[]> vectorByText = embedTextBlocks(sections, embeddingModel,
+                options.batchSize(), effectiveMax);
+        double effectiveThreshold = options.breakpointPercentile() > 0d
+                ? breakpointThreshold(sections, vectorByText, options.threshold(),
+                        options.breakpointPercentile())
+                : options.threshold();
 
         List<TextChunk> chunks = new ArrayList<>();
         for (Section section : sections) {
             chunkSectionSemantic(section, effectiveMax, effectiveMin, effectiveThreshold,
-                    vectorByText, embeddingModel, batchSize, chunks);
+                    vectorByText, embeddingModel, options.batchSize(), chunks);
         }
         return chunks;
     }
@@ -161,7 +177,8 @@ public final class MarkdownChunker {
             return Map.of();
         }
         List<String> ordered = new ArrayList<>(texts);
-        List<float[]> vectors = SemanticTextChunker.embedAll(embeddingModel, ordered, Math.max(1, batchSize));
+        // F-6-5：不再本地钳制——batchSize 契约与 embedAll 一致（入口已校验，这里透传）
+        List<float[]> vectors = SemanticTextChunker.embedAll(embeddingModel, ordered, batchSize);
         Map<String, float[]> vectorByText = new HashMap<>();
         for (int i = 0; i < ordered.size(); i++) {
             vectorByText.put(ordered.get(i), vectors.get(i));
@@ -235,15 +252,14 @@ public final class MarkdownChunker {
             }
 
             if (TextWeights.weight(block.text()) > maxChars) {
-                merge.flush();
-                List<String> pieces = isTextLike(block)
-                        ? SemanticTextChunker.chunk(block.text(), embeddingModel,
-                                maxChars, minChars, threshold, batchSize)
-                        : OversizedBlockSplitter.split(block, maxChars, 0);
-                for (String piece : pieces) {
-                    chunks.add(toChunk(piece, section, List.of(block), true));
+                List<String> pieces = emitOversized(block, section, chunks, merge::flush,
+                        oversized -> isTextLike(oversized)
+                                ? SemanticTextChunker.chunk(oversized.text(), embeddingModel,
+                                        maxChars, minChars, threshold, batchSize)
+                                : OversizedBlockSplitter.split(oversized, maxChars, 0));
+                if (!pieces.isEmpty()) {
+                    merge.invalidateTail();
                 }
-                merge.invalidateTail();
                 continue;
             }
 
@@ -363,6 +379,30 @@ public final class MarkdownChunker {
     }
 
     /**
+     * 超长块公共处理（F-7-15）：冲刷当前合并缓冲 → 按策略拆分 → 每片作为 oversized
+     * 片段输出。普通与语义两条循环只差拆分策略与冲刷动作，骨架在此共用。
+     *
+     * @param block   超长块
+     * @param section 所属 section
+     * @param chunks  输出列表
+     * @param flush   冲刷当前合并缓冲
+     * @param split   拆分策略（语义走句子级、普通走递归/按行）
+     * @return 拆出的片段（调用方据此更新 overlap/尾部状态）
+     */
+    private static List<String> emitOversized(Block block,
+            Section section,
+            List<TextChunk> chunks,
+            Runnable flush,
+            Function<Block, List<String>> split) {
+        flush.run();
+        List<String> pieces = split.apply(block);
+        for (String piece : pieces) {
+            chunks.add(toChunk(piece, section, List.of(block), true));
+        }
+        return pieces;
+    }
+
+    /**
      * 在一个 section 内按块合并；受保护块不拆，超长时才回落。
      */
     private static List<TextChunk> chunkSection(Section section, int maxChars, int overlap) {
@@ -376,11 +416,8 @@ public final class MarkdownChunker {
 
             double blockLength = TextWeights.weight(block.text());
             if (blockLength > maxChars) {
-                buffer.flush();
-                List<String> pieces = OversizedBlockSplitter.split(block, maxChars, overlap);
-                for (String piece : pieces) {
-                    chunks.add(toChunk(piece, section, List.of(block), true));
-                }
+                List<String> pieces = emitOversized(block, section, chunks, buffer::flush,
+                        oversized -> OversizedBlockSplitter.split(oversized, maxChars, overlap));
                 if (!pieces.isEmpty()) {
                     buffer.markFlushed(pieces.get(pieces.size() - 1), block);
                 }
@@ -423,6 +460,8 @@ public final class MarkdownChunker {
         private final Section section;
         private final List<TextChunk> chunks;
         private final List<Block> current = new ArrayList<>();
+        /** current 开头的合成尾块数（F-7-10）：只计入正文，不计入来源块类型。 */
+        private int syntheticTailCount;
         private double currentWeight;
         private String lastFlushedText;
         private Block lastFlushedBlock;
@@ -453,6 +492,7 @@ public final class MarkdownChunker {
         /** 在空缓冲上加入 overlap 尾部合成块。 */
         void addTail(Block block) {
             current.add(block);
+            syntheticTailCount++;
             currentWeight = TextWeights.weight(block.text());
         }
 
@@ -462,10 +502,17 @@ public final class MarkdownChunker {
                 return;
             }
             String text = joinBlocks(current);
-            chunks.add(toChunk(text, section, current, false));
+            // F-7-10：来源块类型只统计真实块——合成尾块是上一块的重叠副本，
+            // 计入会多出一个不存在的 paragraph（wikilinks 仍从片段全文提取：尾部文本
+            // 确实在本块正文中，属实描述）
+            List<Block> sourceBlocks = syntheticTailCount > 0
+                    ? current.subList(syntheticTailCount, current.size())
+                    : current;
+            chunks.add(toChunk(text, section, sourceBlocks, false));
             lastFlushedText = text;
             lastFlushedBlock = current.get(current.size() - 1);
             current.clear();
+            syntheticTailCount = 0;
             currentWeight = 0d;
         }
 
@@ -502,8 +549,10 @@ public final class MarkdownChunker {
         if (oversized) {
             metadata.put(FIELD_OVERSIZED_BLOCK, true);
         }
-        // 只去尾部空白：代码块首行的缩进属于内容
-        return new TextChunk(text.stripTrailing(), metadata);
+        // F-7-20：只去尾部空白；但末块为代码时整段保留——代码的空白（行尾空格等）
+        // 属于内容，解析层已承诺保留，输出层不得再静默改写
+        boolean lastIsCode = !blocks.isEmpty() && blocks.getLast().type() == BlockType.CODE;
+        return new TextChunk(lastIsCode ? text : text.stripTrailing(), metadata);
     }
 
     private static String joinBlocks(List<Block> blocks) {

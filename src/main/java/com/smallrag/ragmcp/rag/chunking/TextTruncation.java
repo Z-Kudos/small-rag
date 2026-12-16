@@ -1,5 +1,7 @@
 package com.smallrag.ragmcp.rag.chunking;
 
+import java.util.regex.Pattern;
+
 /**
  * 文本截断工具：只在码点边界截断，避免留下未配对的代理字符。
  *
@@ -9,6 +11,15 @@ package com.smallrag.ragmcp.rag.chunking;
  * @author zjk
  */
 public final class TextTruncation {
+
+    /**
+     * 连续空白折叠模式（F-6-2）：以 {@code \p{javaWhitespace}}
+     * （{@link Character#isWhitespace(char)} 口径）为基础，显式补充其排除的
+     * 非断行空格 U+00A0；全角空格 U+3000 与行/段分隔符 U+2028/U+2029 本就在该口径内，
+     * 列出仅为可读性。预编译避免每次调用重编译。
+     */
+    private static final Pattern WHITESPACE_RUN =
+            Pattern.compile("[\\p{javaWhitespace}\\u3000\\u00A0\\u2028\\u2029]+");
 
     private TextTruncation() {
     }
@@ -50,7 +61,7 @@ public final class TextTruncation {
         if (text == null || maxChars <= 0) {
             return "";
         }
-        String cleaned = text.replaceAll("\\s+", " ").strip();
+        String cleaned = WHITESPACE_RUN.matcher(text).replaceAll(" ").strip();
         if (cleaned.length() <= maxChars) {
             return cleaned;
         }

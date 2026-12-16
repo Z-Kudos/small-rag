@@ -129,7 +129,10 @@ class RecursiveTextChunkerTest {
         assertThat(String.join("", chunks)).isEqualTo(text);
         assertThat(chunks).allSatisfy(chunk ->
                 assertThat(TextWeights.weight(chunk)).isLessThanOrEqualTo(10));
-        assertThat(chunks).anyMatch(chunk -> chunk.endsWith("。"));
+        // T5 复核 M2：精确块列表锁定“跳过 null/空串后确实按 。 切分”；
+        // size=10、每句 5 当量，贪心合并恰好两句一块，纯硬切实现会产出
+        // “甲句内容。乙句内”这类 10 当量跨句块，与此列表不符
+        assertThat(chunks).containsExactly("甲句内容。乙句内容。", "丙句内容。丁句内容。");
     }
 
     @Test

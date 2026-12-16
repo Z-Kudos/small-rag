@@ -1,5 +1,6 @@
 package com.smallrag.ragmcp.rag.chunking;
 
+import com.smallrag.ragmcp.config.RagProperties;
 import com.smallrag.ragmcp.rag.chunking.MarkdownDocumentParser.Block;
 
 import java.util.ArrayList;
@@ -21,11 +22,10 @@ import static com.smallrag.ragmcp.rag.chunking.MarkdownDocumentParser.isFenceClo
 final class OversizedBlockSplitter {
 
     /**
-     * 超长文本块回落到递归切分时使用的分隔符。
+     * 超长文本块回落到递归切分时使用的分隔符：与配置默认值同一来源（F-7-1），
+     * 不再单独维护第三份列表。
      */
-    private static final List<String> TEXT_SEPARATORS = List.of(
-            "\n\n", "\n", "。", "！", "？", "；", "…",
-            ". ", "! ", "? ", "; ", "，", ", ", " ");
+    private static final List<String> TEXT_SEPARATORS = RagProperties.Recursive.DEFAULT_SEPARATORS;
 
     /** 换行在全宽当量下的权重：拼接行/围栏时预留空间统一用它计算。 */
     private static final double NEWLINE_COST = TextWeights.NARROW;

@@ -133,9 +133,12 @@ public final class RecursiveTextChunker {
                 continue;
             }
 
-            merged.add(current.toString());
+            // F-6-6：断块时只做一次 toString()，落块与取 overlap 尾部共用同一文本
+            String currentText = current.toString();
+            merged.add(currentText);
             String tail = overlap > 0
-                    ? current.substring(TextWeights.fitCharsBefore(current.toString(), current.length(), overlap))
+                    ? currentText.substring(
+                            TextWeights.fitCharsBefore(currentText, currentText.length(), overlap))
                     : "";
             String next = tail + piece;
             if (TextWeights.weight(next) > size) {

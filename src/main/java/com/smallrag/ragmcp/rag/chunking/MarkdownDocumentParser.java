@@ -27,13 +27,16 @@ final class MarkdownDocumentParser {
     static final String FIELD_HEADING_PATH = "heading_path";
 
     private static final Pattern HEADING = Pattern.compile("^ {0,3}(#{1,6})\\s+(.*?)(?:\\s+#+)?\\s*$");
-    private static final Pattern SETEXT_UNDERLINE = Pattern.compile("^\\s*(=+|-+)\\s*$");
+    // F-7-3：下划线行前导空白上限 3 个空格（CommonMark），4+ 空格只是段落续行
+    private static final Pattern SETEXT_UNDERLINE = Pattern.compile("^ {0,3}(=+|-+)\\s*$");
     static final Pattern FENCE_START = Pattern.compile("^ {0,3}(`{3,}|~{3,})(.*)$");
     private static final Pattern LIST_ITEM = Pattern.compile("^(\\s*)([-*+]|\\d+[.)])\\s+(.*)$");
     private static final Pattern HORIZONTAL_RULE = Pattern.compile(
             "^ {0,3}(?:(?:\\*\\s*){3,}|(?:-\\s*){3,}|(?:_\\s*){3,})$");
+    // F-7-6：重复组改 * 以识别 GFM 单列表格（| --- |）；isTableStart 另要求分隔行含 |，
+    // 防止纯 --- 被当成一列分隔行而吞掉 Setext/HR 语义
     private static final Pattern TABLE_SEPARATOR = Pattern.compile(
-            "^\\s*\\|?\\s*:?-{3,}:?\\s*(?:\\|\\s*:?-{3,}:?\\s*)+\\|?\\s*$");
+            "^\\s*\\|?\\s*:?-{3,}:?\\s*(?:\\|\\s*:?-{3,}:?\\s*)*\\|?\\s*$");
     private static final Pattern CALLOUT = Pattern.compile("^\\s*>\\s*\\[!.*");
 
     /**
@@ -47,21 +50,50 @@ final class MarkdownDocumentParser {
     }
 
     /**
+     * 块级解析（F-7-11）：返回块列表与分节。{@code blocks} 字段仅供同包测试断言块类型/正文，
+     * 生产路径应走 {@link #parseSections}——生产代码只读 sections，不携带也读不到块列表。
+     *
      * @param markdown          Markdown 原文
      * @param headingSeparator  标题路径分隔符，例如 " &gt; "
      * @param inheritedMetadata 从父块继承的元数据，可为空
-     * @return 解析结果：块列表、按标题划分的 section（含合并后的元数据）与 frontmatter 元数据
+     * @return 解析结果：块列表（仅测试使用）与按标题划分的 section（含合并后的元数据）
      */
     static ParsedDocument parse(String markdown,
             String headingSeparator,
             Map<String, Object> inheritedMetadata) {
+        PreparedInput prepared = prepare(markdown);
+        List<Block> blocks = parseBlocks(prepared.body());
+        List<Section> sections = buildSections(blocks, headingSeparator, inheritedMetadata,
+                prepared.metadata());
+        return new ParsedDocument(blocks, sections);
+    }
+
+    /**
+     * 生产路径入口：只返回按标题划分的 section，不构造 {@link ParsedDocument}。
+     *
+     * @param markdown          Markdown 原文
+     * @param headingSeparator  标题路径分隔符，例如 " &gt; "
+     * @param inheritedMetadata 从父块继承的元数据，可为空
+     * @return 按标题划分的 section（含合并后的元数据）
+     */
+    static List<Section> parseSections(String markdown,
+            String headingSeparator,
+            Map<String, Object> inheritedMetadata) {
+        PreparedInput prepared = prepare(markdown);
+        List<Block> blocks = parseBlocks(prepared.body());
+        return buildSections(blocks, headingSeparator, inheritedMetadata, prepared.metadata());
+    }
+
+    /** 归一化（CRLF、前导空行）+ frontmatter 剥离的公共前置步骤。 */
+    private static PreparedInput prepare(String markdown) {
         String normalized = markdown.replace("\r\n", "\n").replace('\r', '\n');
         // 只去掉前导空行与尾部空白：strip() 会吃掉首行缩进，开头的缩进代码块因此被误判为段落
         normalized = normalized.replaceFirst("^(?:[ \t]*\n)+", "").stripTrailing();
         Parsed parsed = parseFrontMatter(normalized);
-        List<Block> blocks = parseBlocks(parsed.body());
-        List<Section> sections = buildSections(blocks, headingSeparator, inheritedMetadata, parsed.metadata());
-        return new ParsedDocument(blocks, sections);
+        return new PreparedInput(parsed.body(), parsed.metadata());
+    }
+
+    private record PreparedInput(String body, Map<String, Object> metadata) {
     }
 
     /**
@@ -147,6 +179,8 @@ final class MarkdownDocumentParser {
         List<String> currentValues = new ArrayList<>();
         boolean blockScalar = false;
         char blockScalarStyle = 0;
+        // F-7-19：块标量基准缩进（首个内容行的前导空白数），相对缩进据此保留
+        int blockScalarIndent = -1;
 
         for (String rawLine : lines) {
             String line = rawLine.strip();
@@ -163,7 +197,11 @@ final class MarkdownDocumentParser {
                     continue;
                 }
                 if (blockScalar) {
-                    currentValues.add(line);
+                    // 保留相对基准缩进：首行确定基准，后续行只裁掉基准宽度的前导空白
+                    if (blockScalarIndent < 0) {
+                        blockScalarIndent = leadingWhitespaceCount(rawLine);
+                    }
+                    currentValues.add(stripLeadingUpTo(rawLine, blockScalarIndent));
                 } else if (line.startsWith("- ")) {
                     currentValues.add(unquote(line.substring(2).strip()));
                 } else if (currentValues.isEmpty()) {
@@ -190,6 +228,7 @@ final class MarkdownDocumentParser {
             currentValues = new ArrayList<>();
             blockScalar = value.matches("[|>][+-]?");
             blockScalarStyle = blockScalar ? value.charAt(0) : 0;
+            blockScalarIndent = -1;
             if (!value.isEmpty() && !blockScalar) {
                 currentValues.add(unquote(value));
             }
@@ -197,6 +236,24 @@ final class MarkdownDocumentParser {
         putFrontMatter(metadata, currentKey, currentValues,
                 blockScalarSeparator(blockScalar, blockScalarStyle));
         return metadata;
+    }
+
+    /** 行首连续空白字符数（空格/制表符各计 1）。 */
+    private static int leadingWhitespaceCount(String line) {
+        int count = 0;
+        while (count < line.length() && Character.isWhitespace(line.charAt(count))) {
+            count++;
+        }
+        return count;
+    }
+
+    /** 去掉至多 {@code max} 个前导空白字符；行内相对缩进（超出基准的部分）原样保留。 */
+    private static String stripLeadingUpTo(String line, int max) {
+        int count = 0;
+        while (count < line.length() && count < max && Character.isWhitespace(line.charAt(count))) {
+            count++;
+        }
+        return line.substring(count);
     }
 
     /**
@@ -361,17 +418,6 @@ final class MarkdownDocumentParser {
                 continue;
             }
 
-            if (i + 1 < lines.length
-                    && isSetextCandidate(lines, i)
-                    && SETEXT_UNDERLINE.matcher(lines[i + 1]).matches()) {
-                String underline = lines[i + 1].strip();
-                int level = underline.startsWith("=") ? 1 : 2;
-                blocks.add(new Block(BlockType.HEADING,
-                        line.strip() + "\n" + underline, level, line.strip()));
-                i += 2;
-                continue;
-            }
-
             if (HORIZONTAL_RULE.matcher(line).matches()) {
                 blocks.add(new Block(BlockType.HR, line.strip(), 0, null));
                 i++;
@@ -391,7 +437,7 @@ final class MarkdownDocumentParser {
                 continue;
             }
 
-            if (line.stripLeading().startsWith(">")) {
+            if (line.stripLeading().startsWith(">") && !isIndentedCodeLine(line)) {
                 List<String> content = new ArrayList<>();
                 boolean callout = false;
                 while (i < lines.length) {
@@ -405,6 +451,13 @@ final class MarkdownDocumentParser {
                         break;
                     }
                     if (!current.stripLeading().startsWith(">")) {
+                        // F-7-5：惰性续行——无标记普通行紧跟引用正文时仍属同一块
+                        if (!content.isEmpty() && !content.getLast().isBlank()
+                                && !isBlockStart(lines, i)) {
+                            content.add(current.stripTrailing());
+                            i++;
+                            continue;
+                        }
                         break;
                     }
                     if (CALLOUT.matcher(current).matches()) {
@@ -419,7 +472,7 @@ final class MarkdownDocumentParser {
             }
 
             Matcher list = LIST_ITEM.matcher(line);
-            if (list.matches()) {
+            if (list.matches() && !isIndentedCodeLine(line)) {
                 int indent = leadingSpaces(line);
                 List<String> content = new ArrayList<>();
                 content.add(line.stripTrailing());
@@ -449,6 +502,12 @@ final class MarkdownDocumentParser {
                         i++;
                         continue;
                     }
+                    // F-7-5：惰性续行——无标记普通行紧跟列表项正文时仍属同一项
+                    if (!isBlockStart(lines, i)) {
+                        content.add(current.stripTrailing());
+                        i++;
+                        continue;
+                    }
                     break;
                 }
                 blocks.add(new Block(BlockType.LIST_ITEM, String.join("\n", content).strip(), 0, null));
@@ -469,8 +528,24 @@ final class MarkdownDocumentParser {
 
             List<String> content = new ArrayList<>();
             while (i < lines.length && !lines[i].isBlank() && !isBlockStart(lines, i)) {
+                if (!content.isEmpty() && SETEXT_UNDERLINE.matcher(lines[i]).matches()) {
+                    // 下划线留给下面的整体升级分支，不能先并进段落
+                    break;
+                }
                 content.add(lines[i].stripTrailing());
                 i++;
+            }
+            // F-7-4：Setext 下划线升级整个前置段落（a\nb\n--- 是内容为 "a\nb" 的两行标题），
+            // 不再拆成“段落 a”+“标题 b”
+            if (i < lines.length && !content.isEmpty()
+                    && SETEXT_UNDERLINE.matcher(lines[i]).matches()) {
+                String underline = lines[i].strip();
+                int level = underline.startsWith("=") ? 1 : 2;
+                String headingText = String.join("\n", content).strip();
+                blocks.add(new Block(BlockType.HEADING,
+                        headingText + "\n" + underline, level, headingText));
+                i++;
+                continue;
             }
             if (content.isEmpty()) {
                 content.add(line.stripTrailing());
@@ -550,43 +625,27 @@ final class MarkdownDocumentParser {
     }
 
     /**
-     * Setext 标题候选：只有普通段落行才能被下一行下划线升级为标题。
-     * 引用、围栏、表格、数学、列表、分隔线与缩进代码的起始行都排除，
-     * 例如 {@code > quote} + {@code ---} 必须保持为引用加水平线。
+     * 块起始判定：段落收集遇到这些行即停止。
+     *
+     * <p>Setext 下划线不在此判定：它须在段落收集完成后整体升级（F-7-4），
+     * 若提前作为块起始会把多行段落截成单行。
      */
-    private static boolean isSetextCandidate(String[] lines, int index) {
-        String line = lines[index];
-        return !line.isBlank()
-                && !SETEXT_UNDERLINE.matcher(line).matches()
-                && !LIST_ITEM.matcher(line).matches()
-                && !HORIZONTAL_RULE.matcher(line).matches()
-                && !FENCE_START.matcher(line).matches()
-                && !line.stripLeading().startsWith(">")
-                && !line.strip().startsWith("$$")
-                && !isTableStart(lines, index)
-                && !line.startsWith("    ")
-                && !line.startsWith("\t");
-    }
-
     private static boolean isBlockStart(String[] lines, int index) {
         String line = lines[index];
         if (line.isBlank()) {
             return true;
         }
-        if (FENCE_START.matcher(line).matches() || HEADING.matcher(line).matches()) {
+        Matcher heading = HEADING.matcher(line);
+        if (FENCE_START.matcher(line).matches()
+                || (heading.matches() && !heading.group(2).isBlank())) {
             return true;
         }
         if (line.strip().startsWith("$$") || HORIZONTAL_RULE.matcher(line).matches()) {
             return true;
         }
-        if (isTableStart(lines, index)
+        return isTableStart(lines, index)
                 || line.stripLeading().startsWith(">")
-                || LIST_ITEM.matcher(line).matches()) {
-            return true;
-        }
-        return index + 1 < lines.length
-                && isSetextCandidate(lines, index)
-                && SETEXT_UNDERLINE.matcher(lines[index + 1]).matches();
+                || LIST_ITEM.matcher(line).matches();
     }
 
     private static int leadingSpaces(String line) {

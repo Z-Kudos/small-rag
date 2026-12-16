@@ -391,6 +391,29 @@ class SemanticTextChunkerTest {
     }
 
     @Test
+    void leadingDoubleQuotesOnlyFirstCloserIsReattached() {
+        // F-6-1：句首连续两个歧义引号 ""，此前只有一个未闭合引号：
+        // 第一个回挂上一句并消耗唯一未闭合数，第二个应视为开引号留在下一句句首。
+        // 旧实现用循环外快照计数，两只引号都被回挂（vectorByText 按精确文本供向量即红）。
+        EmbeddingModel model = vectorByText(Map.of(
+                "He said \"你好。\"", new float[]{1f, 0f},
+                "\"她走了。", new float[]{0f, 1f}));
+
+        assertThat(SemanticTextChunker.chunk(
+                "He said \"你好。\"\"她走了。", model, 800, 0, 0.5d, 64))
+                .containsExactly("He said \"你好。\"", "\"她走了。");
+    }
+
+    @Test
+    void chunkRejectsNonPositiveBatchSizeLikeEmbedAll() {
+        // F-6-5：chunk 与 embedAll 同一契约——batchSize<1 显式拒绝，不再静默钳到 1
+        assertThatThrownBy(() -> SemanticTextChunker.chunk(
+                "第一句内容。第二句内容。", fixedVectorModel(), 800, 0, 0.5d, 0))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("batchSize");
+    }
+
+    @Test
     void possessiveApostropheDoesNotTurnNextQuoteIntoCloser() {
         // 区分度：旧实现把 students' 计入引号配对（奇数），下一句的 ' 被当成闭引号回挂
         assertThat(SemanticTextChunker.chunk(

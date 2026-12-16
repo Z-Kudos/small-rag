@@ -86,45 +86,51 @@ public final class ChunkingSignature {
 
     private static String canonical(RagProperties properties, String collectionName) {
         RagProperties.Chunking chunking = properties.getChunking();
-        ChunkingStrategy strategy = ChunkingService.effectiveStrategy(properties);
+        // F-7-16：有效配置统一走纯解析层 ChunkingSettings，不再反向依赖 ChunkingService
+        ChunkingStrategy strategy = ChunkingSettings.effectiveStrategy(properties);
 
         StringBuilder value = new StringBuilder();
         appendField(value, "version", VERSION);
         appendField(value, "collection", collectionName);
         appendField(value, "strategy", strategy);
-        switch (strategy) {
+        // F-7-13：switch 表达式且不落 default——新增策略枚举时编译失败，
+        // 不再像语句 switch 那样静默漏算新策略参数、签名悄悄不随配置变化
+        return switch (strategy) {
             case FIXED -> {
                 int size = ChunkWindow.normalizeSize(properties.getChunkSize());
                 appendField(value, "size", size);
                 appendField(value, "overlap", ChunkWindow.normalizeOverlap(size, properties.getChunkOverlap()));
+                yield value.toString();
             }
             case RECURSIVE -> {
                 int size = ChunkWindow.normalizeSize(properties.getChunkSize());
                 appendField(value, "size", size);
                 appendField(value, "overlap", ChunkWindow.normalizeOverlap(size, properties.getChunkOverlap()));
-                appendListField(value, "separators", ChunkingService.effectiveSeparators(
+                appendListField(value, "separators", ChunkingSettings.effectiveSeparators(
                         chunking.getRecursive().getSeparators()));
+                yield value.toString();
             }
             case SEMANTIC -> {
-                appendField(value, "max", ChunkingService.effectiveSemanticMaxChars(properties));
-                appendField(value, "min", ChunkingService.effectiveSemanticMinChars(properties));
+                appendField(value, "max", ChunkingSettings.effectiveSemanticMaxChars(properties));
+                appendField(value, "min", ChunkingSettings.effectiveSemanticMinChars(properties));
                 appendField(value, "threshold", chunking.getSemantic().getSimilarityThreshold());
                 appendField(value, "breakpoint-percentile", chunking.getSemantic().getBreakpointPercentile());
-                appendField(value, "heading-separator", ChunkingService.effectiveHeadingSeparator(properties));
+                appendField(value, "heading-separator", ChunkingSettings.effectiveHeadingSeparator(properties));
                 appendField(value, "model", safeModel(properties));
                 appendField(value, "endpoint", safeEndpoint(properties));
+                yield value.toString();
             }
             case PARENT_CHILD -> {
-                ChunkingService.Window parentWindow = ChunkingService.effectiveParentWindow(properties);
-                ChunkingService.Window childWindow = ChunkingService.effectiveChildWindow(properties);
+                ChunkingSettings.Window parentWindow = ChunkingSettings.effectiveParentWindow(properties);
+                ChunkingSettings.Window childWindow = ChunkingSettings.effectiveChildWindow(properties);
                 appendField(value, "parent-size", parentWindow.size());
                 appendField(value, "parent-overlap", parentWindow.overlap());
                 appendField(value, "child-size", childWindow.size());
                 appendField(value, "child-overlap", childWindow.overlap());
-                appendField(value, "heading-separator", ChunkingService.effectiveHeadingSeparator(properties));
+                appendField(value, "heading-separator", ChunkingSettings.effectiveHeadingSeparator(properties));
+                yield value.toString();
             }
-        }
-        return value.toString();
+        };
     }
 
     /**

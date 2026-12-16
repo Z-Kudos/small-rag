@@ -73,8 +73,10 @@ public final class SemanticTextChunker {
      * @param maxChars       单块最大长度（全宽字符当量，见 {@link TextWeights}）
      * @param minChars       单块目标最小长度（全宽字符当量），未达到时优先继续合并
      * @param threshold      相似度合并阈值（句子向量与当前块质心的余弦相似度，0~1）
-     * @param batchSize      单次 Embedding 请求的句子数
+     * @param batchSize      单次 Embedding 请求的句子数，必须为正数（F-6-5：与
+     *                       {@link #embedAll} 同一契约，非正数显式拒绝、不再静默钳制）
      * @return 按原文顺序排列的语义分块
+     * @throws IllegalArgumentException batchSize 小于 1
      */
     public static List<String> chunk(String text,
             EmbeddingModel embeddingModel,
@@ -86,9 +88,13 @@ public final class SemanticTextChunker {
             return List.of();
         }
 
-        int effectiveMax = Math.max(1, maxChars);
+        if (batchSize < 1) {
+            throw new IllegalArgumentException("batchSize 必须 >= 1，当前值: " + batchSize);
+        }
+        // F-6-4：窗口下限归一化复用 ChunkWindow 单一来源，不再本地重写 Math.max(1, ...)
+        int effectiveMax = ChunkWindow.normalizeSize(maxChars);
         int effectiveMin = Math.max(0, Math.min(minChars, effectiveMax));
-        int effectiveBatch = Math.max(1, batchSize);
+        int effectiveBatch = batchSize;
 
         List<String> units = new ArrayList<>();
         List<Integer> paragraphOf = new ArrayList<>();
@@ -212,17 +218,27 @@ public final class SemanticTextChunker {
         int singleQuotes = 0;
         for (String sentence : sentences) {
             int closers = 0;
+            // F-6-1：本轮已消耗计数——判定须用“扣减后”的未闭合数，否则连续两个歧义
+            // 引号（如 ""）会都拿循环外快照判定、第二个被误当闭引号回挂
+            int consumedDouble = 0;
+            int consumedSingle = 0;
             while (closers < sentence.length()) {
                 char value = sentence.charAt(closers);
                 if (CLOSING.indexOf(value) < 0) {
                     break;
                 }
                 if (OPENING.indexOf(value) >= 0
-                        && (value == '"' ? doubleQuotes : singleQuotes) == 0) {
+                        && (value == '"' ? doubleQuotes - consumedDouble
+                                : singleQuotes - consumedSingle) == 0) {
                     // 歧义引号：此前没有未闭合的同种引号，视为开引号
                     break;
                 }
                 closers++;
+                if (value == '"') {
+                    consumedDouble++;
+                } else if (value == '\'') {
+                    consumedSingle++;
+                }
             }
             if (closers > 0 && !result.isEmpty()) {
                 String head = sentence.substring(0, closers);

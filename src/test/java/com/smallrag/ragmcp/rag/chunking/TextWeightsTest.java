@@ -193,6 +193,16 @@ class TextWeightsTest {
     }
 
     @Test
+    void tangutSupplementAndIterationMarksAreWide() {
+        // F-6-3（行为变更）：Tangut Supplement（U+18D00–U+18D08）与 U+16FE0–U+16FE4
+        // 均为 East Asian Width=W，须计全宽 1.0；旧区间止于 U+18CFF 会落到代理对 0.5
+        assertThat(TextWeights.weight(new String(Character.toChars(0x18D00)))).isEqualTo(1.0d);
+        assertThat(TextWeights.weight(new String(Character.toChars(0x18D08)))).isEqualTo(1.0d);
+        assertThat(TextWeights.weight(new String(Character.toChars(0x16FE0)))).isEqualTo(1.0d);
+        assertThat(TextWeights.weight(new String(Character.toChars(0x16FE4)))).isEqualTo(1.0d);
+    }
+
+    @Test
     void fitCharsFromOffsetMatchesSubstring() {
         String full = "abc 向量数据库 def，长文本内容";
 

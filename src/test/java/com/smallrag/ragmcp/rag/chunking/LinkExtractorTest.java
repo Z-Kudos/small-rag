@@ -212,6 +212,26 @@ class LinkExtractorTest {
     }
 
     @Test
+    void crlfFenceStillExcludesCodeLinks() {
+        // F-7-7：CRLF 文本按 \n 切行后每行带 \r，围栏行 (.*)$ 不匹配 \r 会让剔除失效
+        String text = "```markdown\r\n[a](a.md)\r\n[[代码内]]\r\n```\r\n\r\n[b](b.md)\r\n";
+
+        assertThat(LinkExtractor.extract(text)).containsExactly("b.md");
+        assertThat(LinkExtractor.extractWikilinks(text)).isEmpty();
+    }
+
+    @Test
+    void wikilinkTargetIsLiteralNoteNameNotUrl() {
+        // F-7-9：wikilink 目标是字面量笔记名——不做百分号解码、不剥离 ? 查询
+        // （#anchor/|alias 已由正则截断，无需 URL 归一化）
+        assertThat(LinkExtractor.extract("[[a%20b]] [[Q&A?]] [[./notes/c]]"))
+                .containsExactly("a%20b", "Q&A?", "notes/c");
+        // inline 链接仍走 URL 归一化：%20 解码、? 查询剥离不变
+        assertThat(LinkExtractor.extract("[a](x%20y.md?plain=1)"))
+                .containsExactly("x y.md");
+    }
+
+    @Test
     void schemeTargetsAndProtocolRelativeUrlsAreNotLocalLinks() {
         assertThat(LinkExtractor.extract(
                 "[a](//example.com/x.md) [b](file:///x/y.md) [c](obsidian://open?vault=x) [d](d.md)"))

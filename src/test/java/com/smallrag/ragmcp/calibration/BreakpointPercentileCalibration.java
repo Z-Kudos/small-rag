@@ -103,15 +103,16 @@ class BreakpointPercentileCalibration {
             for (String document : documents) {
                 List<TextChunk> chunks = MarkdownChunker.chunkSemantic(
                         document,
-                        // 与生产同一口径：max<=0 回落 chunk-size，min 夹在 [0,max]
-                        ChunkingService.effectiveSemanticMaxChars(defaults),
-                        ChunkingService.effectiveSemanticMinChars(defaults),
-                        ChunkingService.effectiveHeadingSeparator(defaults),
                         Map.of(),
                         model,
-                        defaults.getChunking().getSemantic().getSimilarityThreshold(),
-                        percentile,
-                        defaults.getChunking().getSemantic().getBatchSize());
+                        // 与生产同一口径：max<=0 回落 chunk-size，min 夹在 [0,max]
+                        new MarkdownChunker.SemanticOptions(
+                                ChunkingService.effectiveSemanticMaxChars(defaults),
+                                ChunkingService.effectiveSemanticMinChars(defaults),
+                                ChunkingService.effectiveHeadingSeparator(defaults),
+                                defaults.getChunking().getSemantic().getSimilarityThreshold(),
+                                percentile,
+                                defaults.getChunking().getSemantic().getBatchSize()));
                 for (TextChunk chunk : chunks) {
                     // 保留小数权重：先 round 再统计会引入最多 0.5 的系统性误差
                     weights.add(TextWeights.weight(chunk.text()));

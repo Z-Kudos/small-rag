@@ -13,9 +13,15 @@ import java.util.regex.Pattern;
  * 从 Markdown 文本中提取链接目标（保留原文，仅作为 metadata 输出）。
  *
  * <p>inline 链接只保留指向 .md/.markdown 的目标（排除绝对 URL、mail/ftp 等）；
- * wikilink 保留任意目标（Obsidian 笔记名）。先剥离锚点与查询参数，再做
- * 百分号解码、去前导 {@code ./}，inline 优先扫描、跨类型统一保序去重并截断到 {@value #MAX_LINKS} 个。
+ * wikilink 保留任意目标（Obsidian 笔记名）。inline 目标先剥离锚点与查询参数，再做
+ * 百分号解码、去前导 {@code ./}；wikilink 是字面量笔记名，只做 strip 与 {@code ./} 去除
+ * （F-7-9：不解码、不剥查询）。inline 优先扫描、跨类型统一保序去重并截断到 {@value #MAX_LINKS} 个。
  * 提取结果用于图查询（`links_to` 边），不参与任何切分决策。
+ *
+ * <p>已知限制（F-7-8 评估后不改）：引用式链接（{@code [文本][ref]}、{@code [ref]: a.md}
+ * 定义）不提取。提取是按片段独立进行的，而定义常在文档末尾、与引用不在同一片段；
+ * 正确支持需把文档级定义表贯穿切分管线，脚注误判与快捷引用的歧义也需额外规则，
+ * 成本与本轮收益不成比例。需要引用式链接时改写为 inline 形式即可被提取。
  *
  * @author zjk
  */
@@ -66,7 +72,7 @@ public final class LinkExtractor {
             }
         }
         for (String target : wikilinks(prose)) {
-            normalize(target, false).ifPresent(seen::add);
+            normalizeWikiTarget(target).ifPresent(seen::add);
             if (seen.size() >= MAX_LINKS) {
                 return List.copyOf(seen);
             }
@@ -115,7 +121,11 @@ public final class LinkExtractor {
         boolean inFence = false;
         char fenceChar = 0;
         int fenceLength = 0;
-        for (String line : text.split("\n", -1)) {
+        for (String rawLine : text.split("\n", -1)) {
+            // F-7-7：CRLF 文本切行后尾带 \r——围栏正则 (.*)$ 不匹配 \r 会整体失配，
+            // 须先去掉行尾 \r 再判定（与 MarkdownDocumentParser 的 \r\n 归一化同口径）
+            String line = rawLine.endsWith("\r")
+                    ? rawLine.substring(0, rawLine.length() - 1) : rawLine;
             if (inFence) {
                 if (MarkdownDocumentParser.isFenceClose(line, fenceChar, fenceLength)) {
                     inFence = false;
@@ -168,6 +178,23 @@ public final class LinkExtractor {
         return result.toString();
     }
 
+    /**
+     * wikilink 目标归一化（F-7-9）：Obsidian 笔记名是字面量，只做 strip 与去前导 {@code ./}。
+     * {@code #anchor} 与 {@code |alias} 已由 {@link #WIKILINK} 正则在捕获组外截断；
+     * 不做查询剥离（{@code [[Q&A?]]}）与百分号解码（{@code [[a%20b]]} 保持原样）。
+     */
+    private static Optional<String> normalizeWikiTarget(String target) {
+        if (target == null) {
+            return Optional.empty();
+        }
+        String trimmed = target.strip();
+        if (trimmed.startsWith("./")) {
+            trimmed = trimmed.substring(2).strip();
+        }
+        return trimmed.isEmpty() ? Optional.empty() : Optional.of(trimmed);
+    }
+
+    /** inline 链接目标归一化：剥锚点/查询 → 百分号解码 → scheme/协议相对过滤 → .md 扩展名。 */
     private static Optional<String> normalize(String target, boolean requireMarkdown) {
         if (target == null) {
             return Optional.empty();

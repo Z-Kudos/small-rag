@@ -41,8 +41,14 @@ public final class TextChunker {
         List<String> chunks = new ArrayList<>();
         int from = 0;
         while (from < normalized.length()) {
-            int to = Math.min(normalized.length(),
-                    from + Math.max(1, TextWeights.fitChars(normalized, from, effectiveSize)));
+            // F-6-7：fitChars 至少容纳首个码点（effectiveSize>=1 且单码点权重<=1），
+            // 不可能为 0；删除不可达的 Math.max(1,...)（一旦触发会按 UTF-16 单元切断代理对），
+            // 改为显式无进展守卫，防止未来权重规则变化时死循环
+            int take = TextWeights.fitChars(normalized, from, effectiveSize);
+            if (take <= 0) {
+                break;
+            }
+            int to = Math.min(normalized.length(), from + take);
             to = snapToWordBoundary(normalized, from, to);
             chunks.add(normalized.substring(from, to));
             if (to >= normalized.length()) {

@@ -9,7 +9,8 @@ package com.smallrag.ragmcp.rag.chunking;
  *
  * <p>宽度判定按码点区间近似估算（East Asian Width 的近似），不追求逐字符精确：
  * 全角形式与 CJK 区计宽，半角形式按“全宽等价的一半”计 0.5（如半角假名/谚文），
- * 其余窄字符与拉丁同属 0.25。
+ * 其余窄字符与拉丁同属 0.25。区间按 Unicode 15.x 的 EAW=W 数据手工维护
+ * （F-6-3 补 Tangut Supplement U+18D00–U+18D08 与 U+16FE0–U+16FE4），后续同步须整表复核。
  *
  * <p>按 code point 计量：代理对（增补平面字符）作为一个整体计权，不会被拆开；
  * 非宽的增补码点（如 emoji）保留代理对语义 0.5。
@@ -45,7 +46,8 @@ public final class TextWeights {
                 || (codePoint >= 0xFE30 && codePoint <= 0xFE4F)  // CJK 兼容形式
                 || (codePoint >= 0xFF01 && codePoint <= 0xFF60)  // 全角 ASCII/标点
                 || (codePoint >= 0xFFE0 && codePoint <= 0xFFE6)  // 全角符号
-                || (codePoint >= 0x17000 && codePoint <= 0x18CFF) // Tangut、Tangut 部件、契丹小字
+                || (codePoint >= 0x16FE0 && codePoint <= 0x16FE4) // Tangut/Nushu 迭代标记等（EAW=W）
+                || (codePoint >= 0x17000 && codePoint <= 0x18D08) // Tangut、Tangut 部件/增补、契丹小字
                 || (codePoint >= 0x1AFF0 && codePoint <= 0x1AFFE) // 假名扩展-B
                 || (codePoint >= 0x1B000 && codePoint <= 0x1B16F) // 假名补充/扩展-A、小假名扩展
                 || (codePoint >= 0x1B170 && codePoint <= 0x1B2FF) // 女书

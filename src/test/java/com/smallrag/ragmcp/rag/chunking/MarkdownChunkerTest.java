@@ -109,7 +109,7 @@ class MarkdownChunkerTest {
                 甲段落二。
 
                 乙段落。
-                """, 500, 0, " > ", Map.of(), model, 0.9, 0d, 64);
+                """, Map.of(), model, new MarkdownChunker.SemanticOptions(500, 0, " > ", 0.9, 0d, 64));
 
         assertThat(chunks).hasSize(2);
         assertThat(chunks.get(0).text()).contains("甲段落一").contains("甲段落二");
@@ -140,7 +140,7 @@ class MarkdownChunkerTest {
                 ```
 
                 乙段落。
-                """, 500, 0, " > ", Map.of(), model, 0.9, 0d, 64);
+                """, Map.of(), model, new MarkdownChunker.SemanticOptions(500, 0, " > ", 0.9, 0d, 64));
 
         assertThat(chunks).hasSize(3);
         assertThat(chunks.get(0).text()).isEqualTo("# 指南\n甲段落。");
@@ -165,7 +165,8 @@ class MarkdownChunkerTest {
 
         // 单段超长（12 > 10）：回落到句子级语义切分
         List<TextChunk> chunks = MarkdownChunker.chunkSemantic(
-                "甲句一。甲句二。乙句一。", 10, 0, " > ", Map.of(), model, 0.9, 0d, 64);
+                "甲句一。甲句二。乙句一。", Map.of(), model,
+                new MarkdownChunker.SemanticOptions(10, 0, " > ", 0.9, 0d, 64));
 
         assertThat(chunks).hasSize(2);
         assertThat(chunks.get(0).text()).isEqualTo("甲句一。甲句二。");
@@ -189,7 +190,8 @@ class MarkdownChunkerTest {
         // 整段超重（27 字符 * 0.25 = 6.75 > 5），回落句子级切分；
         // "Dr." 后的空白不应视为句界
         List<TextChunk> chunks = MarkdownChunker.chunkSemantic(
-                "Dr. Smith arrived. He left.", 5, 0, " > ", Map.of(), model, 0.9, 0d, 64);
+                "Dr. Smith arrived. He left.", Map.of(), model,
+                new MarkdownChunker.SemanticOptions(5, 0, " > ", 0.9, 0d, 64));
 
         assertThat(chunks).hasSize(2);
         assertThat(chunks.get(0).text()).isEqualTo("Dr. Smith arrived.");
@@ -237,6 +239,31 @@ class MarkdownChunkerTest {
     }
 
     @Test
+    void overlapSyntheticTailIsExcludedFromBlockTypes() {
+        // F-7-10（行为变更）：overlap 合成尾块只是上一块的副本，不得作为 paragraph
+        // 混入下一块的 markdown_block_types——该块实际来源只有 quote 一块
+        String markdown = "a".repeat(24) + "\n\n> 引用内容引用内容";
+
+        List<TextChunk> chunks = MarkdownChunker.chunk(markdown, 10, 2, " > ", Map.of());
+
+        assertThat(chunks).hasSize(2);
+        assertThat(chunks.get(1).text()).startsWith("aaaa");
+        assertThat(chunks.get(1).metadata()).containsEntry("markdown_block_types", "quote");
+    }
+
+    @Test
+    void oversizedCodePiecesKeepTrailingWhitespace() {
+        // F-7-20（行为变更）：代码内容里的尾随空白属于内容，toChunk 不得统一 stripTrailing；
+        // 旧实现把每片行尾空格删掉。经超长缩进代码按行拆分可达（片尾即代码行尾）
+        String markdown = "    aaaa   \n    bbbb   \n    cccc";
+
+        List<TextChunk> chunks = MarkdownChunker.chunk(markdown, 3, 0, " > ", Map.of());
+
+        assertThat(chunks).extracting(TextChunk::text)
+                .containsExactly("    aaaa   ", "    bbbb   ", "    cccc");
+    }
+
+    @Test
     void semanticTailMergeUsesRealBlockSeparator() {
         EmbeddingModel model = mock(EmbeddingModel.class);
         when(model.embed(anyList())).thenAnswer(invocation -> {
@@ -252,7 +279,7 @@ class MarkdownChunkerTest {
                 # 标题
                 - 甲甲甲甲甲
                 - 乙
-                """, 100, 3, " > ", Map.of(), model, 0.5, 0d, 64);
+                """, Map.of(), model, new MarkdownChunker.SemanticOptions(100, 3, " > ", 0.5, 0d, 64));
 
         // 区分度：旧实现尾块合并硬编码 "\n\n"，列表项之间被多插一个空行
         assertThat(chunks).hasSize(1);
@@ -275,7 +302,8 @@ class MarkdownChunkerTest {
         });
 
         List<TextChunk> chunks = MarkdownChunker.chunkSemantic(
-                "甲".repeat(9) + "。\n\n乙乙。", 12, 6, " > ", Map.of(), model, 0.9, 0d, 64);
+                "甲".repeat(9) + "。\n\n乙乙。", Map.of(), model,
+                new MarkdownChunker.SemanticOptions(12, 6, " > ", 0.9, 0d, 64));
 
         assertThat(chunks).extracting(TextChunk::text)
                 .containsExactly("甲".repeat(9) + "。", "乙乙。");
@@ -469,7 +497,8 @@ class MarkdownChunkerTest {
         });
 
         List<TextChunk> chunks = MarkdownChunker.chunkSemantic(
-                "段落。\n\n    first\n      second", 500, 0, " > ", Map.of(), model, 0.9, 0d, 64);
+                "段落。\n\n    first\n      second", Map.of(), model,
+                new MarkdownChunker.SemanticOptions(500, 0, " > ", 0.9, 0d, 64));
 
         assertThat(chunks)
                 .filteredOn(chunk -> chunk.text().contains("first"))
@@ -493,7 +522,8 @@ class MarkdownChunkerTest {
         // cos(甲,乙)=0.5 < 0.75 → 断开。若回落缺失（阈值 NaN），比较恒为 false 会合并成一块。
         List<TextChunk> chunks = MarkdownChunker.chunkSemantic(
                 "# 主题\n\n甲段落。\n\n---\n\n乙段落。",
-                800, 0, " > ", Map.of(), embeddingModel, 0.75d, 0.5d, 64);
+                Map.of(), embeddingModel,
+                new MarkdownChunker.SemanticOptions(800, 0, " > ", 0.75d, 0.5d, 64));
 
         assertThat(chunks).hasSize(2);
     }
