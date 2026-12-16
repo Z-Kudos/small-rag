@@ -62,6 +62,9 @@ class QdrantDocumentPointsPortTest {
                 .thenReturn(Futures.immediateFuture(Points.UpdateResult.getDefaultInstance()));
         when(client.deleteAsync(anyString(), anyList()))
                 .thenReturn(Futures.immediateFuture(Points.UpdateResult.getDefaultInstance()));
+        // F-8-4：legacy 计数走 count RPC（exact=true），不得再全量 scroll 计数
+        when(client.countAsync(anyString(), any(Filter.class), eq(true)))
+                .thenReturn(Futures.immediateFuture(2L));
         UUID liveParent = UUID.randomUUID();
         UUID orphanParent = UUID.randomUUID();
         when(client.scrollAsync(any(Points.ScrollPoints.class))).thenAnswer(invocation -> {
@@ -110,6 +113,9 @@ class QdrantDocumentPointsPortTest {
         assertThat(legacy.getValue().getMustNotList()).singleElement()
                 .satisfies(condition -> assertThat(condition.getIsEmpty().getKey())
                         .isEqualTo("doc_id"));
+        // 计数 RPC 必须以同一 legacy 过滤器发出；scroll 只剩父块扫描一次
+        verify(client).countAsync(eq(properties.getCollectionName()), eq(legacy.getValue()), eq(true));
+        verify(client, times(1)).scrollAsync(any(Points.ScrollPoints.class));
     }
 
     @Test
@@ -444,6 +450,8 @@ class QdrantDocumentPointsPortTest {
                 .thenReturn(Futures.immediateFuture(Points.UpdateResult.getDefaultInstance()));
         when(client.deleteAsync(anyString(), anyList()))
                 .thenReturn(Futures.immediateFuture(Points.UpdateResult.getDefaultInstance()));
+        when(client.countAsync(anyString(), any(Filter.class), eq(true)))
+                .thenReturn(Futures.immediateFuture(0L));
         when(client.scrollAsync(any(Points.ScrollPoints.class))).thenAnswer(invocation -> {
             Points.ScrollPoints request = invocation.getArgument(0);
             boolean legacyQuery = request.hasFilter()
@@ -476,6 +484,8 @@ class QdrantDocumentPointsPortTest {
         QdrantProperties properties = new QdrantProperties();
         when(client.deleteAsync(anyString(), any(Filter.class)))
                 .thenReturn(Futures.immediateFuture(Points.UpdateResult.getDefaultInstance()));
+        when(client.countAsync(anyString(), any(Filter.class), eq(true)))
+                .thenReturn(Futures.immediateFuture(0L));
         UUID pointId = UUID.randomUUID();
         when(client.scrollAsync(any(Points.ScrollPoints.class)))
                 .thenReturn(Futures.immediateFuture(Points.ScrollResponse.newBuilder()

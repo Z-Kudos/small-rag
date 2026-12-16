@@ -31,6 +31,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -369,10 +370,15 @@ class ChunkCatalogTest {
         QdrantChunkCatalog catalog = new QdrantChunkCatalog(client, new QdrantProperties());
 
         // 截断结果不能伪装成完整结果：调用方（图查询 / 标签统计）必须收到读取失败
-        assertTimeoutPreemptively(Duration.ofSeconds(5),
-                () -> assertThatThrownBy(() -> catalog.findByParentId("doc-1#p0"))
-                        .isInstanceOf(IllegalStateException.class)
-                        .hasMessageContaining("中止枚举"));
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+            Throwable thrown = catchThrowable(() -> catalog.findByParentId("doc-1#p0"));
+            assertThat(thrown)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("中止枚举")
+                    // F-8-5：防环失败不得被本方法 catch 二次包装成“枚举失败”（cause 为自身刚抛的异常）
+                    .satisfies(t -> assertThat(t.getMessage()).doesNotContain("枚举 chunk 失败"));
+            assertThat(thrown.getCause()).isNull();
+        });
     }
 
     @Test

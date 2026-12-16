@@ -300,33 +300,21 @@ public class QdrantDocumentPointsPort implements DocumentPointsPort {
     }
 
     /**
-     * 用 scroll 统计过滤器命中的 point 数（只取 id，不取 payload）。
+     * 用一次 count RPC（exact）统计过滤器命中的 point 数（F-8-4：替代全量 scroll 逐页计数）。
      */
     private int countPoints(String collection, Filter filter, long timeout)
             throws IllegalStateException {
-        int[] count = {0};
-        boolean completed;
         try {
-            completed = QdrantScrolls.paginate(
-                    ScrollPoints.newBuilder()
-                            .setCollectionName(collection)
-                            .setFilter(filter)
-                            .setLimit(QdrantScrolls.DEFAULT_PAGE_SIZE)
-                            .setWithPayload(WithPayloadSelector.newBuilder().setEnable(false).build())
-                            .build(),
-                    request -> QdrantFutures.await(qdrantClient.scrollAsync(request), timeout),
-                    response -> count[0] += response.getResultCount());
+            Long count = QdrantFutures.await(
+                    qdrantClient.countAsync(collection, filter, true), timeout);
+            long value = count == null ? 0L : count;
+            return (int) Math.min(value, Integer.MAX_VALUE);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("统计旧版本片段被中断: " + collection, e);
         } catch (Exception e) {
             throw new IllegalStateException("统计旧版本片段失败: " + collection, e);
         }
-        if (!completed) {
-            throw new IllegalStateException("scroll offset 重复（循环），中止孤儿清理避免误删: 集合="
-                    + collection);
-        }
-        return count[0];
     }
 
     private static String valueOf(Value value) {

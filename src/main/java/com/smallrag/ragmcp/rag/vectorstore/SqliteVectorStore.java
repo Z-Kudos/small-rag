@@ -75,7 +75,7 @@ public class SqliteVectorStore implements VectorStore {
         if (path == null || path.isBlank()) {
             throw new IllegalStateException("rag.vector-store.sqlite.path 不能为空");
         }
-        if (path.startsWith(":memory:") || path.contains("mode=memory")) {
+        if (SqliteSupport.isMemoryDatabase(path)) {
             // 每个操作都新开连接：内存库写完即丢，表现为“永远空库”，配置错误必须在启动时暴露
             throw new IllegalStateException(
                     "rag.vector-store.sqlite.path 不支持内存库（每个连接独立，数据无法跨操作保留）: " + path);
@@ -101,6 +101,13 @@ public class SqliteVectorStore implements VectorStore {
     public void add(List<Document> documents) {
         if (documents == null || documents.isEmpty()) {
             return;
+        }
+        // 写路径 id 规范化（F-8-1）：与 delete/findPointIds 同一口径——写入前严格解析为
+        // 小写规范 UUID，非法 id 在此抛 IllegalArgumentException（且在 Embedding 调用前失败）。
+        // id 列是 TEXT 二进制比较：大写行若原样入库，枚举出小写形式后永远删不到。
+        List<String> normalizedIds = new ArrayList<>(documents.size());
+        for (Document document : documents) {
+            normalizedIds.add(PointIds.parsePointId(document.getId()).toString());
         }
         List<String> texts = new ArrayList<>(documents.size());
         for (Document document : documents) {
@@ -143,7 +150,7 @@ public class SqliteVectorStore implements VectorStore {
                     float[] vector = vectors.get(i);
                     Map<String, Object> metadata = document.getMetadata() == null
                             ? Map.of() : document.getMetadata();
-                    insert.setString(1, document.getId());
+                    insert.setString(1, normalizedIds.get(i));
                     insert.setString(2, document.getText());
                     insert.setString(3, objectMapper.writeValueAsString(metadata));
                     insert.setBytes(4, SqliteSupport.encodeVector(vector));

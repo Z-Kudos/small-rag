@@ -121,8 +121,9 @@ public class QdrantChunkCatalog implements ChunkCatalog {
         if (filter != null) {
             base.setFilter(filter);
         }
+        boolean completed;
         try {
-            boolean completed = QdrantScrolls.paginate(base.build(),
+            completed = QdrantScrolls.paginate(base.build(),
                     request -> QdrantFutures.await(client.scrollAsync(request), timeout),
                     response -> {
                         for (RetrievedPoint point : response.getResultList()) {
@@ -132,12 +133,6 @@ public class QdrantChunkCatalog implements ChunkCatalog {
                             }
                         }
                     });
-            if (!completed) {
-                // 与 ChunkCatalog 契约一致：读取失败必须显式失败，不能把截断结果伪装成完整结果
-                // （图查询 / 标签统计会基于不完整数据给出看似正常的结果）
-                throw new IllegalStateException("scroll offset 重复（循环），中止枚举: 集合="
-                        + properties.getCollectionName());
-            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Qdrant 枚举 chunk 被中断: 集合="
@@ -145,6 +140,13 @@ public class QdrantChunkCatalog implements ChunkCatalog {
         } catch (Exception e) {
             throw new IllegalStateException("Qdrant 枚举 chunk 失败: 集合=" + properties.getCollectionName()
                     + "，原因=" + e.getMessage(), e);
+        }
+        if (!completed) {
+            // 与 ChunkCatalog 契约一致：读取失败必须显式失败，不能把截断结果伪装成完整结果
+            // （图查询 / 标签统计会基于不完整数据给出看似正常的结果）。
+            // 放在 try/catch 之外（F-8-5）：否则会被下面的 catch (Exception) 二次包装成“枚举失败”。
+            throw new IllegalStateException("scroll offset 重复（循环），中止枚举: 集合="
+                    + properties.getCollectionName());
         }
         return new ArrayList<>(result.values());
     }

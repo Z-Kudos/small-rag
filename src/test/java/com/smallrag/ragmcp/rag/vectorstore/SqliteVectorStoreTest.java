@@ -189,13 +189,55 @@ class SqliteVectorStoreTest {
 
     @Test
     void inMemoryDatabasePathIsRejected() {
-        RagProperties memory = properties(32);
-        memory.getVectorStore().getSqlite().setPath(":memory:");
+        // F-8-8： :memory: 与 file: URI 拼写（file::memory:、cache=shared 变体、mode=memory）
+        // 都是每连接私有内存库，必须统一在构造期拒绝，不得只认一种形态
+        for (String path : new String[] {
+                ":memory:", "file::memory:", "file::memory:?cache=shared", "file:memdb1?mode=memory"}) {
+            RagProperties memory = properties(32);
+            memory.getVectorStore().getSqlite().setPath(path);
 
-        // 每个操作新开连接：内存库写完即丢，必须 fail-fast 而不是静默空库
-        assertThatThrownBy(() -> new SqliteVectorStore(memory, TestEmbeddingModels.hashing(32)))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("内存库");
+            // 每个操作新开连接：内存库写完即丢，必须 fail-fast 而不是静默空库
+            assertThatThrownBy(() -> new SqliteVectorStore(memory, TestEmbeddingModels.hashing(32)))
+                    .as("path=%s 应被拒绝", path)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("内存库");
+        }
+    }
+
+    @Test
+    void addNormalizesUppercasePointIdToLowercase() {
+        EmbeddingModel model = TestEmbeddingModels.hashing(32);
+        SqliteVectorStore store = new SqliteVectorStore(properties(32), model);
+        store.ensureReady();
+        UUID pointId = UUID.randomUUID();
+        // 写路径规范化（F-8-1）：大写 id 入库后按小写规范形式读回/删除，
+        // 否则 findPointIds 枚举出小写形式却删不到大写行（TEXT 二进制比较）
+        store.add(List.of(Document.builder()
+                .id(pointId.toString().toUpperCase(java.util.Locale.ROOT))
+                .text("向量数据库负责存储向量")
+                .metadata(Map.of("doc_id", "d1", "chunk_type", "chunk"))
+                .build()));
+
+        assertThat(store.similaritySearch(SearchRequest.builder()
+                .query("向量数据库负责存储向量").topK(1).similarityThreshold(0.0).build()))
+                .singleElement()
+                .satisfies(hit -> assertThat(hit.getId()).isEqualTo(pointId.toString()));
+        store.delete(List.of(pointId.toString()));
+        assertThat(store.countChunks()).isZero();
+    }
+
+    @Test
+    void addRejectsNonUuidPointId() {
+        SqliteVectorStore store = new SqliteVectorStore(properties(32), TestEmbeddingModels.hashing(32));
+        store.ensureReady();
+
+        // F-8-1：非 UUID id 在写入时即拒绝，与读/删路径的严格解析同一口径
+        assertThatThrownBy(() -> store.add(List.of(Document.builder()
+                .id("not-a-uuid").text("任意文本")
+                .metadata(Map.of("doc_id", "d1", "chunk_type", "chunk"))
+                .build())))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(store.countChunks()).isZero();
     }
 
     @Test
@@ -358,6 +400,43 @@ class SqliteVectorStoreTest {
                         PointIds.chunkPointUuid("d1", "sig", 0).toString())
                 .doesNotContain(PointIds.parentPointUuid("orphan").toString(),
                         PointIds.chunkPointUuid("d1", "sig", 1).toString());
+    }
+
+    @Test
+    void cleanupParentPointsCountsOnlyUuidParseableParents() throws Exception {
+        EmbeddingModel model = TestEmbeddingModels.hashing(32);
+        SqliteVectorStore store = new SqliteVectorStore(properties(32), model);
+        store.ensureReady();
+        store.add(List.of(
+                Document.builder().id(PointIds.parentPointUuid("live").toString()).text("活父块")
+                        .metadata(Map.of("doc_id", "d1", "chunk_type", "parent", "parent_id", "live"))
+                        .build(),
+                Document.builder().id(PointIds.chunkPointUuid("d1", "sig", 0).toString()).text("子块")
+                        .metadata(Map.of("doc_id", "d1", "chunk_type", "child", "parent_id", "live"))
+                        .build()));
+        // 外部工具/旧数据可能写入非 UUID 的父块行（add 写路径已拒绝，此处直插模拟存量）：
+        // CleanupResult.parentPoints 双后端口径统一为“可解析 UUID 的父块数”（F-8-6），非 UUID 行不计入
+        try (Connection connection = SqliteSupport.open(dbPath);
+             var insert = connection.prepareStatement(
+                     "INSERT INTO small_rag_chunks"
+                             + "(id, content, metadata, embedding, dimension, doc_id, chunk_type,"
+                             + " parent_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)")) {
+            insert.setString(1, "bogus-parent-id");
+            insert.setString(2, "存量父块");
+            insert.setString(3, "{\"doc_id\":\"d1\",\"chunk_type\":\"parent\",\"parent_id\":\"live\"}");
+            insert.setBytes(4, new byte[32 * Float.BYTES]);
+            insert.setInt(5, 32);
+            insert.setString(6, "d1");
+            insert.setString(7, "parent");
+            insert.setString(8, "live");
+            insert.setString(9, "2026-01-01T00:00:00Z");
+            insert.executeUpdate();
+        }
+        SqliteDocumentPointsPort port = new SqliteDocumentPointsPort(dbPath);
+
+        CleanupResult result = port.cleanupOrphans();
+
+        assertThat(result.parentPoints()).isEqualTo(1);
     }
 
     @Test

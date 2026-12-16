@@ -138,11 +138,18 @@ public class SqliteDocumentPointsPort implements DocumentPointsPort {
                     // 旧版本片段数取 DELETE 的受影响行数（Qdrant 实现是先计数后删除）
                     legacyPoints = legacy.executeUpdate();
                 }
-                int parentCount;
+                int parentCount = 0;
                 try (PreparedStatement countParents = connection.prepareStatement(
-                        "SELECT COUNT(*) FROM small_rag_chunks WHERE chunk_type = 'parent'");
+                        "SELECT id FROM small_rag_chunks WHERE chunk_type = 'parent'");
                      ResultSet rows = countParents.executeQuery()) {
-                    parentCount = rows.next() ? rows.getInt(1) : 0;
+                    // 双后端口径统一（F-8-6）：parentPoints 只计可解析为 UUID 的父块行，
+                    // 与 Qdrant 实现（非 UUID 父块跳过并告警）一致；存量非 UUID 行仍参与
+                    // 下方孤儿删除判定（按行 id 删除），只是不进入该诊断计数
+                    while (rows.next()) {
+                        if (PointIds.tryParsePointId(rows.getString("id")).isPresent()) {
+                            parentCount++;
+                        }
+                    }
                 }
                 // 孤儿判定集中在 SqliteSupport.ORPHAN_PARENT_PREDICATE，与清理选择同一条件
                 List<String> orphans = new ArrayList<>();

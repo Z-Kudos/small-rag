@@ -19,13 +19,13 @@ final class QdrantFutures {
     }
 
     /**
-     * 等待异步调用；超时时取消底层调用再抛出。
+     * 等待异步调用；超时或中断时取消底层调用再抛出（F-8-3：两种放弃等待都不留活的 RPC）。
      *
      * @param future    异步调用
      * @param timeoutMs 等待上限（毫秒）
      * @param <T>       结果类型
      * @return 调用结果
-     * @throws InterruptedException 等待被中断
+     * @throws InterruptedException 等待被中断（底层调用已取消，中断标志已恢复）
      * @throws ExecutionException   调用失败
      * @throws TimeoutException     等待超时（底层调用已取消）
      */
@@ -35,6 +35,10 @@ final class QdrantFutures {
             return future.get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
             future.cancel(true);
+            throw e;
+        } catch (InterruptedException e) {
+            future.cancel(true);
+            Thread.currentThread().interrupt();
             throw e;
         }
     }

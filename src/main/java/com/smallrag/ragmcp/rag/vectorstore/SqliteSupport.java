@@ -159,8 +159,22 @@ public final class SqliteSupport {
         }
     }
 
-    private static boolean isMemoryDatabase(String path) {
-        return ":memory:".equals(path) || (path != null && path.contains("mode=memory"));
+    /**
+     * 是否为内存库路径（F-8-8）：{@code :memory:}、{@code file::memory:}（含
+     * {@code ?cache=shared} 等参数变体）与含 {@code mode=memory} 的 URI 都是每连接私有库。
+     * 构造期拒绝（{@link SqliteVectorStore}）与 schema 缓存豁免共用这一份判定。
+     *
+     * @param path 数据库路径，可为 null
+     * @return 是内存库路径时为 true
+     */
+    static boolean isMemoryDatabase(String path) {
+        if (path == null) {
+            return false;
+        }
+        String value = path.strip();
+        return value.startsWith(":memory:")
+                || value.startsWith("file::memory:")
+                || value.contains("mode=memory");
     }
 
     private static void createSchema(Connection connection) throws SQLException {
