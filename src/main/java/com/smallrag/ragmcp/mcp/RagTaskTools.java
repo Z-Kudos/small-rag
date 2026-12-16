@@ -32,7 +32,7 @@ public class RagTaskTools {
      * 手动重建向量：指定 documentId 时同步重建单篇；不传时提交异步任务重建全部归档文档。
      *
      * @param documentId 文档 id；不传（null）表示全部异步重建；空白串会被拒绝
-     * @return 单篇返回片段数；全部返回任务快照（含 taskId），用 rag_task_status 查询进度
+     * @return 单篇返回 documentId/chunkCount/parentCount JSON 回执；全部返回任务快照（含 taskId），用 rag_task_status 查询进度
      */
     @McpTool(name = "rag_reindex", description = "手动重建向量：传 documentId 同步重建单篇；不传则提交异步任务重建全部已归档文档，返回 taskId，用 rag_task_status 查询进度")
     public String ragReindex(

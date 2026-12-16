@@ -257,8 +257,8 @@ public class SourceSyncService {
      * 目录导入未启用（无源目录）时直接返回：普通删除的文档没有源状态，也不需要墓碑。
      *
      * @param documentId 文档 id
-     * @return 墓碑已写入（或无需墓碑）时为 true；状态不可写、找不到源文件等失败为 false，
-     *         调用方据此如实填写回执而不是假定成功
+     * @return 墓碑已写入（或无需墓碑、含此前已写入墓碑的重复删除）时为 true；
+     *         状态不可写、找不到源文件等失败为 false，调用方据此如实填写回执而不是假定成功
      */
     public boolean removeFromState(String documentId) {
         if (documentId == null || documentId.isBlank()) {
@@ -297,6 +297,14 @@ public class SourceSyncService {
                         }
                     }
                     if (matched == null) {
+                        // 重复删除：条目已在先前调用中移入 ignored（墓碑已存在），
+                        // 回 true 表示“墓碑已记录”，与回执契约一致，不再误报失败（T4 附带项）
+                        boolean tombstoneExists = ignored.values().stream()
+                                .anyMatch(file -> documentId.equals(file.documentId()));
+                        if (tombstoneExists) {
+                            log.debug("文档墓碑已存在（重复删除），保持不变: docId={}", documentId);
+                            return true;
+                        }
                         // 没有对应文件条目就无法写墓碑：下一轮可能被重新导入，至少留下可排查的告警
                         log.warn("状态中找不到该文档，无法留下墓碑: docId={}", documentId);
                         return false;

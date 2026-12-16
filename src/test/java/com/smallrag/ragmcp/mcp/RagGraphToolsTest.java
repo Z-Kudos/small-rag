@@ -126,6 +126,23 @@ class RagGraphToolsTest {
     }
 
     @Test
+    void ragGraphExportClampsNodeLimitAtHardMaximum() throws Exception {
+        // F-2-5 锁定用例：导出硬上限分支须与 rag_graph 同样被覆盖（删 Math.min(MAX_GRAPH_LIMIT, limit) 即红）
+        ChunkCatalog bigCatalog = mock(ChunkCatalog.class);
+        List<ChunkSummary> many = IntStream.range(0, RagGraphTools.MAX_GRAPH_LIMIT + 1)
+                .mapToObj(i -> new ChunkSummary(UUID.randomUUID().toString(), "片段" + i,
+                        Map.of("doc_id", "doc-1", "chunk_type", "chunk", "chunk_index", i)))
+                .toList();
+        when(bigCatalog.listChunks(null)).thenReturn(many);
+        RagGraphTools bigTools = new RagGraphTools(ragService, bigCatalog, MAPPER);
+
+        JsonNode graph = MAPPER.readTree(bigTools.ragGraphExport(Integer.MAX_VALUE));
+
+        assertThat(graph.path("nodes").size()).isEqualTo(RagGraphTools.MAX_GRAPH_LIMIT);
+        assertThat(graph.path("truncated").booleanValue()).isTrue();
+    }
+
+    @Test
     void ragGraphExportDefaultsToFullGraphForSmallFixture() throws Exception {
         JsonNode full = MAPPER.readTree(tools.ragGraphExport(Integer.MAX_VALUE));
         JsonNode defaulted = MAPPER.readTree(tools.ragGraphExport(null));

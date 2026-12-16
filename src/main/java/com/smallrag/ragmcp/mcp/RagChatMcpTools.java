@@ -47,8 +47,8 @@ public class RagChatMcpTools {
             @McpToolParam(description = "检索片段数量，缺省使用服务端配置（默认 4，非正数按默认值）", required = false) Integer topK,
             @McpToolParam(description = "标签列表，命中任一即保留；可用 rag_list_tags 查看", required = false) List<String> tags,
             @McpToolParam(description = "分类过滤（单值），可用 rag_list_tags 查看", required = false) String category) {
-        log.debug("MCP rag_chat 调用，sessionId={}, question={}, topK={}, tags={}, category={}",
-                sessionId, question, topK, tags, category);
+        log.debug("MCP rag_chat 调用，sessionId={}, questionLength={}, topK={}, tags={}, category={}",
+                sessionId, question == null ? 0 : question.length(), topK, tags, category);
         String invalidQuestion = McpToolSupport.requireNonBlank(objectMapper, "question", question);
         if (invalidQuestion != null) {
             // 空白问题不能被当成正常对话：否则会返回空库提示答案并占用一个会话 id

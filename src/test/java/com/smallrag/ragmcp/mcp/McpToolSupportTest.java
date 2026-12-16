@@ -43,6 +43,78 @@ class McpToolSupportTest {
     }
 
     @Test
+    void callRedactsSecretsInParameterExceptionMessage() {
+        // F-2-4：参数/状态异常路径同样透出经出口脱敏的消息（userinfo URL + sk- 形态）
+        String json = McpToolSupport.call(MAPPER, "对话", () -> {
+            throw new IllegalArgumentException(
+                    "调用失败 http://user:s3cr3t@host:11434/v1/embeddings auth=sk-fake-secret");
+        });
+
+        assertThat(json)
+                .doesNotContain("s3cr3t")
+                .doesNotContain("sk-fake-secret")
+                .contains("***@host:11434");
+    }
+
+    @Test
+    void callRedactsSecretsInRootCauseMessage() {
+        // F-2-4：根因消息携带 userinfo URL、secret 赋值与长 token 时，回执不得原样透出
+        String longToken = "abcdefghijklmnopqrstuvwxyz0123456789ABCD";
+        String json = McpToolSupport.call(MAPPER, "对话", () -> {
+            throw new RuntimeException("outer", new IllegalStateException(
+                    "请求 http://user:s3cr3t@host/v1 失败 token=" + longToken
+                            + " docId=123e4567-e89b-12d3-a456-426614174000"));
+        });
+
+        assertThat(json)
+                .contains("对话失败")
+                .doesNotContain("s3cr3t")
+                .doesNotContain(longToken)
+                .contains("token=***")
+                .contains("***@host")
+                // UUID 形态的 id 是正常诊断信息（36 字符），不得被长 token 策略误伤
+                .contains("123e4567-e89b-12d3-a456-426614174000");
+    }
+
+    @Test
+    void callRedactsBearerAndJwtShapedTokensInRootCause() {
+        String jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signaturepart";
+        String json = McpToolSupport.call(MAPPER, "检索", () -> {
+            throw new RuntimeException("outer", new IllegalStateException(
+                    "Authorization: Bearer abcdefghijklmnopqrst body=" + jwt));
+        });
+
+        assertThat(json)
+                .doesNotContain("abcdefghijklmnopqrst")
+                .doesNotContain(jwt)
+                .doesNotContain("signaturepart");
+    }
+
+    /**
+     * 以 DEBUG 级别捕获指定 logger 的日志文本（捕获后恢复原级别）；供 F-2-3 日志脱敏用例共用。
+     */
+    static String captureDebugLog(Class<?> loggerClass, Runnable action) {
+        ch.qos.logback.classic.Logger logger =
+                (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(loggerClass);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+                new ch.qos.logback.core.read.ListAppender<>();
+        appender.start();
+        ch.qos.logback.classic.Level previous = logger.getLevel();
+        logger.setLevel(ch.qos.logback.classic.Level.DEBUG);
+        logger.addAppender(appender);
+        try {
+            action.run();
+        } finally {
+            logger.detachAppender(appender);
+            logger.setLevel(previous);
+            appender.stop();
+        }
+        return appender.list.stream()
+                .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                .collect(java.util.stream.Collectors.joining("\n"));
+    }
+
+    @Test
     void snippetNeverSplitsSurrogatePairAndRejectsNonPositiveLength() {
         // 20 个 emoji（40 个 char）截到 5：第 5 个 char 是高代理项，必须回退一位
         assertThat(TextTruncation.snippet("😀".repeat(20), 5)).isEqualTo("😀😀…");

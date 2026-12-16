@@ -47,7 +47,7 @@ class RagChatMcpToolsTest {
         String json = tools.ragChat(null, "问题", null, null, null);
 
         // 收敛到根因文案，而不是只证明“有 error 且没泄漏密钥”；
-        // 注意本断言只证明外层消息不透出（根因层见下邻用例），不主张根因文本被脱敏
+        // 根因层脱敏由 chatFailureRedactsSecretShapedRootCause 锁定
         assertThat(json).contains("\"error\"").contains("模型调用超时")
                 .doesNotContain("sk-fake-secret");
     }
@@ -67,6 +67,37 @@ class RagChatMcpToolsTest {
         assertThat(json).contains("\"error\"").contains("模型调用超时")
                 .doesNotContain("sk-outer-secret")
                 .doesNotContain("sk-middle-secret");
+    }
+
+    @Test
+    void chatFailureRedactsSecretShapedRootCause() {
+        ChatService chatService = mock(ChatService.class);
+        // F-2-4：密钥在最内层根因（userinfo URL + sk- 形态）时，回执必须出口脱敏
+        when(chatService.chat(isNull(), eq("问题"), isNull(), isNull(), isNull())).thenThrow(
+                new RuntimeException("调用失败",
+                        new IllegalStateException("connect http://user:s3cr3t@host:11434/v1/chat failed, auth sk-rootsecret1")));
+        RagChatMcpTools tools = new RagChatMcpTools(chatService, MAPPER);
+
+        String json = tools.ragChat(null, "问题", null, null, null);
+
+        assertThat(json).contains("\"error\"").contains("对话失败")
+                .doesNotContain("s3cr3t")
+                .doesNotContain("sk-rootsecret1")
+                .contains("***@host:11434");
+    }
+
+    @Test
+    void ragChatDebugLogRecordsOnlyQuestionLength() {
+        ChatService chatService = mock(ChatService.class);
+        when(chatService.chat(isNull(), eq("这是敏感问题内容"), isNull(), isNull(), isNull()))
+                .thenReturn(new ChatService.ChatResult("回答", "s-1", List.of()));
+        RagChatMcpTools tools = new RagChatMcpTools(chatService, MAPPER);
+
+        // F-2-3：问题全文不得进 debug 日志（与入库只记长度的策略一致）
+        String logged = McpToolSupportTest.captureDebugLog(RagChatMcpTools.class,
+                () -> tools.ragChat(null, "这是敏感问题内容", null, null, null));
+
+        assertThat(logged).contains("questionLength=8").doesNotContain("这是敏感问题内容");
     }
 
     @Test

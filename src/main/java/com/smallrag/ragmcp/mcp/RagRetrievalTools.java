@@ -64,7 +64,8 @@ public class RagRetrievalTools {
             @McpToolParam(description = "返回的参考片段数量，缺省使用服务端配置（默认 4，非正数按默认值）", required = false) Integer topK,
             @McpToolParam(description = "标签列表，命中任一即保留；可用 rag_list_tags 查看可用标签", required = false) List<String> tags,
             @McpToolParam(description = "分类过滤（单值），可用 rag_list_tags 查看", required = false) String category) {
-        log.debug("MCP rag_query 调用，query={}, topK={}, tags={}, category={}", query, topK, tags, category);
+        log.debug("MCP rag_query 调用，queryLength={}, topK={}, tags={}, category={}",
+                query == null ? 0 : query.length(), topK, tags, category);
         if (query == null || query.isBlank()) {
             // 纯文本契约：与运行期失败同一前缀，不返回 JSON
             return "查询失败: query 不能为空";
@@ -73,10 +74,11 @@ public class RagRetrievalTools {
             return ragService.query(query, topK, tags, category);
         } catch (QueryUnavailableException e) {
             log.warn("MCP rag_query 不可用: 原因={}", e.getMessage());
-            return "查询失败: " + e.getMessage();
+            // 纯文本契约不走 McpToolSupport.error：出口脱敏须在此显式执行（F-2-4）
+            return "查询失败: " + McpToolSupport.redactSecrets(e.getMessage());
         } catch (Exception e) {
             log.warn("MCP rag_query 失败: 原因={}", e.toString());
-            return "查询失败: " + Exceptions.rootMessage(e);
+            return "查询失败: " + McpToolSupport.redactSecrets(Exceptions.rootMessage(e));
         }
     }
 
@@ -99,8 +101,8 @@ public class RagRetrievalTools {
             @McpToolParam(description = "true 时附加命中片段的结构（节点/边 JSON）：含文档、章节与命中 chunk；用于 Agent 理解上下文", required = false) Boolean expandGraph,
             @McpToolParam(description = "标签列表，命中任一即保留；可用 rag_list_tags 查看", required = false) List<String> tags,
             @McpToolParam(description = "分类过滤（单值），可用 rag_list_tags 查看", required = false) String category) {
-        log.debug("MCP rag_search 调用，query={}, topK={}, expand={}, expandGraph={}, tags={}, category={}",
-                query, topK, expand, expandGraph, tags, category);
+        log.debug("MCP rag_search 调用，queryLength={}, topK={}, expand={}, expandGraph={}, tags={}, category={}",
+                query == null ? 0 : query.length(), topK, expand, expandGraph, tags, category);
         String invalidQuery = McpToolSupport.requireNonBlank(objectMapper, "query", query);
         if (invalidQuery != null) {
             return invalidQuery;
@@ -138,9 +140,10 @@ public class RagRetrievalTools {
      * @param documentId 文档 id（UUID），来自 rag_search 命中的 doc_id
      * @param limit      最多返回的 chunk 数，默认 {@value #DEFAULT_CHUNK_LIMIT}，最大 {@value #MAX_CHUNK_LIMIT}，非正数按 1；
      *                   仅截断输出，仍会加载并排序该文档全部 chunk
-     * @return 包含 documentId、count、chunks 的 JSON；chunks 中 pointId 可用于 rag_get_chunk/rag_edit_chunk/rag_delete_chunk
+     * @return 包含 documentId、count、chunks 的 JSON；chunks 中 pointId 可用于 rag_get_chunk/rag_edit_chunk/rag_delete_chunk。
+     *         文档不存在或无片段（chunks 为空）时附加 {@code note} 提示 documentId 可能拼错，与非空成功可区分
      */
-    @McpTool(name = "rag_chunks", description = "列出某文档的 chunk 树（含点 id、index、类型、heading_path、links），用于 Agent 定位要编辑的 chunk")
+    @McpTool(name = "rag_chunks", description = "列出某文档的 chunk 树（含点 id、index、类型、heading_path、links），用于 Agent 定位要编辑的 chunk；文档无 chunk 时回执含 note 提示")
     public String ragChunks(
             @McpToolParam(description = "文档 id（UUID），来自 rag_search/rag_list 的 doc_id", required = true) String documentId,
             @McpToolParam(description = "最多返回的 chunk 数，默认 " + DEFAULT_CHUNK_LIMIT + "，最大 " + MAX_CHUNK_LIMIT + "；非正数按 1。仅截断输出：仍会加载并排序该文档全部 chunk", required = false) Integer limit) {
@@ -181,6 +184,10 @@ public class RagRetrievalTools {
             data.put("count", items.size());
             data.put("truncated", chunks.size() > items.size());
             data.put("chunks", items);
+            if (chunks.isEmpty()) {
+                // F-2-2：未知 documentId 与真实空文档在本层无法低成本区分，至少让回执显式提示
+                data.put("note", "未找到该文档的 chunk（documentId 可能拼错或文档不存在）: " + documentId);
+            }
             return objectMapper.writeValueAsString(data);
         });
     }

@@ -105,6 +105,37 @@ class RagRetrievalToolsTest {
     }
 
     @Test
+    void ragChunksUnknownDocumentReturnsNoteInsteadOfBareEmptySuccess() throws Exception {
+        when(chunkCatalog.listChunks("missing-doc")).thenReturn(List.of());
+
+        String json = tools.ragChunks("missing-doc", null);
+
+        // F-2-2：未知 documentId 不能与“文档真实无片段”同形；保留成功形状但附加 note
+        var node = MAPPER.readTree(json);
+        assertThat(node.path("count").intValue()).isZero();
+        assertThat(node.path("chunks").size()).isZero();
+        assertThat(node.has("error")).isFalse();
+        assertThat(node.path("note").stringValue()).contains("未找到该文档").contains("missing-doc");
+        // 非空结果不得带 note（避免客户端把 note 当成恒定字段）
+        assertThat(MAPPER.readTree(tools.ragChunks("doc-1", null)).has("note")).isFalse();
+    }
+
+    @Test
+    void queryAndSearchDebugLogsRecordOnlyQueryLength() {
+        String secretQuery = "敏感查询内容xyz";
+        when(ragService.query(secretQuery, 2, null, null)).thenReturn("上下文");
+        when(ragService.search(secretQuery, 2, true, null, null)).thenReturn(List.of());
+
+        // F-2-3：查询全文不得进 debug 日志（与入库只记长度的策略一致）
+        String logged = McpToolSupportTest.captureDebugLog(RagRetrievalTools.class, () -> {
+            tools.ragQuery(secretQuery, 2, null, null);
+            tools.ragSearch(secretQuery, 2, null, null, null, null);
+        });
+
+        assertThat(logged).contains("queryLength=9").doesNotContain(secretQuery);
+    }
+
+    @Test
     void ragGetChunkDelegatesToEditService() {
         when(chunkEditService.getChunk(PARENT_POINT))
                 .thenReturn("{\"pointId\":\"" + PARENT_POINT + "\",\"text\":\"来自编辑服务\"}");

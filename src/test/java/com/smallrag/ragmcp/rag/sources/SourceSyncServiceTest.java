@@ -366,6 +366,20 @@ class SourceSyncServiceTest {
     }
 
     @Test
+    void repeatedRemoveFromStateRecognizesExistingTombstone() throws Exception {
+        write(notes, "a.md", "AAA");
+        assertThat(service.sync(false).indexed()).isEqualTo(1);
+        String documentId = SourceSyncService.documentIdFor("notes", "a.md");
+
+        assertThat(service.removeFromState(documentId)).isTrue();
+        // T4 附带项：重复 rag_delete 时文档条目已被墓碑取代；
+        // 不得再 WARN「找不到文档无法留墓碑」并回 false——墓碑已在，删除回执应为 true
+        assertThat(service.removeFromState(documentId)).isTrue();
+        assertThat(new SourceStateStore(objectMapper, properties).load().state().ignored())
+                .containsKey("notes::a.md");
+    }
+
+    @Test
     void blankTombstonedFileKeepsTombstoneInsteadOfReimport() throws Exception {
         Path file = write(notes, "a.md", "AAA");
         assertThat(service.sync(false).indexed()).isEqualTo(1);
