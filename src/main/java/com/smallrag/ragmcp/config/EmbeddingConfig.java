@@ -44,23 +44,17 @@ public class EmbeddingConfig {
             String springBaseUrl, String springModel) {
         String signatureBaseUrl = properties.getEmbedding().getBaseUrl();
         if (springBaseUrl != null && signatureBaseUrl != null
-                && !normalizeUrl(springBaseUrl).equals(normalizeUrl(signatureBaseUrl))) {
+                && !OpenAiEndpoint.normalize(springBaseUrl)
+                        .equals(OpenAiEndpoint.normalize(signatureBaseUrl))) {
             log.warn("Embedding 端点不一致：spring.ai.openai.base-url={} 与 rag.embedding.base-url={}；"
-                    + "切分签名只读取后者，换端点可能漏触发重切", springBaseUrl, signatureBaseUrl);
+                    + "切分签名只读取后者，换端点可能漏触发重切",
+                    OpenAiEndpoint.redacted(springBaseUrl), OpenAiEndpoint.redacted(signatureBaseUrl));
         }
         String signatureModel = properties.getEmbedding().getModel();
         if (springModel != null && signatureModel != null && !springModel.equals(signatureModel)) {
             log.warn("Embedding 模型不一致：spring.ai.openai.embedding.model={} 与 rag.embedding.model={}；"
                     + "切分签名只读取后者，换模型可能漏触发重切", springModel, signatureModel);
         }
-    }
-
-    private static String normalizeUrl(String url) {
-        String value = url.strip();
-        while (value.endsWith("/")) {
-            value = value.substring(0, value.length() - 1);
-        }
-        return value;
     }
 
     /**
@@ -75,7 +69,7 @@ public class EmbeddingConfig {
         if (problem != null) {
             throw new IllegalStateException(
                     "Embedding base-url（spring.ai.openai.base-url / EMBEDDING_BASE_URL）无效: "
-                            + problem + "，当前值: " + baseUrl);
+                            + problem + "，当前值: " + OpenAiEndpoint.redacted(baseUrl));
         }
     }
 }

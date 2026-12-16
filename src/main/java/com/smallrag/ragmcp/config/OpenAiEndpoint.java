@@ -1,6 +1,7 @@
 package com.smallrag.ragmcp.config;
 
 import java.net.URI;
+import java.net.URISyntaxException;
 
 /**
  * OpenAI 兼容端点校验：Embedding 与 Chat 共用的 URL 合法性与 {@code /v1} 路径段判定。
@@ -31,9 +32,10 @@ final class OpenAiEndpoint {
         }
         URI uri;
         try {
-            uri = URI.create(baseUrl.strip());
-        } catch (IllegalArgumentException e) {
-            return "不是合法的 URL（" + e.getMessage() + "）";
+            uri = new URI(baseUrl.strip());
+        } catch (URISyntaxException e) {
+            // 只取 reason：getMessage() 会回显原始输入，含 userinfo 口令时不得进日志/异常
+            return "不是合法的 URL（" + e.getReason() + "）";
         }
         if (uri.isOpaque()) {
             // 例：localhost:11434/v1 被解析成 scheme=localhost 的 opaque URI
@@ -81,13 +83,60 @@ final class OpenAiEndpoint {
         if (path == null || path.isEmpty()) {
             return "缺少 /v1 路径段";
         }
-        while (path.length() > 1 && path.endsWith("/")) {
-            path = path.substring(0, path.length() - 1);
-        }
+        path = normalize(path);
         if (!path.equals("/v1") && !path.endsWith("/v1")) {
             return "路径必须以 /v1 段结尾（当前路径: " + path + "）";
         }
         return null;
+    }
+
+    /**
+     * 规范化 URL/路径：去掉首尾空白与尾部斜杠（三处历史实现统一到这里）。
+     *
+     * <p>保留单个 {@code "/"}（长度下限 1），与 Chat SDK 传参及 {@link #problem} 路径
+     * 判定的现行行为一致；全部由斜杠构成的输入返回 {@code "/"} 而非空串。
+     *
+     * @param baseUrl 配置值，可为 null
+     * @return 规范化后的值；null 输入返回空串
+     */
+    static String normalize(String baseUrl) {
+        String normalized = baseUrl == null ? "" : baseUrl.strip();
+        while (normalized.length() > 1 && normalized.endsWith("/")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        return normalized;
+    }
+
+    /**
+     * 脱敏展示 URL：把 authority 中的 userinfo（{@code user:pass@}）替换为 {@code ***@}，
+     * 供日志与异常消息使用；无 userinfo 时原样返回，路径中的 {@code @} 不受影响。
+     *
+     * @param baseUrl 配置值，可为 null
+     * @return 脱敏后的值；null 输入返回 null
+     */
+    static String redacted(String baseUrl) {
+        if (baseUrl == null) {
+            return null;
+        }
+        String value = baseUrl.strip();
+        int authorityStart = value.indexOf("//");
+        if (authorityStart < 0) {
+            return value;
+        }
+        authorityStart += 2;
+        int authorityEnd = value.length();
+        for (int i = authorityStart; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                authorityEnd = i;
+                break;
+            }
+        }
+        int at = value.lastIndexOf('@', authorityEnd - 1);
+        if (at < authorityStart) {
+            return value;
+        }
+        return value.substring(0, authorityStart) + "***" + value.substring(at);
     }
 
     /**

@@ -91,6 +91,21 @@ class VectorStoreTypeValidationTest {
                 .run(context -> assertThat(context).hasNotFailed());
     }
 
+    /**
+     * SQLite 模式下未使用的 Qdrant 配置不再阻断启动：QdrantProperties 仍注册（只关心
+     * 命名空间的组件可注入），但严格校验只在 qdrant 模式运行。
+     */
+    @Test
+    void sqliteModeSkipsQdrantValidation() {
+        runner.withPropertyValues(
+                        "spring.ai.vectorstore.type=sqlite",
+                        "rag.vector-store.type=sqlite",
+                        "rag.qdrant.dimension=0",
+                        "rag.qdrant.port=0",
+                        "rag.qdrant.host=")
+                .run(context -> assertThat(context).hasNotFailed());
+    }
+
     private void assertStarts(String springAiType, String ragType) {
         runner.withPropertyValues(
                         "spring.ai.vectorstore.type=" + springAiType,

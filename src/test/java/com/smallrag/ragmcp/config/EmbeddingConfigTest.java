@@ -205,6 +205,16 @@ class EmbeddingConfigTest {
     }
 
     @Test
+    void invalidBaseUrlExceptionRedactsUserinfoPassword() {
+        assertThatThrownBy(() -> EmbeddingConfig.checkBaseUrl(
+                "http://user:s3cr3t@localhost:11434/v10"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("/v1")
+                .hasMessageContaining("***@localhost:11434")
+                .hasMessageNotContaining("s3cr3t");
+    }
+
+    @Test
     void blankBaseUrlIsRejected() {
         assertThatThrownBy(() -> EmbeddingConfig.checkBaseUrl(null))
                 .isInstanceOf(IllegalStateException.class);

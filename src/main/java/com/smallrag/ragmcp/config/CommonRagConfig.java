@@ -1,6 +1,8 @@
 package com.smallrag.ragmcp.config;
 
+import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -11,6 +13,9 @@ import java.util.Locale;
 /**
  * 两个向量库后端共享的配置：RagProperties 与 QdrantProperties
  * 始终注册，避免 RagService 等只关心命名空间的组件绑定到具体后端。
+ *
+ * <p>但 Qdrant 专属的严格校验只在 qdrant 模式运行（见 {@link #qdrantPropertiesValidator}）：
+ * SQLite 部署不应被未使用的 {@code rag.qdrant.*} 配置阻断启动。
  *
  * @author zjk
  */
@@ -39,7 +44,8 @@ public class CommonRagConfig {
                     environment.getProperty(SPRING_AI_VECTOR_STORE_TYPE));
             String ragType = normalizeVectorStoreType(
                     environment.getProperty(RAG_VECTOR_STORE_TYPE));
-            if (!isKnownVectorStoreType(springAiType) || !isKnownVectorStoreType(ragType)) {
+            if (!RagProperties.VectorStore.isKnownType(springAiType)
+                    || !RagProperties.VectorStore.isKnownType(ragType)) {
                 return;
             }
             if (!springAiType.equals(ragType)) {
@@ -52,6 +58,35 @@ public class CommonRagConfig {
         };
     }
 
+    /**
+     * Qdrant 配置严格校验（仅 qdrant 模式，含缺省）：属性绑定后立即 fail-fast，
+     * 且不依赖 {@link QdrantConfig} 的客户端 Bean 是否被自定义提供方替代。
+     * SQLite 模式下本 Bean 不创建，未使用的 Qdrant 配置不再阻断启动。
+     *
+     * @param properties Qdrant 配置
+     * @return 校验器 Bean
+     */
+    @Bean
+    @ConditionalOnProperty(name = RAG_VECTOR_STORE_TYPE, havingValue = "qdrant", matchIfMissing = true)
+    QdrantPropertiesValidator qdrantPropertiesValidator(QdrantProperties properties) {
+        return new QdrantPropertiesValidator(properties);
+    }
+
+    /** 在 QdrantProperties 绑定完成后执行其 {@link QdrantProperties#validate()}。 */
+    static final class QdrantPropertiesValidator {
+
+        private final QdrantProperties properties;
+
+        QdrantPropertiesValidator(QdrantProperties properties) {
+            this.properties = properties;
+        }
+
+        @PostConstruct
+        void validate() {
+            properties.validate();
+        }
+    }
+
     private static String normalizeVectorStoreType(String type) {
         // 与其他开关判定一致（equalsIgnoreCase / Spring Boot havingValue）：大小写不敏感
         return type == null || type.isBlank()
@@ -59,7 +94,4 @@ public class CommonRagConfig {
                 : type.trim().toLowerCase(Locale.ROOT);
     }
 
-    private static boolean isKnownVectorStoreType(String type) {
-        return "qdrant".equalsIgnoreCase(type) || "sqlite".equalsIgnoreCase(type);
-    }
 }

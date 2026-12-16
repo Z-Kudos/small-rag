@@ -110,6 +110,15 @@ class ChatConfigTest {
     }
 
     @Test
+    void invalidChatBaseUrlExceptionRedactsUserinfoPassword() {
+        assertThatThrownBy(() -> config.openAiClient(
+                properties("http://user:s3cr3t@localhost:9/v10", "test-key", "test-model")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("***@localhost:9")
+                .hasMessageNotContaining("s3cr3t");
+    }
+
+    @Test
     void missingNamesAreListedTogether() {
         assertThatThrownBy(() -> config.openAiClient(properties("", "", "")))
                 .isInstanceOf(IllegalStateException.class)

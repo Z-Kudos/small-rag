@@ -46,7 +46,7 @@ public class QdrantConfig {
     @Bean(destroyMethod = "close")
     @ConditionalOnMissingBean(QdrantClient.class)
     public QdrantClient qdrantClient(QdrantProperties properties) {
-        properties.validate();
+        // 配置校验只在 CommonRagConfig 的校验器 Bean 执行一次（qdrant 模式），此处不重复
         QdrantGrpcClient.Builder builder = QdrantGrpcClient
                 .newBuilder(properties.getHost(), properties.getPort(), properties.isUseTls())
                 .withTimeout(Duration.ofMillis(properties.getRequestTimeoutMs()));

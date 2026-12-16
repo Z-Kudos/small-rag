@@ -56,6 +56,39 @@ class OpenAiEndpointTest {
     }
 
     @Test
+    void normalizeStripsTrailingSlashesButKeepsRootSlash() {
+        // 三处历史实现（Chat/Embedding/路径校验）统一到 OpenAiEndpoint.normalize：
+        // 保留单个 "/"（Chat 与路径校验的现行行为），其余尾斜杠全部去掉
+        assertThat(OpenAiEndpoint.normalize(null)).isEmpty();
+        assertThat(OpenAiEndpoint.normalize("/")).isEqualTo("/");
+        assertThat(OpenAiEndpoint.normalize("  http://host:11434/v1///  "))
+                .isEqualTo("http://host:11434/v1");
+        assertThat(OpenAiEndpoint.normalize("http://host:11434/v1/"))
+                .isEqualTo("http://host:11434/v1");
+        assertThat(OpenAiEndpoint.normalize("http://host:11434/v1"))
+                .isEqualTo("http://host:11434/v1");
+    }
+
+    @Test
+    void redactedStripsUserinfoPassword() {
+        assertThat(OpenAiEndpoint.redacted("http://user:s3cr3t@host:11434/v1"))
+                .isEqualTo("http://***@host:11434/v1")
+                .doesNotContain("s3cr3t");
+        // 无 userinfo 时原样返回，路径里的 "@" 不算 userinfo
+        assertThat(OpenAiEndpoint.redacted("http://host:11434/v1/@me"))
+                .isEqualTo("http://host:11434/v1/@me");
+        assertThat(OpenAiEndpoint.redacted(null)).isNull();
+    }
+
+    @Test
+    void problemDoesNotLeakUserinfoForUnparseableUrl() {
+        // 空格让 URI 解析失败：异常消息不得回显含口令的原始输入
+        assertThat(OpenAiEndpoint.problem("http://user:s3cr3t@ho st/v1"))
+                .contains("URL")
+                .doesNotContain("s3cr3t");
+    }
+
+    @Test
     void rejectsNullBlankAndNonHttpSchemes() {
         assertThat(OpenAiEndpoint.problem(null)).contains("不能为空");
         assertThat(OpenAiEndpoint.problem("   ")).contains("不能为空");

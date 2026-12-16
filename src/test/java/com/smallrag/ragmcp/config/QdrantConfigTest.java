@@ -166,28 +166,30 @@ class QdrantConfigTest {
     }
 
     @Test
-    void invalidPropertiesFailFastBeforeConnecting() {
+    void invalidPropertiesFailFastOnValidate() {
+        // 校验由 CommonRagConfig 的校验器在绑定后执行（qdrant 模式），
+        // 不再经 QdrantConfig.qdrantClient 重复调用：这里直接验证 validate() 本身
         QdrantProperties properties = new QdrantProperties();
         properties.setDimension(0);
-        assertThatThrownBy(() -> new QdrantConfig().qdrantClient(properties))
+        assertThatThrownBy(properties::validate)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("dimension");
 
         QdrantProperties badPort = new QdrantProperties();
         badPort.setPort(70_000);
-        assertThatThrownBy(() -> new QdrantConfig().qdrantClient(badPort))
+        assertThatThrownBy(badPort::validate)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("port");
 
         QdrantProperties blankHost = new QdrantProperties();
         blankHost.setHost(" ");
-        assertThatThrownBy(() -> new QdrantConfig().qdrantClient(blankHost))
+        assertThatThrownBy(blankHost::validate)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("QDRANT_HOST");
 
         QdrantProperties blankCollection = new QdrantProperties();
         blankCollection.setCollectionName("");
-        assertThatThrownBy(() -> new QdrantConfig().qdrantClient(blankCollection))
+        assertThatThrownBy(blankCollection::validate)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("QDRANT_COLLECTION");
     }
@@ -416,7 +418,7 @@ class QdrantConfigTest {
 
     @Test
     void invalidQdrantPropertiesFailOnBindingEvenWithoutClientBean() {
-        // 校验挂在 QdrantProperties 的 @PostConstruct：不依赖 QdrantConfig 的 QdrantClient Bean 方法
+        // 校验由 CommonRagConfig 的校验器 Bean 在绑定后执行：不依赖 QdrantConfig 的 QdrantClient Bean 方法
         new ApplicationContextRunner()
                 .withUserConfiguration(CommonRagConfig.class)
                 .withPropertyValues("rag.qdrant.dimension=0")

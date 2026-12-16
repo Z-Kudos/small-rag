@@ -34,7 +34,7 @@ public class RagProperties {
     @PostConstruct
     void validateVectorStoreType() {
         String type = getVectorStore().getType();
-        if (type == null || !(type.equalsIgnoreCase("qdrant") || type.equalsIgnoreCase("sqlite"))) {
+        if (!VectorStore.isKnownType(type)) {
             throw new IllegalStateException(
                     "rag.vector-store.type 非法: '" + type + "'（env VECTOR_STORE_TYPE），合法值: qdrant | sqlite");
         }
@@ -741,7 +741,8 @@ public class RagProperties {
             String problem = OpenAiEndpoint.problem(baseUrl);
             if (problem != null) {
                 throw new IllegalStateException(
-                        "Chat base-url（CHAT_BASE_URL）无效: " + problem + "，当前值: " + baseUrl);
+                        "Chat base-url（CHAT_BASE_URL）无效: " + problem + "，当前值: "
+                                + OpenAiEndpoint.redacted(baseUrl));
             }
         }
     }
@@ -759,6 +760,17 @@ public class RagProperties {
 
         /** SQLite 后端。 */
         private Sqlite sqlite = new Sqlite();
+
+        /**
+         * 向量库后端类型白名单（唯一来源）：BFPP 一致性校验与绑定校验共用，
+         * 新增后端时只改这里。
+         *
+         * @param type 后端类型，可为 null
+         * @return 是否为已知后端（大小写不敏感）
+         */
+        static boolean isKnownType(String type) {
+            return "qdrant".equalsIgnoreCase(type) || "sqlite".equalsIgnoreCase(type);
+        }
 
         /**
          * @return 是否为 SQLite 后端
