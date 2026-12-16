@@ -1,6 +1,7 @@
 package com.smallrag.ragmcp.rag.retention;
 
 import com.smallrag.ragmcp.config.RagProperties;
+import com.smallrag.ragmcp.rag.Exceptions;
 import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.archive.ArchivedDocumentSummary;
@@ -120,8 +121,9 @@ public class RetentionCleanupService {
             // cleanup 已在异常路径写入带 cutoff/dryRun 的失败报告；只在它没写报告时兜底，
             // 避免用信息更少的报告覆盖详细失败信息
             if (lastReport.get() == before) {
+                // message 经 rag_retention_status 的 lastReport 出界，写入点即脱敏（I-1）
                 lastReport.set(new CleanupReport(null, 0, 0, 0, 0, false, false,
-                        "清理失败: " + e.getMessage()));
+                        "清理失败: " + Exceptions.redactSecrets(e.getMessage())));
             }
             log.warn("定时清理异常: {}", e.toString());
         }
@@ -218,7 +220,7 @@ public class RetentionCleanupService {
         } catch (RuntimeException e) {
             // 异常也要更新 lastReport：否则 rag_retention_status 一直显示上一轮成功报告
             recordReport(new CleanupReport(cutoff, 0, 0, 0, 0, dryRun, false,
-                    "清理失败: " + e.getMessage()));
+                    "清理失败: " + Exceptions.redactSecrets(e.getMessage())));
             throw e;
         } finally {
             lease.ifPresent(activity::release);

@@ -539,7 +539,8 @@ final class ReindexTask implements ReindexListener {
                 return;
             }
             if (error == null) {
-                error = Exceptions.rootMessage(throwable);
+                // error 经任务快照进入成功回执（rag_task_status 等），写入点即脱敏（I-1）
+                error = Exceptions.redactSecrets(Exceptions.rootMessage(throwable));
             }
             snapshot = markTerminal(STATUS_FAILED);
         }

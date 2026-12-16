@@ -4,8 +4,18 @@ import com.smallrag.ragmcp.rag.QueryUnavailableException;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.edit.ChunkEditService;
 import org.springframework.ai.document.Document;
+import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.ai.vectorstore.SearchRequest;
+import org.springframework.ai.vectorstore.VectorStore;
+import com.smallrag.ragmcp.config.QdrantProperties;
+import com.smallrag.ragmcp.config.RagProperties;
+import com.smallrag.ragmcp.rag.IndexActivityGuard;
+import com.smallrag.ragmcp.rag.QueryCircuitBreaker;
+import com.smallrag.ragmcp.rag.chunking.ChunkingService;
+import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkSummary;
+import com.smallrag.ragmcp.rag.vectorstore.FakeDocumentPointsPort;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -17,6 +27,7 @@ import static com.smallrag.ragmcp.mcp.ChunkCatalogFixture.CHILD_1_POINT;
 import static com.smallrag.ragmcp.mcp.ChunkCatalogFixture.CHILD_2_POINT;
 import static com.smallrag.ragmcp.mcp.ChunkCatalogFixture.PARENT_POINT;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -279,6 +290,32 @@ class RagRetrievalToolsTest {
         assertThat(tools.ragSearch("q", 4, true, null, null, null))
                 .contains("熔断已打开")
                 .doesNotContain("call not permitted");
+    }
+
+    @Test
+    void ragQueryRedactsSecretsFromRealServiceFailureReturn() {
+        // I-1 真实路径：真实 RagService.query 把检索失败吞为返回值字符串（工具层不进 catch），
+        // 经 RagRetrievalTools.ragQuery 透出时回执仍不得含根因中的密钥（而非 mock 服务层抛异常）
+        VectorStore vectorStore = mock(VectorStore.class);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenThrow(
+                new RuntimeException("检索后端不可用", new IllegalStateException(
+                        "connect http://user:s3cr3t99@host:11434/v1 failed auth sk-secretvalue1")));
+        RagProperties properties = new RagProperties();
+        RagService realService = new RagService(vectorStore, properties,
+                new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
+                new ChunkingService(properties, mock(EmbeddingModel.class)),
+                mock(DocumentArchive.class), new FakeDocumentPointsPort(),
+                mock(EmbeddingModel.class), new IndexActivityGuard());
+        RagRetrievalTools realTools =
+                new RagRetrievalTools(realService, chunkEditService, chunkCatalog, MAPPER);
+
+        String result = realTools.ragQuery("任意问题", 3, null, null);
+
+        assertThat(result)
+                .contains("知识库检索失败")
+                .doesNotContain("s3cr3t99")
+                .doesNotContain("sk-secretvalue1")
+                .contains("***@host:11434");
     }
 
     @Test

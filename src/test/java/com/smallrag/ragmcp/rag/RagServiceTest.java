@@ -778,6 +778,43 @@ class RagServiceTest {
     }
 
     @Test
+    void queryRedactsSecretsInFailureReturnString() {
+        // I-1 真实路径：search 的根因含 userinfo URL 与 sk- token 时，query() 作为
+        // 正常返回值透出的失败字符串（工具层 catch 看不到）本身必须已脱敏
+        VectorStore vectorStore = mock(VectorStore.class);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenThrow(
+                new RuntimeException("检索后端不可用", new IllegalStateException(
+                        "connect http://user:s3cr3t99@host:11434/v1 failed auth sk-secretvalue1")));
+        RagService service = newService(vectorStore, new RagProperties()).build();
+
+        String result = service.query("任意问题", 3, null, null);
+
+        assertThat(result)
+                .contains("知识库检索失败")
+                .doesNotContain("s3cr3t99")
+                .doesNotContain("sk-secretvalue1")
+                .contains("***@host:11434");
+    }
+
+    @Test
+    void queryRedactsSecretsInBreakerUnavailableReturn() {
+        // I-1：QueryUnavailable 返回点同样直接透传 message，含密钥形态时须脱敏后返回
+        QueryCircuitBreaker breaker = mock(QueryCircuitBreaker.class);
+        when(breaker.execute(any())).thenThrow(new QueryUnavailableException(
+                "知识库检索暂时不可用（熔断） http://user:s3cr3t99@host auth sk-secretvalue1",
+                new RuntimeException("call not permitted")));
+        RagService service = newService(mock(VectorStore.class), new RagProperties())
+                .breaker(breaker).build();
+
+        String result = service.query("任意问题", 3, null, null);
+
+        assertThat(result)
+                .contains("熔断")
+                .doesNotContain("s3cr3t99")
+                .doesNotContain("sk-secretvalue1");
+    }
+
+    @Test
     void queryReturnsBudgetExceededAnswerWhenContextBudgetTooSmall() {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();

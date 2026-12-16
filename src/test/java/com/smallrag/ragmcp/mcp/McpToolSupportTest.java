@@ -77,6 +77,57 @@ class McpToolSupportTest {
     }
 
     @Test
+    void callRedactsQuotedCompoundAndVendorShapedSecrets() {
+        // M-1：引号包裹值、下划线复合键、大写 SK-、AWS AKIA 与 Slack xox 形态均不得原样透出
+        String json = McpToolSupport.call(MAPPER, "对话", () -> {
+            throw new IllegalArgumentException(
+                    "失败 password=\"hunter2xyz\" password: \"hunter2abc\" "
+                            + "{\"password\":\"jsonsecret1\"} api_key = 'quotedsecret99' "
+                            + "access_token=accesstoken1 refresh_token: refreshtoken1 "
+                            + "client_secret=clientsecret1 mysecret=mysecretval1 "
+                            + "auth SK-12345678secretcase AKIAIOSFODNN7EXAMPLE "
+                            + "slack xoxb-1234567890abcd");
+        });
+
+        assertThat(json)
+                .doesNotContain("hunter2xyz")
+                .doesNotContain("hunter2abc")
+                .doesNotContain("jsonsecret1")
+                .doesNotContain("quotedsecret99")
+                .doesNotContain("accesstoken1")
+                .doesNotContain("refreshtoken1")
+                .doesNotContain("clientsecret1")
+                .doesNotContain("mysecretval1")
+                .doesNotContain("12345678secretcase")
+                .doesNotContain("AKIAIOSFODNN7EXAMPLE")
+                .doesNotContain("xoxb-1234567890abcd");
+    }
+
+    @Test
+    void redactSecretsLeavesUuidAndPointIdUntouched() {
+        // 误伤守卫：UUID 与点 id 是正常诊断信息，新模式不得把它们误吞
+        String text = "doc=123e4567-e89b-12d3-a456-426614174000 "
+                + "chunk:123e4567-e89b-12d3-a456-426614174000:v0.0.6-r9:3";
+
+        assertThat(McpToolSupport.redactSecrets(text)).isEqualTo(text);
+    }
+
+    @Test
+    void redactSecretsHandlesLongUnspacedRunWithinBudget() {
+        // I-2 回归：80k 无空格字母数字段曾在 URL-userinfo 模式上 O(n^2)（单模式约 10.9s）；
+        // 修复后（scheme 限长 + 起始边界）须在 1s 内完成并把长段脱敏
+        String run = "a".repeat(80_000);
+        String text = "调用失败 " + run + " 结束";
+
+        long startNanos = System.nanoTime();
+        String redacted = McpToolSupport.redactSecrets(text);
+        long elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000;
+
+        assertThat(elapsedMillis).isLessThan(1_000);
+        assertThat(redacted).doesNotContain(run).contains("调用失败").contains("结束");
+    }
+
+    @Test
     void callRedactsBearerAndJwtShapedTokensInRootCause() {
         String jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signaturepart";
         String json = McpToolSupport.call(MAPPER, "检索", () -> {

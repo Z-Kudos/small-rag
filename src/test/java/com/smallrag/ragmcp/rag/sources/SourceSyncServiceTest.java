@@ -208,6 +208,30 @@ class SourceSyncServiceTest {
     }
 
     @Test
+    void syncFailureRedactsSecretsInLastError() {
+        // I-1：lastError 经 rag_sync_status 返回，sync() 写入点即须脱敏 rootMessage。
+        // 以归档 listSummaries 抛含密钥根因的异常触发 doSync 逃逸（状态文件缺失时 loadState 走归档枚举）
+        DocumentArchive failingArchive = mock(DocumentArchive.class);
+        when(failingArchive.isEnabled()).thenReturn(true);
+        when(failingArchive.listSummaries()).thenThrow(new RuntimeException("outer",
+                new IllegalStateException(
+                        "connect http://user:s3cr3t99@host/v1 failed auth sk-secretvalue1")));
+        SourceSyncService failing = new SourceSyncService(ragService, failingArchive,
+                properties, new SourceStateStore(objectMapper, properties), guard);
+        try {
+            assertThatThrownBy(() -> failing.sync(false))
+                    .isInstanceOf(RuntimeException.class);
+
+            assertThat(failing.status().lastError())
+                    .contains("***@host")
+                    .doesNotContain("s3cr3t99")
+                    .doesNotContain("sk-secretvalue1");
+        } finally {
+            failing.shutdown();
+        }
+    }
+
+    @Test
     void symlinkedRootImportsFilesAndDeleteMissingKeepsThem() throws Exception {
         Path real = Files.createDirectories(tempDir.resolve("real-notes"));
         write(real, "a.md", "AAA");

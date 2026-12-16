@@ -112,15 +112,18 @@ public class RagService {
         try {
             documents = search(query, topK, true, tags, category);
         } catch (QueryUnavailableException e) {
-            // 熔断打开的专用提示直接透传，不拼展开根因英文信息
-            return e.getMessage();
+            // 熔断打开的专用提示直接透传，不拼展开根因英文信息；
+            // 返回值即出界回执（工具层 catch 看不到），透传前统一脱敏（I-1）
+            return Exceptions.redactSecrets(e.getMessage());
         } catch (Exception e) {
-            log.warn("知识库检索失败: query={}, 原因={}", query, e.toString());
-            return "知识库检索失败，请确认向量库与 Embedding 模型可用：" + Exceptions.rootMessage(e);
+            log.warn("知识库检索失败: queryLength={}, 原因={}",
+                    query == null ? 0 : query.length(), e.toString());
+            return "知识库检索失败，请确认向量库与 Embedding 模型可用："
+                    + Exceptions.redactSecrets(Exceptions.rootMessage(e));
         }
 
         if (documents.isEmpty()) {
-            log.debug("知识库未命中，query={}", query);
+            log.debug("知识库未命中，queryLength={}", query == null ? 0 : query.length());
             return properties.getEmptyContextAnswer();
         }
         return buildContext(documents);

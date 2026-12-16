@@ -152,7 +152,7 @@ public class ChatService {
 
         List<Document> documents = ragService.search(question, topK, true, tags, category);
         if (documents.isEmpty()) {
-            log.debug("对话检索未命中，question={}", question);
+            log.debug("对话检索未命中，questionLength={}", question == null ? 0 : question.length());
             return new ChatResult(properties.getEmptyContextAnswer(), effectiveSessionId, List.of());
         }
 

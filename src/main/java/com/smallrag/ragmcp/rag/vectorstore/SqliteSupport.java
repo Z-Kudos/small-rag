@@ -171,7 +171,8 @@ public final class SqliteSupport {
         if (path == null) {
             return false;
         }
-        String value = path.strip();
+        // URI scheme / 参数不区分大小写（FILE::MEMORY:、MODE=MEMORY 与小写等价），统一小写后判定
+        String value = path.strip().toLowerCase(java.util.Locale.ROOT);
         return value.startsWith(":memory:")
                 || value.startsWith("file::memory:")
                 || value.contains("mode=memory");

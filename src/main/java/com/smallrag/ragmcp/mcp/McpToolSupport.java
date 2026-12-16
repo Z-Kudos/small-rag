@@ -9,7 +9,6 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 /**
  * MCP 工具类共享的异常收敛助手（文本截断直接调用 chunking 包的 TextTruncation，不在此转发）。
@@ -28,51 +27,19 @@ final class McpToolSupport {
 
     private static final Logger log = LoggerFactory.getLogger(McpToolSupport.class);
 
-    /**
-     * 出口脱敏模式（F-2-4）：MCP 回执会进入客户端上下文与日志，底层 HTTP/模型客户端异常
-     * 可能把凭据拼进消息（userinfo URL、错误体回显、token 形态文本）。在回执出口统一替换为
-     * {@code ***}，覆盖两条路径（参数/状态异常的原始 message 与其余异常的根因消息）：
-     * userinfo URL 的口令段、Bearer 令牌、secret 赋值、{@code sk-*} 形态、JWT 形态与
-     * 40+ 字符的长不透明 token。36 字符的 UUID 不在长 token 规则内，正常诊断 id 不受影响。
-     * 服务端日志仍保留原始异常文本供运维定位（回执才是出界边界）。
-     */
-    private static final Pattern URL_USERINFO =
-            Pattern.compile("([a-zA-Z][a-zA-Z0-9+.\\-]*://)[^\\s/@]+@");
-
-    private static final Pattern BEARER_TOKEN =
-            Pattern.compile("(?i)(Bearer\\s+)[A-Za-z0-9._~+/=\\-]{8,}");
-
-    private static final Pattern SECRET_ASSIGNMENT = Pattern.compile(
-            "(?i)\\b(api[_-]?key|x-api-key|apikey|secret|token|password|passwd|authorization)"
-                    + "(\\s*[:=]\\s*)([^\\s,;\"']+)");
-
-    private static final Pattern SK_TOKEN = Pattern.compile("sk-[A-Za-z0-9_-]{8,}");
-
-    private static final Pattern JWT_TOKEN =
-            Pattern.compile("eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+");
-
-    private static final Pattern LONG_TOKEN = Pattern.compile("[A-Za-z0-9_-]{40,}");
-
     private McpToolSupport() {
     }
 
     /**
-     * 脱敏错误文本中的密钥形态片段（userinfo 口令、Bearer/sk-/JWT/长 token、secret 赋值）。
+     * 脱敏错误文本中的密钥形态片段。模式与实现已下沉至共享的
+     * {@link Exceptions#redactSecrets(String)}（服务层直接返回的失败字符串与状态字段
+     * 写入点同样必须脱敏，单一来源避免口径漂移，I-1）；此处保留转发以维持既有调用面。
      *
      * @param text 原始错误文本，可为 null
      * @return 脱敏后的文本；null 输入返回 null；无命中时原样返回
      */
     static String redactSecrets(String text) {
-        if (text == null) {
-            return null;
-        }
-        String redacted = URL_USERINFO.matcher(text).replaceAll("$1***@");
-        redacted = BEARER_TOKEN.matcher(redacted).replaceAll("$1***");
-        redacted = SECRET_ASSIGNMENT.matcher(redacted).replaceAll("$1$2***");
-        redacted = SK_TOKEN.matcher(redacted).replaceAll("sk-***");
-        redacted = JWT_TOKEN.matcher(redacted).replaceAll("***");
-        redacted = LONG_TOKEN.matcher(redacted).replaceAll("***");
-        return redacted;
+        return Exceptions.redactSecrets(text);
     }
 
     /**

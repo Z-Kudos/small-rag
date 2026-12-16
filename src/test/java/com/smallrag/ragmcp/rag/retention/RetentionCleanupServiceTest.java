@@ -518,4 +518,19 @@ class RetentionCleanupServiceTest {
         // 异常路径必须释放活动锁
         assertThat(activity.owner()).isEmpty();
     }
+
+    @Test
+    void failureReportRedactsSecretsInMessage() {
+        // I-1：lastReport.message 经 rag_retention_status 返回，失败文案写入点即须脱敏
+        when(archive.listSummaries()).thenThrow(new IllegalStateException(
+                "archive down http://user:s3cr3t99@host/v1 auth sk-secretvalue1"));
+
+        assertThatThrownBy(() -> service.cleanup(false, null))
+                .isInstanceOf(IllegalStateException.class);
+
+        assertThat(service.status().get("lastRun").toString())
+                .contains("清理失败")
+                .doesNotContain("s3cr3t99")
+                .doesNotContain("sk-secretvalue1");
+    }
 }

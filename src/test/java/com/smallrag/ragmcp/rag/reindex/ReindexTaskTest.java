@@ -26,6 +26,20 @@ class ReindexTaskTest {
     }
 
     @Test
+    void failRedactsSecretsInErrorField() {
+        // I-1：error 经任务快照进入 rag_task_status 等成功回执，写入点（fail）即须脱敏
+        ReindexTask task = task();
+
+        task.fail(new RuntimeException("outer", new IllegalStateException(
+                "connect http://user:s3cr3t99@host/v1 failed auth sk-secretvalue1")));
+
+        assertThat(task.snapshot().error())
+                .contains("***@host")
+                .doesNotContain("s3cr3t99")
+                .doesNotContain("sk-secretvalue1");
+    }
+
+    @Test
     void abortedAfterHardTimeoutIsFailed() {
         ReindexTask task = task();
         task.revoke("看门狗：硬超时");

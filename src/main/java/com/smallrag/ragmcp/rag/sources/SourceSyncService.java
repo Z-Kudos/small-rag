@@ -202,7 +202,8 @@ public class SourceSyncService {
             lastRun = summary;
             return summary;
         } catch (RuntimeException e) {
-            lastError = Exceptions.rootMessage(e);
+            // lastError 经 rag_sync_status 回执出界，写入点即脱敏（I-1；日志仍记原始异常）
+            lastError = Exceptions.redactSecrets(Exceptions.rootMessage(e));
             throw e;
         } finally {
             boolean rescan;

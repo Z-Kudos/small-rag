@@ -192,7 +192,9 @@ class SqliteVectorStoreTest {
         // F-8-8： :memory: 与 file: URI 拼写（file::memory:、cache=shared 变体、mode=memory）
         // 都是每连接私有内存库，必须统一在构造期拒绝，不得只认一种形态
         for (String path : new String[] {
-                ":memory:", "file::memory:", "file::memory:?cache=shared", "file:memdb1?mode=memory"}) {
+                ":memory:", "file::memory:", "file::memory:?cache=shared", "file:memdb1?mode=memory",
+                // F-8-8 大写拼写与小写同等对待（URI scheme 不区分大小写）
+                "FILE::MEMORY:", "File::Memory:", "FILE:MEMDB1?MODE=MEMORY"}) {
             RagProperties memory = properties(32);
             memory.getVectorStore().getSqlite().setPath(path);
 
@@ -423,12 +425,14 @@ class SqliteVectorStoreTest {
                              + " parent_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)")) {
             insert.setString(1, "bogus-parent-id");
             insert.setString(2, "存量父块");
-            insert.setString(3, "{\"doc_id\":\"d1\",\"chunk_type\":\"parent\",\"parent_id\":\"live\"}");
+            // parent_id 指向不存在的子块引用：该行是真正的孤儿父块行（非 UUID），
+            // 清理须按行删除而不只是不计入 parentPoints（F-8-6 删除不变式）
+            insert.setString(3, "{\"doc_id\":\"d1\",\"chunk_type\":\"parent\",\"parent_id\":\"bogus-parent-id\"}");
             insert.setBytes(4, new byte[32 * Float.BYTES]);
             insert.setInt(5, 32);
             insert.setString(6, "d1");
             insert.setString(7, "parent");
-            insert.setString(8, "live");
+            insert.setString(8, "bogus-parent-id");
             insert.setString(9, "2026-01-01T00:00:00Z");
             insert.executeUpdate();
         }
@@ -437,6 +441,17 @@ class SqliteVectorStoreTest {
         CleanupResult result = port.cleanupOrphans();
 
         assertThat(result.parentPoints()).isEqualTo(1);
+        // F-8-6 删除不变式：非 UUID 孤儿父块行被清理删除（不只是不计入计数），
+        // 而有子块引用的活父块与子块保留
+        assertThat(result.orphanParents()).isEqualTo(1);
+        try (Connection connection = SqliteSupport.open(dbPath);
+             var query = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM small_rag_chunks WHERE id = 'bogus-parent-id'");
+             java.sql.ResultSet rows = query.executeQuery()) {
+            assertThat(rows.next()).isTrue();
+            assertThat(rows.getInt(1)).isZero();
+        }
+        assertThat(store.countChunks()).isEqualTo(2);
     }
 
     @Test
