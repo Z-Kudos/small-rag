@@ -52,6 +52,11 @@ final class SqliteFilters {
     static String pushdownWhere(List<Eq> pushdown) {
         StringBuilder where = new StringBuilder();
         for (Eq eq : pushdown) {
+            // 列名白名单复验：Eq 可被同包代码直接构造，拼接 SQL 前必须再查一次，
+            // 不能只依赖 extractPushdown 的前置检查（纵深防御）
+            if (!PUSHDOWN_COLUMNS.contains(eq.column())) {
+                throw new IllegalArgumentException("SQLite 下推列名不在白名单内: " + eq.column());
+            }
             if (where.length() > 0) {
                 where.append(" AND ");
             }
@@ -244,17 +249,12 @@ final class SqliteFilters {
         return String.valueOf(actual).compareTo(String.valueOf(expected));
     }
 
-    private static BigDecimal toNumber(Object value) {
-        if (value instanceof Number number) {
-            // NaN/Infinity 也是 Number，但不是合法的 BigDecimal 文本：退化为字符串比较
-            try {
-                return new BigDecimal(number.toString());
-            } catch (NumberFormatException e) {
-                return null;
-            }
-        }
+    private static BigDecimal toNumber(Number number) {
+        // NaN/Infinity 也是 Number，但不是合法的 BigDecimal 文本：返回 null 退化为字符串比较。
+        // 非 Number 不进入数值比较（唯一调用点 compareValues 已保证两侧都是 Number），
+        // 字符串永不按数字解析——"0123" 与 123 不相等。
         try {
-            return new BigDecimal(String.valueOf(value).trim());
+            return new BigDecimal(number.toString());
         } catch (NumberFormatException e) {
             return null;
         }

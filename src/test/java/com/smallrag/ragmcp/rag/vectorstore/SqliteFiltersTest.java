@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * {@link SqliteFilters} 对 Filter 表达式的求值语义（数组字段、标量、组合子）。
@@ -91,6 +92,17 @@ class SqliteFiltersTest {
 
         assertThat(SqliteFilters.extractPushdown(nonWhitelisted)).isNull();
         assertThat(SqliteFilters.extractPushdown(or)).isNull();
+    }
+
+    @Test
+    void pushdownWhereRevalidatesColumnWhitelist() {
+        // Eq 可由同包代码直接构造：列名白名单必须在拼接 SQL 前复验，不能只依赖 extractPushdown
+        assertThatThrownBy(() -> SqliteFilters.pushdownWhere(
+                List.of(new SqliteFilters.Eq("doc_id = 1 OR 1=1 --", "x"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> SqliteFilters.pushdownWhere(
+                List.of(new SqliteFilters.Eq("tags", "rag"))))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
