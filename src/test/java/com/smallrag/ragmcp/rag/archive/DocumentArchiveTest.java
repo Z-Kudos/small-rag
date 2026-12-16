@@ -734,6 +734,41 @@ class DocumentArchiveTest {
     }
 
     @Test
+    void verifyAllReadableReportsRetainedIdsWhenDirectoryDeletedWhileIndexUnloaded() throws Exception {
+        DocumentArchive archive = archive();
+        String firstId = "66666666-6666-4666-8666-666666666666";
+        String secondId = "77777777-7777-4777-8777-777777777777";
+        archive.save(firstId, "第一段原文", Map.of(), "sig-1");
+        archive.save(secondId, "第二段原文", Map.of(), "sig-1");
+        archive.flush();
+        Path documents = tempDir.resolve("documents");
+
+        // 构造 loaded=false 但保留摘要的状态（只能经公开 API 间接到达）：
+        // 先让卷以空目录形态不可见，verifyAllReadable 内部 reload 后触发 0 文件守卫，
+        // 保留摘要且不置 loaded——等价于 ArchiveSummaryIndexTest 中
+        // reloadThenEnsureLoadedKeepsSummariesWhenVolumeIsInvisible 的索引级状态，
+        // 此处经 DocumentArchive 公开入口复现，不直接操纵其私有 index 字段
+        try (var paths = Files.walk(documents)) {
+            for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                if (Files.isRegularFile(path)) {
+                    Files.delete(path);
+                }
+            }
+        }
+        assertThat(archive.verifyAllReadable()).containsExactly(firstId, secondId);
+
+        // 目录整体消失：必须直接返回保留快照的全部 id，而不是在 ensureIndex 的
+        // 目录枚举处抛 IllegalStateException（快照须在 ensureIndex 之前取得）
+        try (var paths = Files.walk(documents)) {
+            for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
+        }
+        assertThat(archive.verifyAllReadable()).containsExactly(firstId, secondId);
+        assertThat(Files.exists(documents)).isFalse();
+    }
+
+    @Test
     void freshEmptyArchiveStartsEmptyAndAcceptsSaves() {
         DocumentArchive archive = archive();
 

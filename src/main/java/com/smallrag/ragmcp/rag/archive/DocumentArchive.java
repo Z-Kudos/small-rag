@@ -199,6 +199,8 @@ public class DocumentArchive {
      *
      * <p>归档目录不存在、或目录为空但已知摘要非空时，返回全部已知摘要 id：
      * 卷暂时不可见不能被当成“全部已删除且全部可读”，调用方据此必须拒绝清空。
+     * 已知摘要也包括索引未加载但内存保留的最后一版摘要：先快照再加载索引，
+     * 目录已消失时直接返回快照，不会先在目录枚举处抛错而够不到这些 id。
      *
      * @return 不可读或索引不一致的文档 id（升序）；空表示全部可读
      * @throws IllegalStateException 归档不可用（无法完成校验，不能当作“全部可读”），
@@ -210,8 +212,9 @@ public class DocumentArchive {
             // 在不可逆操作前必须显式失败，而不是给出虚假的安全结论
             throw new IllegalStateException("原始文档归档不可用，无法校验可读性: " + directory);
         }
-        // reload 前先记录已知摘要：目录消失时 reload/重建都拿不到 id，必须以此为准
-        ensureIndex();
+        // 先快照内存中已知的摘要 id，再调用 ensureIndex：索引未加载但保留着最后一版摘要时
+        // （0 文件守卫后的状态），目录若已消失，ensureIndex 会先经目录枚举抛错，
+        // 快照取晚了就够不到这些 id——必须在它之前取，并据此直接返回。
         Set<String> knownIds = new LinkedHashSet<>();
         for (ArchivedDocumentSummary summary : index.summariesSorted()) {
             knownIds.add(summary.documentId());
@@ -220,6 +223,11 @@ public class DocumentArchive {
             log.warn("原始文档归档目录不存在，{} 篇已知摘要全部视为不可读: {}",
                     knownIds.size(), directory);
             return knownIds.stream().sorted().toList();
+        }
+        ensureIndex();
+        // 从未加载过的实例首次加载后才拿到摘要：并入已知集合，后续空目录兜底不漏报
+        for (ArchivedDocumentSummary summary : index.summariesSorted()) {
+            knownIds.add(summary.documentId());
         }
         index.reload();
         ensureIndex();
