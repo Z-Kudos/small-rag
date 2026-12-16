@@ -4,6 +4,7 @@ import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.RagService;
 
 import com.smallrag.ragmcp.rag.archive.ArchivedDocumentSummary;
+import com.smallrag.ragmcp.rag.vectorstore.CleanupResult;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -774,5 +775,45 @@ class ReindexTaskServiceLifecycleTest extends ReindexTaskServiceTestSupport {
         } finally {
             stopWorker.countDown();
         }
+    }
+
+    @Test
+    void shutdownKeepsLeaseWhileWorkerBlockedInCleanupOrphans() throws Exception {
+        when(archive.isEnabled()).thenReturn(true);
+        when(archive.listSummaries()).thenReturn(List.of(ArchivedDocumentSummary.of(document("doc-1"))));
+
+        CountDownLatch cleanupEntered = new CountDownLatch(1);
+        CountDownLatch releaseCleanup = new CountDownLatch(1);
+        when(ragService.reindexArchived(eq(true), any(), any())).thenAnswer(invocation -> {
+            ReindexListener listener = invocation.getArgument(1);
+            // 真实重建在返回前已发出 COMPLETED：任务终态先于 cleanupOrphans 置位
+            listener.onProgress(new ReindexProgress(
+                    ReindexProgress.Stage.COMPLETED, 1, 1, 1, 0, null, false));
+            return new RagService.RebuildResult(1, 1, 0, false);
+        });
+        when(ragService.cleanupOrphans()).thenAnswer(invocation -> {
+            cleanupEntered.countDown();
+            assertThat(releaseCleanup.await(10, TimeUnit.SECONDS)).isTrue();
+            return new CleanupResult(1, 0, 0);
+        });
+
+        service = newService();
+        String taskId = service.submit("rebuild", true).taskId();
+        try {
+            assertThat(cleanupEntered.await(5, TimeUnit.SECONDS)).isTrue();
+            // 终态已置位，但 worker 仍在 cleanupOrphans 内：关停不得提前释放活动租约，
+            // 否则孤儿清理会在无锁状态下与并发写入交错（可能误删刚写入的父块）
+            assertThat(service.status(taskId).orElseThrow().status()).isEqualTo("completed");
+            service.shutdown();
+
+            assertThat(guard.owner()).contains(IndexActivityGuard.reindex(taskId));
+            assertThat(guard.tryAcquire("shutdown-probe")).isEmpty();
+        } finally {
+            releaseCleanup.countDown();
+        }
+
+        // 放行 worker：其 finally（在 cleanupOrphans 之后）释放租约
+        awaitLeaseReleased(5);
+        service = null;
     }
 }

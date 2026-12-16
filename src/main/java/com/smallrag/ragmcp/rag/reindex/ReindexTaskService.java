@@ -614,10 +614,8 @@ public class ReindexTaskService {
      * 释放任务写锁；按租约令牌比较，避免误放后续任务的锁。
      */
     private synchronized void releaseLock(ReindexTask task) {
-        if (task.isSuspendedForRestart()) {
-            // 服务关闭挂起：由 shutdown() 统一处理写锁
-            return;
-        }
+        // 挂起也不例外：worker 已退出收尾路径，其 finally 是关停保留租约的最终释放者
+        // （shutdown() 末尾的释放只是幂等兜底，takeLease 只会返回一次租约）
         if (registry.releaseRunning(task.taskId)) {
             task.markLockReleased();
         }
@@ -773,14 +771,21 @@ public class ReindexTaskService {
                 if (task != null) {
                     task.markLockReleased();
                     if (task.isRevoked()) {
+                        // 只有 revoked 保留强释：其写权限已被撤销，旧 worker 不可能再写；
+                        // 非 revoked 终态不得强释——终态在 cleanupOrphans 完成前已置位，
+                        // worker 可能仍在无栅栏的孤儿清理中，租约留到其 finally 释放。
+                        // markLockReleased 只清宽限期时间戳（仅 revoked 路径非空），
+                        // 对非 revoked 终态为无操作，不与“租约未释放”冲突。
                         task.abortRevoked();
+                        releaseLease(task);
                     }
                 }
-                releaseLease(task);
                 return;
             }
             task.suspendForRestart();
-            if (task.workerThread() != null) {
+            // 在等待前捕获线程引用：worker 终态落盘后引用会被释放，不能以引用消失代替退出判断
+            Thread worker = task.workerThread();
+            if (worker != null) {
                 // 无 worker 的 interrupted 任务（重启恢复后尚未续接）等待终态必然超时
                 try {
                     task.awaitTerminal(SHUTDOWN_WAIT_MS);
@@ -811,7 +816,15 @@ public class ReindexTaskService {
             // 关停后本实例不再代表该任务持有活动锁：清掉运行标记，否则热重启/测试中永远 busy
             registry.releaseRunning(task.taskId);
             task.markLockReleased();
-            releaseLease(task);
+            if (worker == null || !worker.isAlive()) {
+                releaseLease(task);
+            } else {
+                // 与终态分支同一裁决：有界等待后 worker 仍存活且未撤销时不强释租约，
+                // 在途收尾须在租约内完成；线程退出后由 worker finally 的 releaseLock 释放
+                // （新实例恢复时拿不到锁会按既有路径登记为待续接、由 resume 补取）。
+                log.warn("服务关闭：重建线程仍存活，活动租约保留至线程退出后释放: taskId={}",
+                        task.taskId);
+            }
         }
     }
 

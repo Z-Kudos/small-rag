@@ -33,6 +33,12 @@ import java.util.concurrent.atomic.AtomicReference;
  * 判定是否过期，到期后删除向量片段与（可选）原文归档，并清理目录导入的墓碑状态。
  * 清理与重建 / 目录导入共用 {@link IndexActivityGuard} 串行化，避免并发写冲突。
  *
+ * <p>{@code deleteArchive=true} 时走 {@link RagService#delete(String)} 的崩溃安全删除
+ * （预复位切分签名 → 删向量 → 删归档）：任一步失败后签名已为 null，启动自愈可按原文重新入库；
+ * 回执 {@code FAILED} 计为失败且不清理目录导入状态。{@code false} 时只删向量并写
+ * {@link #VECTORS_DELETED_MARKER} 标记、归档原样保留：签名保持不变（启动自愈不会复活已过期向量），
+ * 标记仅在归档 {@code updatedAt} 未被重新入库/重切刷新前跳过重复计数（防饿死），刷新后失效。
+ *
  * <p>定时清理默认关闭；MCP 手动入口 {@code rag_cleanup_expired} 始终可用。
  *
  * @author zjk
@@ -52,6 +58,7 @@ public class RetentionCleanupService {
     private final RagProperties properties;
     private final VectorStore vectorStore;
     private final DocumentArchive documentArchive;
+    private final RagService ragService;
     private final SourceSyncService sourceSyncService;
     private final IndexActivityGuard activity;
 
@@ -171,15 +178,21 @@ public class RetentionCleanupService {
                     continue;
                 }
                 try {
-                    vectorStore.delete(new FilterExpressionBuilder()
-                            .eq("doc_id", summary.documentId())
-                            .build());
                     if (retention.isDeleteArchive()) {
-                        if (!documentArchive.delete(summary.documentId())) {
-                            throw new IllegalStateException("归档删除失败: " + summary.documentId());
+                        // 同线程已持 RETENTION 租约：RagService.delete 的服务写门控
+                        // 会嵌套复用租约，不会自锁；其崩溃安全顺序保证失败后可自愈。
+                        RagService.DeleteResult result = ragService.delete(summary.documentId());
+                        if (result.archiveStatus() == RagService.ArchiveStatus.FAILED) {
+                            failed++;
+                            log.warn("清理过期文档失败（归档保留，签名已复位）: docId={}",
+                                    summary.documentId());
+                            continue;
                         }
                         sourceSyncService.removeFromState(summary.documentId());
                     } else {
+                        vectorStore.delete(new FilterExpressionBuilder()
+                                .eq("doc_id", summary.documentId())
+                                .build());
                         // 向量已删、归档保留：打标记，归档 updatedAt 刷新前不再重复计数
                         if (!documentArchive.markMetadata(summary.documentId(),
                                 VECTORS_DELETED_MARKER, Instant.now().toString())) {
