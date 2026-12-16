@@ -107,7 +107,7 @@ WP1 正确性与安全（5 Important）→ WP2 精简与卫生（死代码/重�
 ## 6. 验证
 
 - 每任务 TDD + 全量 `mvn test`；独立任务复核；主代理逐行复核。
-- 截至 T8（2026-12-16）：`mvn test` **1101** 全绿、独立复核已过；T9 负责签名 `v0.0.6-r10` 代码落地与 `mvn clean package`、container-it、JVM 双轮冒烟终验。
+- T9 终验（2026-12-16）：`mvn test` **1101** 全绿、`mvn clean package` 通过；container-it **3/3**；JVM 双轮冒烟 **26/26**（SQLite + 确定性 mock embedding/chat：第一轮 23 工具跑 ingest→search→query→chunks→graph→edit chunk→delete chunk→异步 reindex→task status；第二轮 24 工具验证 r10 首启全量重切、检索仍命中、任务快照恢复与 `rag_chat`）。签名 `v0.0.6-r10` 已落代码（`versionIsR10` 先 RED 后 GREEN）。
 - 文档自检：当前值一致性 grep。
 
 ## 7. 回滚

@@ -18,10 +18,10 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - 上一版：`v0.0.5`（已发布 2026-11-12，`main` tag `v0.0.5`，切片图谱与编辑管理，MCP 19 工具）；`v0.0.4`（多形态部署）；`v0.0.3`（已封存，`cloud-rag`）。
 - 主题：**CI/CD 与分类打标签、向量数据有效期、内存优化**——补齐双平台流水线与镜像分类标签、文档标签过滤检索、TTL 定时/手动清理、容器与运行时内存治理；MCP 19 → 23（可选 `rag_chat` 开启后 24）。
 - 规划：[`docs/v0.0.6/plan.md`](docs/v0.0.6/plan.md)；ADR：[`docs/v0.0.6/adr/0001-ci-tagging-and-retention.md`](docs/v0.0.6/adr/0001-ci-tagging-and-retention.md)。
-- 状态：**v0.0.6 开发中**；2026-12-16 完成九轮全量审计与设计优化（`develop`）；`mvn test` **1101** 单测全绿、`mvn clean package` 通过；真实环境验证（container-it 3/3、JVM SQLite+Ollama 双轮冒烟（禁用轮 14/14、启用轮 6/6，端口 18084）、tools/list 实测 23/24）；可选 Chat（`rag_chat`）已落地并在真实环境冒烟（Ollama qwen2.5:0.5b，grounded + 同 sessionId 追问，开启后 tools/list 24）；v0.0.5 已发布并冻结（`main` + tag `v0.0.5`）。
-- 2026-12-16 第九轮设计优化（已完成）：188 个 Java 文件（92 主 + 96 测试）分 11 组全量精读（0 Critical / 5 Important / 114 Minor）；5 项 Important 全修、114 项 Minor 逐项处置，并完成精简/卫生批量与测试质量收口；签名升 `v0.0.6-r10`（T9 落代码）触发一次全量重切；1101 单测全绿。详见 `docs/v0.0.6/design/design-optimization-9.md` 与 `.superpowers/sdd/plan-design-optimization-9/task-*-report.md`。
+- 状态：**v0.0.6 开发中**；2026-12-16 完成九轮全量审计与设计优化（`develop`）；`mvn test` **1101** 单测全绿、`mvn clean package` 通过；端到端验证（container-it 3/3、JVM SQLite + mock embedding/chat 双轮冒烟 26/26：禁用轮 23 工具、启用轮 24 工具，r10 首启全量重切与任务快照恢复实测）；可选 Chat（`rag_chat`）已落地（开启后 tools/list 24，mock 端点冒烟通过）；v0.0.5 已发布并冻结（`main` + tag `v0.0.5`）。
+- 2026-12-16 第九轮设计优化（已完成）：188 个 Java 文件（92 主 + 96 测试）分 11 组全量精读（0 Critical / 5 Important / 114 Minor）；5 项 Important 全修、114 项 Minor 逐项处置，并完成精简/卫生批量与测试质量收口；签名升 `v0.0.6-r10` 并完成终验（T9：1101 单测、`clean package`、container-it 3/3、双轮冒烟 26/26），升级触发一次全量重切。详见 `docs/v0.0.6/design/design-optimization-9.md` 与 `.superpowers/sdd/plan-design-optimization-9/task-*-report.md`。
 - 历轮索引：第四至八轮同样在 `docs/v0.0.6/design/design-optimization-4..8.md` 收口（签名 r5–r9 各触发一次全量重切），不再在此复述。
-- 提交与推送：近期设计优化的提交仅在本地 `develop`（第九轮至 `8a3150b`，其后为第九轮文档收口提交），**未 push**；基线 `c012524` 已推送 Gitee `origin/develop` 与 GitHub `github/develop`；**未打 tag / Release**（本次是 0.0.6 开发，不是发布）。
+- 提交与推送：近期设计优化的提交仅在本地 `develop`（第九轮至本轮文档收口提交），**未 push**；基线 `c012524` 已推送 Gitee `origin/develop` 与 GitHub `github/develop`；**未打 tag / Release**（本次是 0.0.6 开发，不是发布）。
 - 会话归档：本次开发会话在文档收尾后归档；后续接续从本文件、`docs/v0.0.6/plan.md` 与 ADR-0001 入手。
 - 文档：`README.md`（简体中文）/ `README.en.md`（English）；设计/ADR 在 `docs/v0.0.6/`（当前开发）；`docs/v0.0.5/`、`docs/v0.0.4/`、`docs/v0.0.3/` 冻结。
 - **tag v0.0.4 改写说明**：旧 tag `v0.0.4` 指向 `e5c165c`（2026-11-10 发布），2026-11-11 删除并重打至包含 WP4 的 release main；旧发布内容仍保留在主线历史中（`git log` 可查），但已 clone 仓库的 tag 指针不会自动更新。
@@ -31,6 +31,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - JDK 25；`mvn clean package` 单模块产出 `target/small-rag-0.0.6.jar`。
 - 单测：`mvn test`，**1101** 个测试全绿，不依赖外部服务。MCP 启动时默认注册 **23** 个工具（原 19 + 标签 2 + 有效期 2），`CHAT_ENABLED=true` 时增至 **24**（+`rag_chat`），已以 tools/list 实测核对。
 - 容器 E2E：`mvn verify -Pcontainer-it`，Qdrant Testcontainers **3** 个测试全绿（2026-12-16 本机 Podman 实测：`podman system service` socket + `DOCKER_HOST` + `TESTCONTAINERS_RYUK_DISABLED=true`）。
+- JVM 冒烟：SQLite + 确定性本地 mock embedding/chat（无外部网络），双轮 **26/26** 通过（2026-12-16；脚本在 workspace `.superpowers/sdd/plan-design-optimization-9/smoke.py`）。
 - 本机 Docker Hub 受限时可用 `-Dsmallrag.qdrant.image=docker.1ms.run/qdrant/qdrant:latest` 覆盖镜像。
 
 ## 3. 运行形态

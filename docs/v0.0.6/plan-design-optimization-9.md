@@ -109,9 +109,9 @@ related: [docs/v0.0.6/design/design-optimization-9.md, DEV-MEMORY.md]
 ### Task 9: 签名 r10、全量验证与最终整支复核
 
 **Files:** `rag/chunking/ChunkingSignature.java` 等
-- [ ] **Step 1**: `versionIsR10` → 升 `v0.0.6-r10` + 演进注释 + AGENTS 同步 → 全量通过。
-- [ ] **Step 2**: `mvn -B test`、`mvn -B clean package`。
-- [ ] **Step 3**: container-it（Podman socket 确认）。
-- [ ] **Step 4**: JVM 双轮冒烟（脚本重建于 workspace）。
-- [ ] **Step 5**: 文档回写，提交 `docs: record ninth design optimization results`。
+- [x] **Step 1**: `versionIsR10` → 升 `v0.0.6-r10` + 演进注释 + AGENTS 同步 → 全量通过。
+- [x] **Step 2**: `mvn -B test`、`mvn -B clean package`。
+- [x] **Step 3**: container-it（Podman socket 确认）。
+- [x] **Step 4**: JVM 双轮冒烟（脚本重建于 workspace）。
+- [x] **Step 5**: 文档回写，提交 `docs: record ninth design optimization results`。
 - [ ] **Step 6**: 最终整支复核 + 必要修复波。
