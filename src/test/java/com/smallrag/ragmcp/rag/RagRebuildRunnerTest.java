@@ -553,6 +553,47 @@ class RagRebuildRunnerTest {
     }
 
     @Test
+    void rebuildDoesNotClearVectorsWhenSignatureInvalidationFails() {
+        stubArchive(archive, archived("归档正文"));
+        doThrow(new IllegalStateException("archive read-only"))
+                .when(archive).invalidateAllSignatures();
+
+        // 失效失败必须中止：先清空再失效会留下“向量已没、签名仍是最新”的永久缺失
+        assertThatThrownBy(() -> runner().rebuild())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("archive read-only");
+        verify(vectorStore, never()).delete(any(Filter.Expression.class));
+    }
+
+    @Test
+    void rebuildInvalidatesSignaturesBeforeClearingVectors(@TempDir Path tempDir) {
+        String firstId = "55555555-5555-4555-8555-555555555555";
+        String secondId = "66666666-6666-4666-8666-666666666666";
+        DocumentArchive realArchive = realArchive(tempDir);
+        realArchive.save(firstId, "第一篇文章", Map.of(), SIGNATURE);
+        realArchive.save(secondId, "第二篇文章", Map.of(), SIGNATURE);
+        List<String> signaturesAtClear = new ArrayList<>();
+        AtomicBoolean firstDelete = new AtomicBoolean();
+        doAnswer(invocation -> {
+            // 清空是本次重建的第一次 vectorStore.delete；后续逐篇重删旧片段也会调用它
+            if (firstDelete.compareAndSet(false, true)) {
+                signaturesAtClear.addAll(realArchive.listAll().stream()
+                        .map(ArchivedDocument::chunkSignature)
+                        .toList());
+            }
+            return null;
+        }).when(vectorStore).delete(any(Filter.Expression.class));
+
+        RagService.RebuildResult result = runner(vectorStore, properties, realArchive)
+                .reindexArchived(true, progress -> {
+                });
+
+        // 清空的瞬间签名必须已全部失效：此后任意崩溃点，启动自愈都会重切而不是永久跳过
+        assertThat(result.succeeded()).isEqualTo(2);
+        assertThat(signaturesAtClear).hasSize(2).allSatisfy(signature -> assertThat(signature).isNull());
+    }
+
+    @Test
     void rebuildRejectsDisabledArchive() {
         when(archive.isEnabled()).thenReturn(false);
 

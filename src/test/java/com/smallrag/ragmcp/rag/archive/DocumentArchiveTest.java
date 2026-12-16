@@ -256,6 +256,57 @@ class DocumentArchiveTest {
     }
 
     @Test
+    void invalidateAllSignaturesFailsClosedWhenDocumentCannotBeRead() throws Exception {
+        DocumentArchive archive = archive();
+        String readableId = "12121212-1212-4212-8212-121212121212";
+        String corruptId = "34343434-3434-4434-8434-343434343434";
+        archive.save(readableId, "第一段原文", Map.of(), "signature-1");
+        archive.save(corruptId, "第二段原文", Map.of(), "signature-1");
+        Files.writeString(tempDir.resolve("documents").resolve(corruptId + ".json"), "{corrupt");
+
+        // 任一篇失效失败都必须上抛（fail-closed）：调用方要在不可逆清空向量库之前中止
+        assertThatThrownBy(archive::invalidateAllSignatures)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining(corruptId);
+    }
+
+    @Test
+    void invalidateAllSignaturesFailsWhenArchiveDisabled() throws Exception {
+        Path notADirectory = tempDir.resolve("not-a-directory");
+        Files.writeString(notADirectory, "x");
+        RagProperties properties = new RagProperties();
+        properties.setArchiveDir(notADirectory.toString());
+        DocumentArchive archive = new DocumentArchive(new ObjectMapper(), properties);
+        assertThat(archive.isEnabled()).isFalse();
+
+        // 归档不可用时不能返回“0 篇已失效”假装成功
+        assertThatThrownBy(archive::invalidateAllSignatures)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("不可用");
+    }
+
+    @Test
+    void invalidateAllSignaturesFailsClosedWhenArchiveBecomesUnwritable() throws Exception {
+        DocumentArchive archive = archive();
+        String documentId = "56565656-5656-4656-8656-565656565656";
+        archive.save(documentId, "待失效签名的原文", Map.of(), "signature-1");
+        Path documents = tempDir.resolve("documents");
+        Set<PosixFilePermission> original = Files.getPosixFilePermissions(documents);
+        try {
+            Files.setPosixFilePermissions(documents, PosixFilePermissions.fromString("r-xr-xr-x"));
+            Assumptions.assumeFalse(Files.isWritable(documents), "当前用户仍可写只读目录（如 root），跳过");
+
+            // 写失败会降级归档：必须上抛而不是部分失效后静默返回
+            assertThatThrownBy(archive::invalidateAllSignatures)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining(documentId);
+            assertThat(archive.isEnabled()).isFalse();
+        } finally {
+            Files.setPosixFilePermissions(documents, original);
+        }
+    }
+
+    @Test
     void rejectsNonUuidDocumentId() {
         assertThatThrownBy(() -> archive().save("../escape", "text", Map.of(), "signature"))
                 .isInstanceOf(IllegalArgumentException.class)

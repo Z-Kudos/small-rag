@@ -115,13 +115,15 @@ class RagRebuildRunner {
             }
 
             if (clearFirst) {
-                if (!clearVectors(progress)) {
+                if (!precheckClearable(progress)) {
                     progress.onProgress(cancelledProgress(0, 0, 0, 0));
                     return new RagService.RebuildResult(0, 0, 0, false);
                 }
-                // 清空后先把全部签名置空：任务中断/失败/被撤销或进程重启时，未重处理的文档
-                // 仍会被启动自愈重切，而不是因旧签名被判为已最新而永久缺向量（审计 F-9-1）
+                // 先失效全部签名再清空向量（fail-closed）：失效失败即中止且不清空。
+                // 清空之后任意崩溃点签名都已为 null，启动自愈会重切，而不是因旧签名被判为
+                // 已最新而永久缺向量（审计 F-3-1）；失效后崩溃只多一次重切，不丢数据
                 documentArchive.invalidateAllSignatures();
+                clearVectors(progress);
             }
 
             List<ArchivedDocumentSummary> documents = documentArchive.listSummaries();
@@ -142,15 +144,16 @@ class RagRebuildRunner {
     }
 
     /**
-     * 清空向量库前的可读性预检与清空本身。
+     * 清空前的写栅栏、可读性预检与取消检查。
      *
      * <p>清空不可逆：先逐篇确认归档全文仍可读，损坏文档的向量被清掉后无法重建。
      * 摘要索引会静默跳过损坏文件，因此先直接扫描文件校验，再核对摘要条目。
+     * 预检通过后调用方才可失效签名并清空。
      *
      * @param progress 进度回调
-     * @return false 表示预检期间收到取消；true 表示已清空
+     * @return false 表示预检期间收到取消；true 表示可以进入不可逆步骤
      */
-    private boolean clearVectors(ReindexListener progress) {
+    private boolean precheckClearable(ReindexListener progress) {
         DocumentReindexer.requireWritable(progress, "清空向量库");
         Set<String> unreadable = new HashSet<>(documentArchive.verifyAllReadable());
         for (ArchivedDocumentSummary summary : documentArchive.listSummaries()) {
@@ -165,6 +168,17 @@ class RagRebuildRunner {
         if (!unreadable.isEmpty()) {
             throw new IllegalStateException("归档文档不可读，拒绝清空向量库: " + unreadable);
         }
+        return true;
+    }
+
+    /**
+     * 清空当前集合中由 small-rag 写入的片段。
+     *
+     * <p>只能在前置预检通过且签名已失效后调用；清空本身不可取消。
+     *
+     * @param progress 进度回调
+     */
+    private void clearVectors(ReindexListener progress) {
         progress.onProgress(new ReindexProgress(
                 ReindexProgress.Stage.CLEARING, 0, 0, 0, 0, null, false));
         vectorStore.delete(new FilterExpressionBuilder()
@@ -175,7 +189,6 @@ class RagRebuildRunner {
                 .build());
         progress.onCleared();
         log.info("已清空当前集合中由 small-rag 写入的片段，开始全量重建");
-        return true;
     }
 
     /**
