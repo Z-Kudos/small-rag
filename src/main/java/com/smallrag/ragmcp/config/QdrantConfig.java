@@ -22,7 +22,9 @@ import org.springframework.context.annotation.Configuration;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Qdrant 向量库配置。
@@ -78,11 +80,24 @@ public class QdrantConfig {
     @Bean
     public KnowledgeBaseProbe knowledgeBaseProbe(QdrantClient qdrantClient, QdrantProperties properties) {
         return () -> {
+            Future<Long> countFuture = null;
             try {
-                Long count = qdrantClient.countAsync(properties.getCollectionName())
-                        .get(properties.getInitTimeoutMs(), TimeUnit.MILLISECONDS);
+                countFuture = qdrantClient.countAsync(properties.getCollectionName());
+                Long count = countFuture.get(properties.getInitTimeoutMs(), TimeUnit.MILLISECONDS);
                 return count != null && count == 0L;
+            } catch (TimeoutException e) {
+                // 与 QdrantFutures.await / QdrantCollectionManager.await 同一取消纪律（F-1-2）：
+                // 超时只放弃等待不取消的话，慢 Qdrant 下每次探活都会留一个在途 count RPC。
+                // QdrantFutures 在 vectorstore 包（包私有），此处在 config 包各自补取消。
+                if (countFuture != null) {
+                    countFuture.cancel(true);
+                }
+                log.debug("Qdrant 探活超时，继续走检索: collection={}", properties.getCollectionName());
+                return false;
             } catch (InterruptedException e) {
+                if (countFuture != null) {
+                    countFuture.cancel(true);
+                }
                 // 中断不能被当作“Qdrant 不可用”吞掉：恢复标志并向上抛出
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Qdrant 探活被中断: collection="

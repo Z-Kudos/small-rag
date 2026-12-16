@@ -56,6 +56,17 @@ class OpenAiEndpointTest {
     }
 
     @Test
+    void rejectsEncodedV1PathSegments() {
+        // F-1-5：解码后是 /v1 但原始路径不是 /v1 段的端点必须拒绝，否则 SDK 实际请求会 404
+        assertThat(OpenAiEndpoint.problem("http://host/v1%2F")).contains("/v1");
+        assertThat(OpenAiEndpoint.problem("http://host/v%31")).contains("/v1");
+        assertThat(OpenAiEndpoint.problem("http://host/proxy/v%31")).contains("/v1");
+        // 原始路径确以 /v1 段结尾仍然放行
+        assertThat(OpenAiEndpoint.problem("http://host/proxy/v1")).isNull();
+        assertThat(OpenAiEndpoint.problem("http://host/v1/")).isNull();
+    }
+
+    @Test
     void normalizeStripsTrailingSlashesButKeepsRootSlash() {
         // 三处历史实现（Chat/Embedding/路径校验）统一到 OpenAiEndpoint.normalize：
         // 保留单个 "/"（Chat 与路径校验的现行行为），其余尾斜杠全部去掉

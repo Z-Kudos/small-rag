@@ -79,12 +79,14 @@ final class OpenAiEndpoint {
                 return "端口必须是 1..65535 之间的数字: " + portPart;
             }
         }
-        String path = uri.getPath();
+        // 用原始（未解码）路径判定：SDK 实际请求用原始 path，解码后形如 /v1 的
+        // 编码形态（如 /v1%2F、/v%31）运行期必然 404，必须在启动时拒绝（F-1-5）
+        String path = uri.getRawPath();
         if (path == null || path.isEmpty()) {
             return "缺少 /v1 路径段";
         }
         path = normalize(path);
-        if (!path.equals("/v1") && !path.endsWith("/v1")) {
+        if (!path.endsWith("/v1")) {
             return "路径必须以 /v1 段结尾（当前路径: " + path + "）";
         }
         return null;

@@ -396,6 +396,40 @@ class QdrantConfigTest {
     }
 
     @Test
+    void ensureCancelsCollectionInfoFutureOnTimeout() {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        properties.setInitTimeoutMs(1);
+        when(client.collectionExistsAsync(COLLECTION)).thenReturn(Futures.immediateFuture(true));
+        // 永不完成的维度读取 future：超时后必须取消（F-1-1，与其它 RPC 的 await 纪律一致）
+        com.google.common.util.concurrent.SettableFuture<CollectionInfo> pending =
+                com.google.common.util.concurrent.SettableFuture.create();
+        when(client.getCollectionInfoAsync(COLLECTION)).thenReturn(pending);
+        QdrantCollectionManager manager = new QdrantCollectionManager(
+                client, properties, mock(ScheduledExecutorService.class));
+
+        assertThatThrownBy(manager::ensure)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("集合初始化失败");
+        assertThat(pending).isCancelled();
+    }
+
+    @Test
+    void knowledgeBaseProbeCancelsCountFutureOnTimeout() {
+        QdrantClient client = mock(QdrantClient.class);
+        QdrantProperties properties = new QdrantProperties();
+        properties.setInitTimeoutMs(1);
+        com.google.common.util.concurrent.SettableFuture<Long> pending =
+                com.google.common.util.concurrent.SettableFuture.create();
+        when(client.countAsync(COLLECTION)).thenReturn(pending);
+        KnowledgeBaseProbe probe = new QdrantConfig().knowledgeBaseProbe(client, properties);
+
+        // 探活超时按既有语义降级为“继续检索”（false），但底层 count RPC 必须取消（F-1-2）
+        assertThat(probe.isEmpty()).isFalse();
+        assertThat(pending).isCancelled();
+    }
+
+    @Test
     void ensurePropagatesInterruptAndKeepsFlag() {
         QdrantClient client = mock(QdrantClient.class);
         QdrantProperties properties = new QdrantProperties();

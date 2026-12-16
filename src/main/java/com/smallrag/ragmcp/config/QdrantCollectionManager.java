@@ -170,6 +170,11 @@ class QdrantCollectionManager implements AutoCloseable {
         } catch (TimeoutException e) {
             future.cancel(true);
             throw e;
+        } catch (InterruptedException e) {
+            // 中断同样是放弃等待：取消底层调用，并恢复中断标志交给调用方处理
+            future.cancel(true);
+            Thread.currentThread().interrupt();
+            throw e;
         }
     }
 
@@ -250,8 +255,7 @@ class QdrantCollectionManager implements AutoCloseable {
 
     private Integer readVectorSize(String collection, long timeout)
             throws InterruptedException, ExecutionException, TimeoutException {
-        CollectionInfo info = client.getCollectionInfoAsync(collection)
-                .get(timeout, TimeUnit.MILLISECONDS);
+        CollectionInfo info = await(client.getCollectionInfoAsync(collection), timeout);
         if (!info.hasConfig()) {
             return null;
         }
