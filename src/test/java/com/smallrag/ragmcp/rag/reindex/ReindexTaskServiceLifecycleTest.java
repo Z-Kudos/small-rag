@@ -295,13 +295,15 @@ class ReindexTaskServiceLifecycleTest extends ReindexTaskServiceTestSupport {
         // 任务不应空等 awaitTerminal——若误等，闩锁只能在 SHUTDOWN_WAIT_MS 后触发；
         // 界限仍绑定该常量（awaitTerminal 内部用 System.nanoTime，无注入时钟点，
         // 彻底去时间化需改生产代码，不在测试侧范围）。返回后另以落盘状态锁定真实不变式。
+        // T5 复核 M1：等待界取常量的一半留余量——正确路径毫秒级返回；回归为无条件
+        // awaitTerminal 时即使调度抖动也必然越过半个界，避免在期满边缘假绿。
         CountDownLatch shutdownDone = new CountDownLatch(1);
         Thread shutdownThread = new Thread(() -> {
             service.shutdown();
             shutdownDone.countDown();
         }, "test-shutdown-no-worker");
         shutdownThread.start();
-        assertThat(shutdownDone.await(ReindexTaskService.SHUTDOWN_WAIT_MS, TimeUnit.MILLISECONDS))
+        assertThat(shutdownDone.await(ReindexTaskService.SHUTDOWN_WAIT_MS / 2, TimeUnit.MILLISECONDS))
                 .as("无 worker 任务的关停不得等待 SHUTDOWN_WAIT_MS")
                 .isTrue();
         shutdownThread.join(5_000);

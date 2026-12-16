@@ -119,6 +119,45 @@ class ReindexTaskTest {
     }
 
     @Test
+    void percentIsClampedToContractRange() {
+        // F-9-6：视图契约是 0-100；旧实现直接透传 processed/total（2000、负数）
+        ReindexTask task = task();
+        task.onProgress(new ReindexProgress(
+                ReindexProgress.Stage.REINDEXING, 1, 20, 20, 0, "doc-1", false));
+        assertThat(task.snapshot().percent()).isEqualTo(100);
+
+        task.onProgress(new ReindexProgress(
+                ReindexProgress.Stage.REINDEXING, 1, -5, 0, 0, "doc-1", false));
+        assertThat(task.snapshot().percent()).isZero();
+    }
+
+    @Test
+    void completedTerminalWhileSuspendedDropsCompletedIds() {
+        // F-9-2：completed 终态不可续接（beginResume 只接受 interrupted），
+        // 挂起期间完成也必须释放已完成集合，不能等保留窗口摘除
+        ReindexTask task = task();
+        task.onDocumentFinished("doc-1", true);
+        task.suspendForRestart();
+
+        task.onProgress(new ReindexProgress(
+                ReindexProgress.Stage.COMPLETED, 1, 1, 1, 0, null, false));
+
+        assertThat(task.snapshot().status()).isEqualTo("completed");
+        assertThat(task.completedCount()).isZero();
+    }
+
+    @Test
+    void suspendedInterruptedTaskKeepsCompletedIdsForResume() {
+        // 对照：挂起但未完成的 interrupted 视图仍需要检查点续接
+        ReindexTask task = task();
+        task.onDocumentFinished("doc-1", true);
+        task.suspendForRestart();
+
+        assertThat(task.isSuspendedForRestart()).isTrue();
+        assertThat(task.completedCount()).isEqualTo(1);
+    }
+
+    @Test
     void terminalSnapshotRetriesAfterTransientFailure() {
         AtomicInteger remainingFailures = new AtomicInteger(1);
         InMemoryReindexStateBackend flaky = new InMemoryReindexStateBackend() {

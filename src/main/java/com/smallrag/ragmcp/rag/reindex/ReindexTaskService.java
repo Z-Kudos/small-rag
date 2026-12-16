@@ -612,14 +612,36 @@ public class ReindexTaskService {
 
     /**
      * 释放任务写锁；按租约令牌比较，避免误放后续任务的锁。
+     *
+     * <p>关停/宽限期路径的租约保留裁决见 {@link #releaseTaskLock}（T3：非 revoked 终态
+     * 与存活 worker 不由关停强释）。
      */
     private synchronized void releaseLock(ReindexTask task) {
-        // 挂起也不例外：worker 已退出收尾路径，其 finally 是关停保留租约的最终释放者
-        // （shutdown() 末尾的释放只是幂等兜底，takeLease 只会返回一次租约）
-        if (registry.releaseRunning(task.taskId)) {
-            task.markLockReleased();
+        releaseTaskLock(task, false, true);
+    }
+
+    /**
+     * 释放任务锁的统一实现（F-9-3）：清运行标记与宽限期时间戳，必要时收尾 revoked 任务
+     * 并释放租约。
+     *
+     * <p>{@code markLockReleased} 无条件执行：它只清宽限期时间戳（仅 revoked 路径非空），
+     * 运行标记已被其它路径释放时同样幂等，不改变 T3 的租约保留裁决。
+     *
+     * @param task           目标任务
+     * @param abortRevoked   是否强制收尾 revoked 任务（宽限期/关停的 revoked 分支）
+     * @param releaseLeaseNow 是否在此释放租约；false 表示留给 worker finally（T3 裁决）
+     * @return {@code registry.releaseRunning} 是否真正释放了运行标记（供调用方决定日志）
+     */
+    private boolean releaseTaskLock(ReindexTask task, boolean abortRevoked, boolean releaseLeaseNow) {
+        boolean released = registry.releaseRunning(task.taskId);
+        task.markLockReleased();
+        if (abortRevoked) {
+            task.abortRevoked();
         }
-        releaseLease(task);
+        if (releaseLeaseNow) {
+            releaseLease(task);
+        }
+        return released;
     }
 
     /**
@@ -740,12 +762,9 @@ public class ReindexTaskService {
      */
     private void releaseAfterGrace(ReindexTask task) {
         try {
-            if (registry.releaseRunning(task.taskId)) {
+            if (releaseTaskLock(task, true, true)) {
                 log.error("重建任务宽限期已过，已强制释放任务锁: taskId={}", task.taskId);
             }
-            task.markLockReleased();
-            task.abortRevoked();
-            releaseLease(task);
             registry.trim();
         } catch (Exception e) {
             log.warn("重建任务宽限期释放锁失败: taskId={}, 原因={}", task.taskId, e.toString());
@@ -765,20 +784,15 @@ public class ReindexTaskService {
             if (task == null || task.isTerminal() || task.isRevoked()) {
                 // 提前返回也要清干净：卡死的 worker 不得让 runningTaskId 永久占用，
                 // revoked 任务要落 failed 终态而不是重启后依赖 restore 兜底
-                if (taskId != null) {
-                    registry.releaseRunning(taskId);
-                }
                 if (task != null) {
-                    task.markLockReleased();
-                    if (task.isRevoked()) {
-                        // 只有 revoked 保留强释：其写权限已被撤销，旧 worker 不可能再写；
-                        // 非 revoked 终态不得强释——终态在 cleanupOrphans 完成前已置位，
-                        // worker 可能仍在无栅栏的孤儿清理中，租约留到其 finally 释放。
-                        // markLockReleased 只清宽限期时间戳（仅 revoked 路径非空），
-                        // 对非 revoked 终态为无操作，不与“租约未释放”冲突。
-                        task.abortRevoked();
-                        releaseLease(task);
-                    }
+                    // 只有 revoked 保留强释：其写权限已被撤销，旧 worker 不可能再写；
+                    // 非 revoked 终态不得强释——终态在 cleanupOrphans 完成前已置位，
+                    // worker 可能仍在无栅栏的孤儿清理中，租约留到其 finally 释放。
+                    // markLockReleased 只清宽限期时间戳（仅 revoked 路径非空），
+                    // 对非 revoked 终态为无操作，不与“租约未释放”冲突。
+                    releaseTaskLock(task, task.isRevoked(), task.isRevoked());
+                } else if (taskId != null) {
+                    registry.releaseRunning(taskId);
                 }
                 return;
             }
@@ -816,11 +830,9 @@ public class ReindexTaskService {
                         task.taskId, task.snapshot().status());
             }
             // 关停后本实例不再代表该任务持有活动锁：清掉运行标记，否则热重启/测试中永远 busy
-            registry.releaseRunning(task.taskId);
-            task.markLockReleased();
-            if (worker == null || !worker.isAlive()) {
-                releaseLease(task);
-            } else {
+            boolean releaseNow = worker == null || !worker.isAlive();
+            releaseTaskLock(task, false, releaseNow);
+            if (!releaseNow) {
                 // 与终态分支同一裁决：有界等待后 worker 仍存活且未撤销时不强释租约，
                 // 在途收尾须在租约内完成；线程退出后由 worker finally 的 releaseLock 释放
                 // （新实例恢复时拿不到锁会按既有路径登记为待续接、由 resume 补取）。

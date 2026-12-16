@@ -391,9 +391,8 @@ final class ReindexTask implements ReindexListener {
      * 落盘的都是可续接的 {@code interrupted} 快照（failed/aborted/cancelled 不覆盖）。
      */
     private synchronized ReindexTaskView interruptedSnapshot() {
-        int percent = total <= 0 ? 0 : (int) Math.round(processed * 100.0 / total);
         return new ReindexTaskView(taskId, mode, STATUS_INTERRUPTED, total, processed,
-                succeeded, failed, percent, currentDocumentId,
+                succeeded, failed, percent(processed, total), currentDocumentId,
                 Instant.now().toString(), false, cancelRequested, startedAt, null, false, null,
                 revoked, null);
     }
@@ -613,8 +612,9 @@ final class ReindexTask implements ReindexListener {
         if (!terminal) {
             return;
         }
-        if (!suspendedForRestart) {
-            // 关停续接仍需要检查点：挂起期间不得清空已完成集合
+        if (!suspendedForRestart || STATUS_COMPLETED.equals(status)) {
+            // 关停续接仍需要检查点：挂起期间不得清空已完成集合；
+            // completed 终态不可续接（beginResume 只接受 interrupted），检查点不再需要
             completedDocumentIds.clear();
         }
         workers.releaseReferences();
@@ -642,14 +642,26 @@ final class ReindexTask implements ReindexListener {
     }
 
     synchronized ReindexTaskView snapshot() {
-        int percent = total <= 0 ? 0 : (int) Math.round(processed * 100.0 / total);
         String releaseAt = lockReleaseAtMillis <= 0
                 ? null
                 : Instant.ofEpochMilli(lockReleaseAtMillis).toString();
         return new ReindexTaskView(taskId, mode, status, total, processed, succeeded, failed,
-                percent, currentDocumentId, Instant.ofEpochMilli(lastProgressAtMillis).toString(),
+                percent(processed, total), currentDocumentId,
+                Instant.ofEpochMilli(lastProgressAtMillis).toString(),
                 stalled, cancelRequested, startedAt, finishedAt, STATUS_ABORTED.equals(status), error,
                 revoked, releaseAt);
+    }
+
+    /**
+     * 进度百分比（F-9-6）：契约见 {@link ReindexTaskView#percent()}，夹取到 0-100。
+     * 用 long 运算避免大计数溢出；total 非正时为 0。
+     */
+    private static int percent(int processed, int total) {
+        if (total <= 0) {
+            return 0;
+        }
+        long value = Math.round(processed * 100.0 / total);
+        return (int) Math.max(0L, Math.min(100L, value));
     }
 
     /**
