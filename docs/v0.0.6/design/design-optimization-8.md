@@ -89,6 +89,14 @@ WP1 崩溃/并发安全（Important）→ WP2 切分契约（Important）→ WP3
 8. 切分修正 → 签名 r9，一次全量重切。
 9. chunk 元数据 `wikilinks` 从逗号拼接字符串改为字符串数组（与 `links` 一致，数组才是正确形状）：`rag_search` 的 `hit.metadata` 原样返回该字段，客户端必须接受数组；它不参与切分签名，存量片段在下次重切前仍可能是旧字符串形态。
 
+**Task 8 收口阶段补充**（复核补记）：
+
+10. `rag_search` 父块展开命中的元数据：`chunk_type` 改写为 `parent`，并去掉 `chunk_index` / `chunk_count`（此前返回子块元数据配父块文本，客户端可能拿父块 id 当子块去编辑）。
+11. `rag_graph` 的节点/边改为树序输出（与 `rag_chunks` 一致：父块序号 → 同父下父块先于子块 → 子块序号），因此 `rag_graph` 的返回顺序变化，`rag_graph_export` 截断时保留的节点也随之变化。
+12. 目录导入根路径除完全相同的目录外，**嵌套根**与**符号链接别名**同样被拒绝（第 6 条的扩展；两者都会让后一个 label 的文档被 delete-missing 误删）。
+13. SQLite 后端启动时除校验 `backend_meta` 外还校验库内存量向量的实际长度：与配置或 meta 不一致直接启动失败（此前只信 `backend_meta`，异维数据会让检索静默返回空结果）。
+14. 细节语义：`RagSourceTools` 的 `tombstoneCleaned` 在内部墓碑清理失败时返回 `false`（不影响删除结果）；`ReindexTaskService.reloadStateIfUnreadable` 在状态恢复可读后自动续接启动时未能续接的任务；`ReindexTask.beginResume` 拒绝已撤销或已请求取消的任务。
+
 ## 4. 影响面
 
 | 维度 | 影响 |

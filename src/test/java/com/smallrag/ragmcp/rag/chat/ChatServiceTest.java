@@ -33,7 +33,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -704,7 +703,93 @@ class ChatServiceTest {
     }
 
     @Test
-    void snapshotWaitsForPairAndNeverPersistsHalfTurn() throws Exception {
+    void persistenceOfOneSessionDoesNotWaitForAnotherSessionsInFlightCall() throws Exception {
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        CountDownLatch aEntered = new CountDownLatch(1);
+        CountDownLatch releaseA = new CountDownLatch(1);
+        when(chatModel.call(any(Prompt.class))).thenAnswer(invocation -> {
+            Prompt prompt = invocation.getArgument(0);
+            if (promptText(prompt).contains("QUESTION-A")) {
+                aEntered.countDown();
+                releaseA.await(30, TimeUnit.SECONDS);
+                return response("ANSWER-A");
+            }
+            return response("ANSWER-B");
+        });
+
+        ChatService persistent = newPersistentService();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            // A 持 history 锁阻塞在模型调用中（旧实现下 B 的落盘要等这把锁）
+            Future<ChatService.ChatResult> a = pool.submit(
+                    () -> persistent.chat("session-a", "QUESTION-A", 3, null, null));
+            assertThat(aEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+            Future<ChatService.ChatResult> b = pool.submit(
+                    () -> persistent.chat("session-b", "QUESTION-B", 3, null, null));
+            // 有界超时：B 必须在不等待 A 的情况下完成并落盘
+            b.get(2, TimeUnit.SECONDS);
+
+            String stored = Files.readString(sessionFile());
+            assertThat(stored).contains("session-b").contains("QUESTION-B").contains("ANSWER-B");
+
+            releaseA.countDown();
+            a.get(5, TimeUnit.SECONDS);
+        } finally {
+            releaseA.countDown();
+            pool.shutdownNow();
+            assertThat(pool.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    void persistenceDoesNotAcquireHistoryLocks() throws Exception {
+        stubSearch(document("doc-1", "片段"));
+        when(ragService.buildContext(any())).thenReturn("CTX");
+        when(chatModel.call(any(Prompt.class))).thenReturn(response("ANSWER"));
+
+        ChatService persistent = newPersistentService();
+        persistent.chat("held", "QUESTION", 3, null, null);
+        Deque<Message> history = sessionHistory(persistent, "held");
+
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Thread holder = new Thread(() -> {
+            synchronized (history) {
+                locked.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        holder.start();
+        assertThat(locked.await(5, TimeUnit.SECONDS)).isTrue();
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> persist = executor.submit(() -> {
+                try {
+                    persistSessions(persistent);
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            // history 锁被外部持有：持久化只读不可变快照，必须在有界超时内完成
+            persist.get(2, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            holder.join(5_000);
+            executor.shutdownNow();
+        }
+        assertThat(holder.isAlive()).isFalse();
+        assertThat(Files.readString(sessionFile())).contains("QUESTION").contains("ANSWER");
+    }
+
+    @Test
+    void persistenceUsesLastCompleteSnapshotAndNeverAHalfTurn() throws Exception {
         stubSearch(document("doc-1", "片段"));
         when(ragService.buildContext(any())).thenReturn("CTX");
         when(chatModel.call(any(Prompt.class))).thenReturn(response("ANSWER"));
@@ -713,84 +798,15 @@ class ChatServiceTest {
         persistent.chat("pair", "QUESTION", 3, null, null);
         Deque<Message> history = sessionHistory(persistent, "pair");
 
-        Thread snapshotter;
+        // 模拟 appendToHistory 的两步写入中间：只有问句，回答尚未加入
         synchronized (history) {
-            // 模拟 appendToHistory 的两步写入中间：只有问句，回答尚未加入
             history.addLast(new UserMessage("HALF-QUESTION"));
-            snapshotter = new Thread(() -> {
-                try {
-                    persistSessions(persistent);
-                } catch (Exception e) {
-                    throw new IllegalStateException(e);
-                }
-            });
-            snapshotter.start();
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (System.nanoTime() < deadline && snapshotter.getState() != Thread.State.BLOCKED) {
-                Thread.sleep(10);
-            }
-            // 快照必须等这一轮成对写完，而不是看到半轮
-            assertThat(snapshotter.getState())
-                    .as("快照线程应等待会话历史锁").isEqualTo(Thread.State.BLOCKED);
-            history.addLast(new AssistantMessage("HALF-ANSWER"));
         }
-        snapshotter.join(TimeUnit.SECONDS.toMillis(5));
-        assertThat(snapshotter.isAlive()).isFalse();
+        persistSessions(persistent);
 
+        // 快照只在成对写入完成时整体替换，落盘永远是最近一次完整问答
         String stored = Files.readString(sessionFile());
-        assertThat(stored).contains("HALF-QUESTION").contains("HALF-ANSWER");
-    }
-
-    @Test
-    void snapshotDoesNotThrowWhenHistoryMutatesConcurrently() throws Exception {
-        stubSearch(document("doc-1", "片段"));
-        when(ragService.buildContext(any())).thenReturn("CTX");
-        when(chatModel.call(any(Prompt.class))).thenReturn(response("ANSWER"));
-
-        ChatService persistent = newPersistentService();
-        persistent.chat("race", "QUESTION", 3, null, null);
-
-        Deque<Message> history = sessionHistory(persistent, "race");
-        CountDownLatch iterating = new CountDownLatch(1);
-        CountDownLatch mutated = new CountDownLatch(1);
-        // 快照迭代到这条消息时暂停，让测试线程在迭代过程中修改历史
-        history.addFirst(new UserMessage("BLOCK") {
-            @Override
-            public String getText() {
-                iterating.countDown();
-                try {
-                    mutated.await(5, TimeUnit.SECONDS);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-                return "BLOCK";
-            }
-        });
-
-        AtomicReference<Throwable> failure = new AtomicReference<>();
-        Thread snapshotter = new Thread(() -> {
-            try {
-                persistSessions(persistent);
-            } catch (Throwable e) {
-                failure.set(e);
-            }
-        });
-        snapshotter.start();
-        assertThat(iterating.await(5, TimeUnit.SECONDS)).isTrue();
-
-        // 与 appendToHistory 的 trim 相同的并发变更：从头部成对删除并追加新消息。
-        // 迭代器若基于 ArrayDeque（非线程安全），会在已清空的槽位上抛 CME；
-        // 弱一致迭代器（ConcurrentLinkedDeque）允许这种交错且永不抛出。
-        history.removeFirst();
-        history.removeFirst();
-        history.addLast(new UserMessage("CONCURRENT"));
-        mutated.countDown();
-        snapshotter.join(5_000);
-
-        Throwable raced = failure.get();
-        // 反射调用把迭代器异常包在 InvocationTargetException 里：断言真正的根因
-        Throwable cause = raced instanceof java.lang.reflect.InvocationTargetException ? raced.getCause() : raced;
-        assertThat(cause).isNull();
+        assertThat(stored).contains("QUESTION").contains("ANSWER").doesNotContain("HALF-QUESTION");
     }
 
     @SuppressWarnings("unchecked")

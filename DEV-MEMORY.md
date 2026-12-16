@@ -96,7 +96,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - 配置 `rag.chat.*`（env `CHAT_*`）：`enabled`（默认 false）、`base-url`、`api-key`、`model`、`temperature`（默认 0.3）；启用但缺项在 `RagProperties.Chat.validate()` fail-fast，错误只列 env 名。
 - `ChatConfig` 仅在 `rag.chat.enabled=true` 时用官方 OpenAI SDK + 既有 `OpenAiHttpClientBuilderCustomizer` 构建独立 `ChatModel`；`spring.ai.model.chat` 保持 `none`。**无回退**：绝不复用 Embedding 端点或密钥。
 - `ChatService`：`RagService.search` 检索 → `buildContext` 拼上下文 → SystemMessage + 会话历史 + UserMessage → `chatModel.call`；返回 `answer`/`sessionId`/`sources`；无命中直接返回空库提示，不调用模型。
-- 会话：内存 `LinkedHashMap(access-order)`，每会话 10 轮（20 条消息），最多 100 会话 LRU（淘汰跳过使用中会话）；只存原始问答；`sessionId` 缺省时服务端生成并返回；同会话并发以 history 锁串行；空命中不写历史、null 响应回退提示；归档目录可用时每轮问答后把全部会话原子写入 `<archive-dir>/.chat/sessions.json`（临时文件 + 原子替换，启动时加载并套用同样上限），归档禁用 / 不可写时仅内存、**进程重启即失**。第八轮：持久化快照先在 `sessions` 锁内取会话引用、再在各自 history 锁内复制（与成对写入互斥且不成锁环），绝不落盘半轮；加载 / 裁剪统一规范化为 user 开头、user/assistant 交替、末尾不留半轮，同角色相邻只保留后者。
+- 会话：内存 `LinkedHashMap(access-order)`，每会话 10 轮（20 条消息），最多 100 会话 LRU（淘汰跳过使用中会话）；只存原始问答；`sessionId` 缺省时服务端生成并返回；同会话并发以 history 锁串行；空命中不写历史、null 响应回退提示；归档目录可用时每轮问答后把全部会话原子写入 `<archive-dir>/.chat/sessions.json`（临时文件 + 原子替换，启动时加载并套用同样上限），归档禁用 / 不可写时仅内存、**进程重启即失**。第八轮：持久化快照在 history 锁内随成对写入整体替换（`latestSnapshots`，加载时同步填充、淘汰时移除），落盘只读不可变快照 + `sessions` 键序，不等候在途模型调用、也绝不落盘半轮；加载 / 裁剪统一规范化为 user 开头、user/assistant 交替、末尾不留半轮，同角色相邻只保留后者。
 - `ChatCallBreaker`（继承 `ResilientCallBreaker`，配置 `rag.chat.breaker.*`）包住模型调用，打开时抛 `ChatUnavailableException`；会话累计字符上限 `rag.chat.max-history-chars`（默认 20000），单条消息先截断到 4000 字符。
 - MCP `rag_chat`（`RagChatMcpTools`）仅开启时注册：默认 23 工具，开启后 24。
 
@@ -164,7 +164,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - 第七轮已收口：双向量库开关一致性启动校验、`rag_chat` 熔断中文提示、编辑跨度歧义拒绝、归档不可读抛错且不清索引、rebuild 清空后批量失效签名、符号链接源根按真实目录扫描、`SmallRagApplicationTest` 不连真实 Qdrant、切分句界/缩写/撇号/增补平面宽区（签名 r8 一次全量重切）、SQLite schema 版本化与 `heading_path` 表达式索引、Qdrant 分页成环报错与 numeric point id 回退、重建单调时钟/终态重试/关停守卫/ABORTED→failed、空白 question/query 明确拒绝、归档条目语义校验与显式 reload、链接规范化与图歧义告警、标签格式差异不重切、dryRun 不覆盖真实清理报告、空源根保留墓碑。
 - 第八轮残余风险（已更新）：归档目录整体消失时仍按空目录重建索引；重叠回退对“跨越边界的更早重复文本”仍有残余歧义；`rag_graph_export` 仍全量物化建图（大库 OOM 风险，截断只影响输出）；超时旧快照可能晚到覆盖（按更旧检查点幂等续接，已接受）；`SemanticTextChunker` 职责拆分、`RagProperties` 大类拆分与 `DocumentPointsPort` 投影/分页未做（高 churn）；看门狗时序测试仍依赖有界墙钟轮询；看门狗线程同步落盘最多推迟一个后端请求超时（F-9-2 已接受）；SQLite 启动维度校验是一次有界全表扫描（只读 BLOB 长度）；并发 trim 竞态（F-9-7）无确定性用例，修复为守卫式。
 - 残余风险修复 T1 已收口：最低层写入口自门控（`DocumentReindexer.reindex` / `RagRebuildRunner.reindexArchived`，嵌套复用持有租约）；看门狗在 `revoke` 前捕获 worker 引用（`releaseTerminalMemory` 清空引用不再导致提前释放任务锁）；`markMetadata` 缺归档文件时移除摘要并落盘（归档禁用时仍是 no-op）；`readDocument` 区分瞬时 IO（抛错、`loaded` 不置位可重试）与损坏 JSON（跳过）；`doSync` 保存前在 `stateStore` 监视器内合并并发墓碑（`persistState`，已有回归用例）。
-- 残余风险修复 T2 已收口：Chat 会话在归档可用时持久化（`<archive-dir>/.chat/sessions.json`，临时文件 + 原子替换、启动加载、同样上限；第八轮改为先在 `sessions` 监视器内取会话引用、再在各自 history 锁内复制，不成锁环也不落半轮）；Chat 熔断慢调用阈值与 query-breaker 对齐 10s（`application.yml`、`compose.yaml` 与文档一致）。
+- 残余风险修复 T2 已收口：Chat 会话在归档可用时持久化（`<archive-dir>/.chat/sessions.json`，临时文件 + 原子替换、启动加载、同样上限；第八轮改为 history 锁内维护不可变快照、落盘只读快照，不等候在途模型调用也不落半轮）；Chat 熔断慢调用阈值与 query-breaker 对齐 10s（`application.yml`、`compose.yaml` 与文档一致）。
 - 可选 Chat 遗留（已记录）：归档不可用时会话历史仅内存，重启即失；Chat 端点/模型不参与 `ChunkingSignature`（与切分无关）；端点独立无回退，切换 Chat 模型只需改 `CHAT_MODEL` 并重启。
 - 需要多副本时使用 `~/Projects/cloud-rag`。
 - **不做镜像体积优化**：`jlink` 定制运行时、删 `/qdrant/static`、排除 QUIC native 等一律不实施。

@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 
 /**
@@ -99,11 +100,16 @@ public class ChatService {
      * 会话历史：access-order 的 LinkedHashMap，读取即刷新访问顺序；超过上限时
      * 从最久未用端淘汰，但跳过正在模型调用中的会话（见 {@link #evictExcess()}）。
      *
-     * <p>每个会话的 deque 是 {@link ConcurrentLinkedDeque}：持久化快照只在
-     * {@code sessions} 监视器内迭代，而历史写入发生在各会话自己的 history 锁下，
-     * 弱一致迭代允许两者并发且不会抛出 {@code ConcurrentModificationException}。
+     * <p>每个会话的 deque 只在它自己的 history 锁下写入；持久化不读取 deque，
+     * 而是读取追加时在锁内整体替换的不可变快照 {@link #latestSnapshots}。
      */
     private final Map<String, Deque<Message>> sessions = new LinkedHashMap<>(16, 0.75f, true);
+
+    /**
+     * 每会话最近一次完整历史的不可变快照：在 history 锁内随成对写入一起更新
+     * （加载时同步填充、淘汰时移除），持久化只读它，绝不等待正在模型调用中的会话。
+     */
+    private final Map<String, List<StoredMessage>> latestSnapshots = new ConcurrentHashMap<>();
 
     /**
      * 正在模型调用中的会话引用计数：同一会话可能有多线程排队（history 锁串行），
@@ -170,7 +176,7 @@ public class ChatService {
                 messages.add(new UserMessage("参考资料：\n" + context + "\n问题：" + question));
                 ChatResponse response = callBreaker.execute(() -> chatModel.call(new Prompt(messages)));
                 answer = extractAnswer(response);
-                appendToHistory(history, question, answer);
+                appendToHistory(effectiveSessionId, history, question, answer);
             }
         } finally {
             releaseHistory(effectiveSessionId);
@@ -237,20 +243,37 @@ public class ChatService {
                 continue;
             }
             iterator.remove();
+            latestSnapshots.remove(eldest.getKey());
         }
     }
 
     /**
-     * 追加一轮问答并按会话预算淘汰。
+     * 追加一轮问答并按会话预算淘汰，最后在 history 锁内整体替换该会话的持久化快照。
      *
      * <p>字符上限是软上限：至少保留最新一轮（单轮最多 {@code 2 × MAX_MESSAGE_CHARS}），
      * 即使它本身超过 {@code rag.chat.max-history-chars} 也不丢弃，避免刚生成的回答立刻丢失。
      */
-    private void appendToHistory(Deque<Message> history, String question, String answer) {
-        // 成对写入在调用方的 history 锁内完成；快照也取同一把锁，绝不会看到半轮
+    private void appendToHistory(String sessionId, Deque<Message> history, String question, String answer) {
+        // 成对写入在调用方的 history 锁内完成；快照也在同一把锁内更新，绝不会落盘半轮
         history.addLast(new UserMessage(truncate(question)));
         history.addLast(new AssistantMessage(truncate(answer)));
         trim(history, properties.getChat().getMaxHistoryChars());
+        latestSnapshots.put(sessionId, toStoredMessages(history));
+    }
+
+    /**
+     * 把历史转成不可变的可序列化快照：只保留 user / assistant 的角色与原始文本。
+     */
+    private static List<StoredMessage> toStoredMessages(Deque<Message> history) {
+        List<StoredMessage> messages = new ArrayList<>(history.size());
+        for (Message message : history) {
+            String role = message instanceof UserMessage ? "user"
+                    : message instanceof AssistantMessage ? "assistant" : null;
+            if (role != null) {
+                messages.add(new StoredMessage(role, message.getText() == null ? "" : message.getText()));
+            }
+        }
+        return List.copyOf(messages);
     }
 
     /**
@@ -400,6 +423,8 @@ public class ChatService {
             if (!history.isEmpty()) {
                 // 按文件顺序 put：LinkedHashMap 为 access-order，最新会话自然落在队尾
                 sessions.put(entry.getKey(), history);
+                // 快照与 deque 同步填充：否则下一次其他会话落盘会丢掉刚加载的会话
+                latestSnapshots.put(entry.getKey(), toStoredMessages(history));
             }
         }
     }
@@ -421,7 +446,8 @@ public class ChatService {
     }
 
     /**
-     * 保存全部会话：在 sessions 监视器内取快照，锁外写临时文件并原子替换。
+     * 保存全部会话：在 sessions 监视器内按 LRU 顺序收集各会话的不可变快照，
+     * 锁外写临时文件并原子替换。
      *
      * <p>整个快照 + 写入由 {@link #persistLock} 串行化，避免并发会话的快照乱序落盘；
      * 失败只告警，内存中的历史继续可用。LRU 淘汰是整表重写，下一次保存即反映到文件。
@@ -461,30 +487,18 @@ public class ChatService {
     /**
      * 复制一份可序列化快照：只保留角色与原始文本。
      *
-     * <p>先在 sessions 监视器内取出会话引用，锁外再逐个会话在 history 锁内复制：
-     * 与 {@code appendToHistory} 的成对写入互斥，快照永远看不到“有问无答”的半轮。
-     * 不持 sessions 锁等待 history，避免与“持 history 再取 sessions”（releaseHistory）形成环。
+     * <p>只在 sessions 监视器内读取 LRU 键序与 {@link #latestSnapshots}；各会话快照已在
+     * 成对写入的 history 锁内整体替换，因此看不到“有问无答”的半轮，也不会等待其他
+     * 会话正在进行的模型调用。
      */
     private Map<String, List<StoredMessage>> snapshotSessions() {
-        List<Map.Entry<String, Deque<Message>>> entries;
-        synchronized (sessions) {
-            entries = new ArrayList<>(sessions.entrySet());
-        }
         Map<String, List<StoredMessage>> snapshot = new LinkedHashMap<>();
-        for (Map.Entry<String, Deque<Message>> entry : entries) {
-            List<StoredMessage> messages;
-            synchronized (entry.getValue()) {
-                messages = new ArrayList<>(entry.getValue().size());
-                for (Message message : entry.getValue()) {
-                    String role = message instanceof UserMessage ? "user"
-                            : message instanceof AssistantMessage ? "assistant" : null;
-                    if (role != null) {
-                        messages.add(new StoredMessage(role, message.getText() == null ? "" : message.getText()));
-                    }
+        synchronized (sessions) {
+            for (String sessionId : sessions.keySet()) {
+                List<StoredMessage> messages = latestSnapshots.get(sessionId);
+                if (messages != null && !messages.isEmpty()) {
+                    snapshot.put(sessionId, messages);
                 }
-            }
-            if (!messages.isEmpty()) {
-                snapshot.put(entry.getKey(), messages);
             }
         }
         return snapshot;
