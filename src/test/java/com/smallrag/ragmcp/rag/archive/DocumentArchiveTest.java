@@ -329,6 +329,84 @@ class DocumentArchiveTest {
     }
 
     @Test
+    void rejectsNonCanonicalUuidDocumentId() {
+        // F-5-3：UUID.fromString 宽松接受的拼写与 DocumentReindexer/PointIds 的规范口径
+        // 不一致（同 UUID 不同拼写会落到不同归档文件）；归档只接受规范小写形式
+        assertThatThrownBy(() -> archive().save("1-1-1-1-1", "text", Map.of(), "signature"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("非法文档 id");
+        assertThatThrownBy(() -> archive().save(
+                "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", "text", Map.of(), "signature"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("非法文档 id");
+        // find 沿用同一严格判定：非规范拼写一律视为不存在（不读已规范保存的文件）
+        DocumentArchive archive = archive();
+        String documentId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        archive.save(documentId, "原文", Map.of(), "sig");
+        assertThat(archive.find("BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB")).isEmpty();
+    }
+
+    @Test
+    void markIndexedRemovesMissingFileFromSummaryIndex() throws Exception {
+        // F-5-5：与 markMetadata 对齐——文件已消失时陈旧摘要必须移除并落盘，
+        // 否则 listSummaries/TTL 预检会一直看到已消失的文档
+        DocumentArchive archive = archive();
+        String documentId = "dededede-dede-4ede-8ede-dededededede";
+        archive.save(documentId, "原文", Map.of(), "sig-1");
+        archive.flush();
+        Files.deleteIfExists(tempDir.resolve("documents").resolve(documentId + ".json"));
+
+        archive.markIndexed(documentId, "sig-2");
+
+        assertThat(archive.listSummaries()).isEmpty();
+        assertThat(archive().listSummaries()).isEmpty();
+    }
+
+    @Test
+    void invalidateAllSignaturesCoversFilesMissingFromSummaryIndex() throws Exception {
+        // F-5-4：摘要索引漏掉的真实文件（重建时被跳过的损坏文件）也必须被失效，
+        // 否则全量重建清向量后启动自愈会因旧签名跳过它、向量永久缺失
+        DocumentArchive archive = archive();
+        String readableId = "12121212-1212-4212-8212-121212121212";
+        String corruptId = "34343434-3434-4434-8434-343434343434";
+        archive.save(readableId, "第一段原文", Map.of(), "signature-1");
+        archive.save(corruptId, "第二段原文", Map.of(), "signature-1");
+        archive.flush();
+        Files.writeString(tempDir.resolve("documents").resolve(corruptId + ".json"), "{corrupt");
+
+        // 重新打开：指纹变化触发索引重建，损坏文件被静默跳过、摘要里看不到它
+        DocumentArchive reopened = archive();
+        assertThat(reopened.listSummaries())
+                .extracting(ArchivedDocumentSummary::documentId)
+                .containsExactly(readableId);
+
+        // fail-closed：并集遍历发现该文件不可失效即上抛，调用方必须在清空前中止
+        assertThatThrownBy(reopened::invalidateAllSignatures)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining(corruptId);
+    }
+
+    @Test
+    void resetSignatureQuietlyNullsSignatureOnly() throws Exception {
+        // F-3-7：两处调用方共用的归档层实现——只复位签名，原文/元数据保留；null 入参为空操作
+        DocumentArchive archive = archive();
+        String documentId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        archive.save(documentId, "原文", Map.of("source", "handbook"), "signature-1");
+
+        archive.resetSignatureQuietly(archive.find(documentId).orElseThrow());
+        archive.resetSignatureQuietly(null);
+
+        ArchivedDocument reset = archive.find(documentId).orElseThrow();
+        assertThat(reset.chunkSignature()).isNull();
+        assertThat(reset.text()).isEqualTo("原文");
+        assertThat(reset.metadata()).containsEntry("source", "handbook");
+
+        // 复位失败只告警不外抛：save 因原文为空必然被拒时，调用方原始异常不得被覆盖
+        ArchivedDocument blank = new ArchivedDocument(documentId, " ", Map.of(), "signature-1", null);
+        assertThatCode(() -> archive.resetSignatureQuietly(blank)).doesNotThrowAnyException();
+    }
+
+    @Test
     void saveRejectsBlankText() {
         // 空原文写进去后 readDocument 一律拒绝：摘要/列表都看不到，只会留下半文档
         assertThatThrownBy(() -> archive().save(

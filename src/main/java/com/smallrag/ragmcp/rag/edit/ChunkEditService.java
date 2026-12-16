@@ -101,8 +101,10 @@ public class ChunkEditService {
      * 删除 chunk（从归档原文中删除该片段对应的文本段，后整篇重切）。
      *
      * @param pointId      目标 chunk 的 point id
-     * @param confirm      `true` 才继续；否则返回错误说明
+     * @param confirm      `true` 才继续；否则抛 {@link IllegalArgumentException}
      * @param expectedText 防过期快照覆盖：非空时必须与当前 chunk 内容一致
+     * @return 删除回执（文档 id、新片段数、父块数、动作标记 deleted）
+     * @throws IllegalArgumentException confirm 为 false，或参数/expectedText 校验不通过时
      */
     public String deleteChunk(String pointId, boolean confirm, String expectedText) {
         // 廉价参数校验先于门控
@@ -201,8 +203,17 @@ public class ChunkEditService {
                 }
             }
             if (span == null) {
-                throw new IllegalStateException(
-                        "定位 chunk 失败（归档内容与重切结果不一致），请先 rag_update 该文档: docId=" + docId);
+                if (i == targetIndex) {
+                    throw new IllegalStateException(
+                            "定位 chunk 失败（目标块，归档内容与重切结果不一致），请先 rag_update 该文档: docId="
+                                    + docId + ", chunkIndex=" + i);
+                }
+                // F-5-6：前置块定位失败（如纯空白块按定义不可定位、完全落在上一块重叠区内的
+                // 重复块）不得中止编辑——目标块已由 locate 唯一命中，保留最后有效游标继续；
+                // 目标块本身仍须定位成功，未命中时在上方显式失败，不会改错区间
+                log.warn("编辑时前置 chunk 无法定位，跳过并继续定位目标块: docId={}, chunkIndex={}",
+                        docId, i);
+                continue;
             }
             if (i == targetIndex) {
                 spanStart = span[0];

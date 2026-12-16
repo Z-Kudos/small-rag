@@ -220,6 +220,32 @@ class ChunkEditServiceTest {
     }
 
     @Test
+    void editChunkSkipsUnlocatablePrecedingChunkWhenTargetIsUnique() {
+        // F-5-6：前置块为纯空白块（findSpan 按定义无法定位）时不应中止编辑；
+        // 目标块已由 locate 唯一命中，须用最后有效游标继续定位并只替换目标区间
+        ChunkingService stubChunking = mock(ChunkingService.class);
+        when(stubChunking.chunk(anyString(), anyString())).thenReturn(
+                new ChunkingService.ChunkingResult(List.of(
+                        new TextChunk("   ", Map.of("chunk_type", "chunk", "chunk_index", 0)),
+                        new TextChunk("TARGET", Map.of("chunk_type", "chunk", "chunk_index", 1))),
+                        List.of()));
+        ChunkCatalog catalog = catalogOf(List.of(new ChunkSummary("p-target", "TARGET", Map.of(
+                "doc_id", "doc-1",
+                "chunk_type", "chunk",
+                "chunk_index", 1,
+                "chunk_count", 2))));
+        ChunkEditService editing = new ChunkEditService(catalog, archive, ragService, stubChunking,
+                new ObjectMapper(), sourceSyncService, activity);
+        archivedWith("前文 TARGET 后文");
+
+        editing.editChunk("p-target", "NEW", null);
+
+        ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
+        verify(ragService).update(eq("doc-1"), text.capture(), eq(Map.of()));
+        assertThat(text.getValue()).isEqualTo("前文 NEW 后文");
+    }
+
+    @Test
     void deleteChunkOfLastChunkDeletesWholeDocumentAndClearsState() {
         archivedWith("KLMNOP");
 

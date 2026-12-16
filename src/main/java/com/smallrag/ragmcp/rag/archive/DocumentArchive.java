@@ -262,6 +262,10 @@ public class DocumentArchive {
         ensureIndex();
         if (!Files.isRegularFile(path)) {
             log.warn("归档文档不存在，无法更新切分签名: {}", documentId);
+            // F-5-5：与 markMetadata 对齐——文件已消失时陈旧摘要必须移除并落盘，
+            // 否则 listSummaries/TTL 预检会一直看到已消失的文档
+            index.remove(documentId);
+            index.flush();
             return;
         }
         try {
@@ -331,6 +335,8 @@ public class DocumentArchive {
      * 随后由 {@link #markIndexed(String, String)} 写回当前签名。
      *
      * <p>逐篇读-改-写（保留原文、元数据与 {@code updatedAt}），摘要索引只在最后落盘一次。
+     * 遍历摘要与真实文件两者的并集（F-5-4）：摘要索引会静默跳过损坏文件，只遍历
+     * 摘要会漏掉这类文件，清空向量后启动自愈又会因其旧签名跳过它。
      * <b>Fail-closed</b>：任一篇失效失败（归档降级、读写失败、文件缺失）都立即上抛，
      * 调用方必须在不可逆清空向量库之前中止；部分失效是安全的，启动自愈只会多做一次重切。
      * 例外：末尾 {@code index.flush()} 摘要索引落盘失败不抛——只告警并保留脏状态待下次重试，
@@ -344,20 +350,40 @@ public class DocumentArchive {
             throw new IllegalStateException("原始文档归档不可用，无法失效切分签名: " + directory);
         }
         ensureIndex();
-        int invalidated = 0;
+        // 摘要 ∪ 文件：摘要漏掉的文件也要失效；文件侧取规范文件名的 stem（与摘要去重）
+        Set<String> documentIds = new LinkedHashSet<>();
         for (ArchivedDocumentSummary summary : index.summariesSorted()) {
-            String documentId = summary.documentId();
+            documentIds.add(summary.documentId());
+        }
+        for (Path file : documentFiles()) {
+            documentIds.add(documentIdOf(file));
+        }
+        int invalidated = 0;
+        for (String documentId : documentIds) {
             Path path = fileFor(documentId);
             if (!Files.isRegularFile(path)) {
                 throw new IllegalStateException("归档文档不存在，无法失效切分签名: " + documentId);
             }
+            ArchivedDocument current;
             try {
-                updateArchived(path, current -> new ArchivedDocument(
+                current = readDocument(path);
+            } catch (RuntimeException e) {
+                throw new IllegalStateException("失效归档切分签名失败: " + documentId, e);
+            }
+            if (current == null || !documentId.equals(current.documentId())) {
+                // 不可读或内容 id 与文件名不一致：不能按文件名猜身份，fail-closed 上抛
+                throw new IllegalStateException(
+                        "归档文档不可读或内容 id 与文件名不一致，无法失效切分签名: " + documentId);
+            }
+            try {
+                ArchivedDocument updated = new ArchivedDocument(
                         current.documentId(),
                         current.text(),
                         current.metadata(),
                         null,
-                        current.updatedAt()));
+                        current.updatedAt());
+                write(updated);
+                index.put(updated, path);
             } catch (Exception e) {
                 throw new IllegalStateException("失效归档切分签名失败: " + documentId, e);
             }
@@ -366,6 +392,27 @@ public class DocumentArchive {
         index.flush();
         log.info("已失效 {} 篇归档文档的切分签名，启动自愈将重新切分", invalidated);
         return invalidated;
+    }
+
+    /**
+     * 把单篇归档的签名复位为 {@code null}，让启动自动重切按原文重建（F-3-7 统一实现）。
+     *
+     * <p>失败路径可能已经删除了旧向量或留下重复片段：若归档仍保留当前签名，启动自愈会
+     * 误判文档已是最新而永久跳过。复位本身失败只告警，不能覆盖正在传播的原始异常，
+     * 也不能改变删除/重切结果。{@code document} 为 null（归档不可读）时为空操作。
+     *
+     * @param document 已读取的归档文档，可为 null
+     */
+    public synchronized void resetSignatureQuietly(ArchivedDocument document) {
+        if (document == null) {
+            return;
+        }
+        try {
+            save(document.documentId(), document.text(), document.metadata(), null);
+        } catch (RuntimeException e) {
+            log.warn("复位归档签名失败，需手动重建: docId={}, 原因={}",
+                    document.documentId(), e.toString());
+        }
     }
 
     /**
@@ -456,13 +503,13 @@ public class DocumentArchive {
     }
 
     private static boolean isDocumentFile(Path path) {
+        return isValidDocumentId(documentIdOf(path));
+    }
+
+    /** 归档文件路径 → 文件名 stem（去 {@code .json} 后缀）；调用方须先确认是文档文件。 */
+    private static String documentIdOf(Path path) {
         String name = path.getFileName().toString();
-        try {
-            UUID.fromString(name.substring(0, name.length() - ".json".length()));
-            return true;
-        } catch (RuntimeException e) {
-            return false;
-        }
+        return name.substring(0, name.length() - ".json".length());
     }
 
     private ArchivedDocument readDocument(Path path) {
@@ -541,13 +588,19 @@ public class DocumentArchive {
         return directory.resolve(documentId + ".json");
     }
 
+    /**
+     * 严格校验：必须是 {@link UUID#toString()} 的规范小写形态（F-5-3）。
+     *
+     * <p>{@code UUID.fromString} 是宽松解析（{@code 1-1-1-1-1}、大写、缺省字段都成功），
+     * 而 {@code DocumentReindexer.requireDocumentId} / {@code PointIds} 要求解析后能还原为
+     * 同一规范字符串；同一 UUID 的不同拼写落到不同归档文件会造成身份不一致。
+     */
     private static boolean isValidDocumentId(String documentId) {
         if (documentId == null) {
             return false;
         }
         try {
-            UUID.fromString(documentId);
-            return true;
+            return UUID.fromString(documentId).toString().equals(documentId);
         } catch (IllegalArgumentException e) {
             return false;
         }
