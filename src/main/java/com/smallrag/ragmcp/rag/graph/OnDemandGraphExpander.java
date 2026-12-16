@@ -19,7 +19,7 @@ import java.util.function.Supplier;
  * 按需从 catalog 扩展子图：{@link ChunkGraph#expandFromCatalog} 的实现。
  *
  * <p>只向 catalog 查询真正访问到的节点，不预先构建全库图；深度/上限语义与
- * {@link FullGraphExpander} 一致（depth 钳制 0..2，limit 至少 1）。links_to 只顺正向，
+ * 全量图 oracle（测试源集 FullGraphExpander）一致（depth 钳制 0..2，limit 至少 1）。links_to 只顺正向，
  * 不反向遍历（与全量图的无向扩展的唯一差异）。
  *
  * @author zjk
@@ -289,7 +289,7 @@ final class OnDemandGraphExpander {
     }
 
     /**
-     * 补齐已访问节点之间未在 BFS 中走过的边（与 {@link FullGraphExpander} 的诱导子图一致）：
+     * 补齐已访问节点之间未在 BFS 中走过的边（与全量图 oracle 的诱导子图一致）：
      * 只从已缓存的 chunk 摘要推导 document/section/parent 边，不再发起目录查询。
      */
     private static void addFrontierEdges(Set<ChunkGraph.GraphEdge> edges,

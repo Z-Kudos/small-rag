@@ -24,7 +24,7 @@ class ChunkGraphTest {
         List<ChunkSummary> chunks = graphSample();
         ChunkGraph.BuildResult full = ChunkGraph.build(chunks);
 
-        ChunkGraph.BuildResult fromFull = ChunkGraph.expand(full, "doc:docA", 2, 100).orElseThrow();
+        ChunkGraph.BuildResult fromFull = FullGraphExpander.expand(full, "doc:docA", 2, 100).orElseThrow();
         ChunkGraph.BuildResult fromCatalog =
                 ChunkGraph.expandFromCatalog(catalogOf(chunks), "doc:docA", 2, 100).orElseThrow();
 
@@ -45,7 +45,7 @@ class ChunkGraphTest {
                         "/data/notes/a.md", List.of("a.md")));
         ChunkGraph.BuildResult full = ChunkGraph.build(chunks);
 
-        ChunkGraph.BuildResult fromFull = ChunkGraph.expand(full, "doc:docA", 1, 100).orElseThrow();
+        ChunkGraph.BuildResult fromFull = FullGraphExpander.expand(full, "doc:docA", 1, 100).orElseThrow();
         ChunkGraph.BuildResult fromCatalog =
                 ChunkGraph.expandFromCatalog(catalogOf(chunks), "doc:docA", 1, 100).orElseThrow();
 
@@ -95,7 +95,7 @@ class ChunkGraphTest {
         List<ChunkSummary> chunks = graphSample();
         ChunkGraph.BuildResult full = ChunkGraph.build(chunks);
 
-        ChunkGraph.BuildResult fromFull = ChunkGraph.expand(full, "doc:docA", 1, 100).orElseThrow();
+        ChunkGraph.BuildResult fromFull = FullGraphExpander.expand(full, "doc:docA", 1, 100).orElseThrow();
         ChunkGraph.BuildResult fromCatalog =
                 ChunkGraph.expandFromCatalog(catalogOf(chunks), "doc:docA", 1, 100).orElseThrow();
 
@@ -126,7 +126,7 @@ class ChunkGraphTest {
 
         // 以链接目标文档的 chunk 为种子：只有全量 expand 的无向邻接能反向到达链接源 chunk
         ChunkGraph.BuildResult fromFull =
-                ChunkGraph.expand(full, "chunk:" + docBChunk, 2, 100).orElseThrow();
+                FullGraphExpander.expand(full, "chunk:" + docBChunk, 2, 100).orElseThrow();
         ChunkGraph.BuildResult fromCatalog =
                 ChunkGraph.expandFromCatalog(catalogOf(chunks), "chunk:" + docBChunk, 2, 100).orElseThrow();
 

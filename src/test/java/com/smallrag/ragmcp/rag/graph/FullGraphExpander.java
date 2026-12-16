@@ -10,10 +10,11 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * 全量图上的无向子图扩展：{@link ChunkGraph#expand} 的实现。
+ * 测试 oracle：全量图上的无向子图扩展（仅供等价性测试，生产路径走按需扩展）。
  *
  * <p>所有边（含 links_to）都按无向邻接；按需路径
  * {@link OnDemandGraphExpander} 的 links_to 只顺正向，两者除该差异外等价。
+ * 本类位于测试源集：它没有生产调用方，留在 main 只会与按需实现形成双维护。
  *
  * @author zjk
  */
@@ -31,7 +32,7 @@ final class FullGraphExpander {
         for (ChunkGraph.GraphNode node : fullNodes) {
             byId.put(node.id(), node);
         }
-        String start = ChunkGraph.resolveSeed(full, seed);
+        String start = resolveSeed(full, seed);
         if (start == null || !byId.containsKey(start)) {
             return Optional.empty();
         }
@@ -66,5 +67,48 @@ final class FullGraphExpander {
         // warnings 只保留访问到 chunk 的（格式 links_ambiguous: chunk=<id> ...），无关文档的不带出
         List<String> warnings = ChunkGraph.filterWarnings(full.warnings(), visited);
         return Optional.of(new ChunkGraph.BuildResult(nodes, edges, warnings));
+    }
+
+    /**
+     * 按 seed 字符串解析出节点 id；找不到返回 null。
+     *
+     * <p>随 oracle 一起位于测试源集（原 {@code ChunkGraph.resolveSeed}，生产代码无调用方）。
+     */
+    static String resolveSeed(ChunkGraph.BuildResult full, String seed) {
+        if (seed == null || seed.isBlank()) {
+            return null;
+        }
+        String trimmed = seed.strip();
+        // doc:<uuid> | chunk:<pointId> | section|<...>
+        if (trimmed.startsWith("doc:")) {
+            return ChunkGraph.DOCUMENT_PREFIX + trimmed.substring("doc:".length());
+        }
+        if (trimmed.startsWith("chunk:")) {
+            return trimmed.substring("chunk:".length());
+        }
+        if (trimmed.startsWith(ChunkGraph.SECTION_PREFIX)) {
+            return trimmed;
+        }
+        // 先看是否为已知 chunk id / document id
+        for (ChunkGraph.GraphNode node : full.nodes()) {
+            if (node.id().equals(trimmed)) {
+                return node.id();
+            }
+        }
+        // 裸 UUID 尝试 document / chunk 两种
+        if (full.nodes().stream().anyMatch(n -> n.id().equals(ChunkGraph.DOCUMENT_PREFIX + trimmed))) {
+            return ChunkGraph.DOCUMENT_PREFIX + trimmed;
+        }
+        // heading_path 模糊匹配 section 节点（含 " > "）；多文档同名标题时返回 null（不猜）
+        List<String> sections = full.nodes().stream()
+                .filter(node -> "section".equals(node.type())
+                        && node.id().endsWith("|" + trimmed))
+                .map(ChunkGraph.GraphNode::id)
+                .distinct()
+                .toList();
+        if (sections.size() > 1) {
+            return null;
+        }
+        return sections.isEmpty() ? null : sections.get(0);
     }
 }

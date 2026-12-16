@@ -23,12 +23,12 @@ class FullGraphExpanderTest {
     void resolveSeedFindsDocumentChunkAndSection() {
         ChunkGraph.BuildResult result = ChunkGraphBuilder.build(graphSample());
 
-        assertThat(ChunkGraph.resolveSeed(result, "docA")).isEqualTo("document:docA");
-        assertThat(ChunkGraph.resolveSeed(result, "doc:docA")).isEqualTo("document:docA");
-        assertThat(ChunkGraph.resolveSeed(result, "指南 > 使用"))
+        assertThat(FullGraphExpander.resolveSeed(result, "docA")).isEqualTo("document:docA");
+        assertThat(FullGraphExpander.resolveSeed(result, "doc:docA")).isEqualTo("document:docA");
+        assertThat(FullGraphExpander.resolveSeed(result, "指南 > 使用"))
                 .isEqualTo("section|docA|指南 > 使用");
         // docA/docB 均有“指南 > 安装”：多文档同名标题不猜，返回 null（与 catalog 路径告警一致）
-        assertThat(ChunkGraph.resolveSeed(result, "指南 > 安装")).isNull();
+        assertThat(FullGraphExpander.resolveSeed(result, "指南 > 安装")).isNull();
         Optional<ChunkGraph.BuildResult> expanded = FullGraphExpander.expand(result, "docA", 1, 100);
         assertThat(expanded).isPresent();
         assertThat(expanded.get().nodes()).hasSizeGreaterThan(1);
@@ -58,7 +58,7 @@ class FullGraphExpanderTest {
                 new com.smallrag.ragmcp.rag.vectorstore.ChunkSummary(UUID.randomUUID().toString(),
                         "正文片段", metadata)));
 
-        assertThat(ChunkGraph.resolveSeed(result, "指南 > 安装"))
+        assertThat(FullGraphExpander.resolveSeed(result, "指南 > 安装"))
                 .isEqualTo("section|docA|指南 > 安装");
     }
 

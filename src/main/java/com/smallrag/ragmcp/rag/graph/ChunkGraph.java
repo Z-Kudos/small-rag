@@ -29,10 +29,10 @@ import java.util.Set;
  * </ul>
  *
  * <p>本类是公开门面与图模型：全量建图与检索命中图在 {@link ChunkGraphBuilder}，
- * 全量图扩展在 {@link FullGraphExpander}，按需扩展在 {@link OnDemandGraphExpander}。
+ * 按需扩展在 {@link OnDemandGraphExpander}；全量无向扩展仅作为等价性 oracle 存在于
+ * 测试源集（FullGraphExpander），没有生产调用方。
  * 节点/边工厂、metadata 解析与告警过滤等跨实现复用的辅助方法留在本类；
- * {@link #truncateForExport} 与 {@link #resolveSeed} 是纯查询辅助，不依赖建图/扩展实现，
- * 因此也保留在门面。
+ * {@link #truncateForExport} 是纯查询辅助，不依赖建图/扩展实现，因此保留在门面。
  *
  * @author zjk
  */
@@ -91,23 +91,9 @@ public final class ChunkGraph {
     }
 
     /**
-     * 从 seed 出发扩展至多 depth 跳（无向邻接扩展），最多 maxNodes 个节点。
-     *
-     * <p><b>所有边都按无向邻接</b>：{@code contains} / {@code section} / {@code parent_of}
-     * 与 {@code links_to} 一视同仁，因此可以从链接目标文档反查到链接源 chunk。
-     * 按需路径 {@link #expandFromCatalog} 的 {@code links_to} 只顺正向（见其 Javadoc），
-     * 两者除“反向 links_to”外等价。
-     *
-     * @return 子图；seed 找不到时返回 empty
-     */
-    public static Optional<BuildResult> expand(BuildResult full, String seed, int depth, int maxNodes) {
-        return FullGraphExpander.expand(full, seed, depth, maxNodes);
-    }
-
-    /**
      * 按需从 seed 出发 BFS 扩展子图：只向 catalog 查询真正访问到的节点，
-     * 不预先构建全库图（与 {@link #expand} 的深度/上限语义一致：depth 钳制 0..2，
-     * limit 至少 1）。
+     * 不预先构建全库图（深度/上限语义：depth 钳制 0..2，limit 至少 1；
+     * 与测试 oracle 全量无向扩展除反向 links_to 外一致）。
      *
      * <p>种子形式：
      * <ul>
@@ -123,9 +109,9 @@ public final class ChunkGraph {
      * 父块 chunk → 子块（{@link ChunkCatalog#findByParentId}）；文档 → 其 chunk；
      * 章节 → 同标题路径的 chunk；links_to → 目标文档节点。
      *
-     * <p><b>links_to 只顺正向</b>（链接源 chunk → 目标文档），不反向遍历。这与
-     * {@link #expand} 的“所有边无向”不同：以链接目标为种子时，{@code expand} 能经反向
-     * links_to 到达链接源 chunk，本方法不能；除此之外两者的深度/上限与诱导子图一致。
+     * <p><b>links_to 只顺正向</b>（链接源 chunk → 目标文档），不反向遍历。这与全量图
+     * oracle 的“所有边无向”不同：以链接目标为种子时，oracle 能经反向 links_to 到达
+     * 链接源 chunk，本方法不能；除此之外两者的深度/上限与诱导子图一致。
      *
      * <p><b>残余全量扫描</b>：仅当访问到带 {@code links} 的 chunk 时，才懒构建一次
      * {@code source_path→docId} 索引（调用 {@code catalog.listChunks(null)} 全量枚举元数据，
@@ -193,50 +179,6 @@ public final class ChunkGraph {
                 .filter(edge -> selected.contains(edge.from()) && selected.contains(edge.to()))
                 .toList();
         return new BuildResult(nodes, edges, full.warnings());
-    }
-
-    /**
-     * 按 seed 字符串解析出节点 id；找不到返回 null。
-     *
-     * <p>纯查询辅助（不依赖建图/扩展实现），保留在门面；{@link FullGraphExpander} 直接复用。
-     */
-    public static String resolveSeed(BuildResult full, String seed) {
-        if (seed == null || seed.isBlank()) {
-            return null;
-        }
-        String trimmed = seed.strip();
-        // doc:<uuid> | chunk:<pointId> | section|<...>
-        if (trimmed.startsWith("doc:")) {
-            return DOCUMENT_PREFIX + trimmed.substring("doc:".length());
-        }
-        if (trimmed.startsWith("chunk:")) {
-            return trimmed.substring("chunk:".length());
-        }
-        if (trimmed.startsWith(SECTION_PREFIX)) {
-            return trimmed;
-        }
-        // 先看是否为已知 chunk id / document id
-        for (GraphNode node : full.nodes()) {
-            if (node.id().equals(trimmed)) {
-                return node.id();
-            }
-        }
-        // 裸 UUID 尝试 document / chunk 两种
-        if (full.nodes().stream().anyMatch(n -> n.id().equals(DOCUMENT_PREFIX + trimmed))) {
-            return DOCUMENT_PREFIX + trimmed;
-        }
-        // heading_path 模糊匹配 section 节点（含 " > "）；section id 以 "|" 分隔各段。
-        // 多文档同名标题时返回 null（不猜）：catalog 路径对同一输入会记 heading_ambiguous
-        List<String> sections = full.nodes().stream()
-                .filter(node -> "section".equals(node.type())
-                        && node.id().endsWith("|" + trimmed))
-                .map(GraphNode::id)
-                .distinct()
-                .toList();
-        if (sections.size() > 1) {
-            return null;
-        }
-        return sections.isEmpty() ? null : sections.get(0);
     }
 
     static GraphNode chunkDocumentNode(String docId, Map<String, Object> metadata) {
