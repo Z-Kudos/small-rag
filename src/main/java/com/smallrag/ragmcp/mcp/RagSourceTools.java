@@ -72,7 +72,9 @@ public class RagSourceTools {
      *
      * <p>归档删除失败时服务层会复位切分签名，文档在下次启动重新入库（恢复向量）；
      * 回执中的 {@code deleted} 仅在归档删除成功（或无需删除）时为 true。
-     * 墓碑清理失败不影响删除结果，只以 {@code tombstoneCleaned=false} 告警。
+     * 删除后记录目录导入墓碑（源文件不变时不再自动重新导入）；记录失败不影响删除结果，
+     * 只以 {@code tombstoneCleaned=false} 告警——该字段为既有契约名，
+     * {@code tombstoneCleaned=true} 表示墓碑已记录（或不需要墓碑），并非墓碑被清除。
      *
      * <p>不设 {@code confirm} 门：documentId 是精确且不可猜测的 UUID，重复删除幂等
      * （{@code documentExisted=false}），新增必填参数还会破坏已发布的工具契约；
@@ -96,22 +98,27 @@ public class RagSourceTools {
             data.put("deleted", result.archiveStatus() != RagService.ArchiveStatus.FAILED);
             data.put("documentExisted", result.documentExisted());
             data.put("archiveStatus", archiveStatus(result.archiveStatus()));
-            data.put("tombstoneCleaned", clearTombstone(documentId));
+            data.put("tombstoneCleaned", recordTombstone(documentId));
             return objectMapper.writeValueAsString(data);
         });
     }
 
     /**
-     * 清理目录导入墓碑；失败只记日志并返回 false，不覆盖已完成的删除回执。
+     * 记录目录导入墓碑（删除后源文件内容不变时不再自动重新导入）；失败只记日志并返回 false，
+     * 不覆盖已完成的删除回执。
      *
      * <p>服务内部失败（状态文件不可写、找不到源文件）通过返回值上报，
      * 不再被服务自己吞掉后误报 {@code tombstoneCleaned=true}。
+     * 方法名为 record 而非 clear：被调方从增量状态移除文档并写入墓碑，true 表示
+     * 墓碑已写入或无需墓碑（目录导入未启用时）。
+     *
+     * @return 墓碑已记录（或无需墓碑）时为 true
      */
-    private boolean clearTombstone(String documentId) {
+    private boolean recordTombstone(String documentId) {
         try {
             return sourceSyncService.removeFromState(documentId);
         } catch (RuntimeException e) {
-            log.warn("删除文档后清理目录导入墓碑失败: docId={}, 原因={}", documentId, e.toString());
+            log.warn("删除文档后记录目录导入墓碑失败: docId={}, 原因={}", documentId, e.toString());
             return false;
         }
     }

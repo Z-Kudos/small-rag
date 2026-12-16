@@ -1,5 +1,6 @@
 package com.smallrag.ragmcp.mcp;
 
+import com.smallrag.ragmcp.rag.chunking.TextTruncation;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
@@ -44,15 +45,15 @@ class McpToolSupportTest {
     @Test
     void snippetNeverSplitsSurrogatePairAndRejectsNonPositiveLength() {
         // 20 个 emoji（40 个 char）截到 5：第 5 个 char 是高代理项，必须回退一位
-        assertThat(McpToolSupport.snippet("😀".repeat(20), 5)).isEqualTo("😀😀…");
+        assertThat(TextTruncation.snippet("😀".repeat(20), 5)).isEqualTo("😀😀…");
         // 混合文本：截断点恰好落在代理对之后，前缀仍是完整码点
-        assertThat(McpToolSupport.snippet("😀".repeat(3) + "abcdef", 4)).isEqualTo("😀😀…");
-        assertThat(McpToolSupport.snippet("a   b\n\tc", 10)).isEqualTo("a b c");
-        assertThat(McpToolSupport.snippet("abc", 2)).isEqualTo("ab…");
-        assertThat(McpToolSupport.snippet("abc", 3)).isEqualTo("abc");
-        assertThat(McpToolSupport.snippet("😀".repeat(20), 0)).isEmpty();
-        assertThat(McpToolSupport.snippet("😀".repeat(20), -1)).isEmpty();
-        assertThat(McpToolSupport.snippet(null, 10)).isEmpty();
+        assertThat(TextTruncation.snippet("😀".repeat(3) + "abcdef", 4)).isEqualTo("😀😀…");
+        assertThat(TextTruncation.snippet("a   b\n\tc", 10)).isEqualTo("a b c");
+        assertThat(TextTruncation.snippet("abc", 2)).isEqualTo("ab…");
+        assertThat(TextTruncation.snippet("abc", 3)).isEqualTo("abc");
+        assertThat(TextTruncation.snippet("😀".repeat(20), 0)).isEmpty();
+        assertThat(TextTruncation.snippet("😀".repeat(20), -1)).isEmpty();
+        assertThat(TextTruncation.snippet(null, 10)).isEmpty();
     }
 
     @Test
@@ -70,9 +71,9 @@ class McpToolSupportTest {
     @Test
     void snippetNormalizesBeforeTruncating() {
         // 前段大量空白：先按 maxChars*2 截断会得到空串并静默丢掉 hello
-        assertThat(McpToolSupport.snippet(" ".repeat(100) + "hello", 10)).isEqualTo("hello");
+        assertThat(TextTruncation.snippet(" ".repeat(100) + "hello", 10)).isEqualTo("hello");
         // 归一化后只剩 2 个 char（一个代理对），maxChars=3 不触发截断：
         // 此用例锁定“先归一化再去空白”不会把代理对切成孤立代理项
-        assertThat(McpToolSupport.snippet("     😀", 3)).isEqualTo("😀");
+        assertThat(TextTruncation.snippet("     😀", 3)).isEqualTo("😀");
     }
 }

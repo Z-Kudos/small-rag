@@ -2,7 +2,6 @@ package com.smallrag.ragmcp.mcp;
 
 import com.smallrag.ragmcp.rag.Exceptions;
 import com.smallrag.ragmcp.rag.RagService;
-import com.smallrag.ragmcp.rag.chunking.TextTruncation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.ObjectMapper;
@@ -12,7 +11,7 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 /**
- * MCP 工具类共享的异常收敛与文本截断助手。
+ * MCP 工具类共享的异常收敛助手（文本截断直接调用 chunking 包的 TextTruncation，不在此转发）。
  *
  * <p>各工具类（{@code RagRetrievalTools}、{@code RagTaskTools}、{@code RagSourceTools}、
  * {@code RagGraphTools}、{@code TagMcpTools}、{@code RetentionMcpTools}、
@@ -98,20 +97,5 @@ final class McpToolSupport {
         data.put("chunkCount", result.chunkCount());
         data.put("parentCount", result.parentCount());
         return objectMapper.writeValueAsString(data);
-    }
-
-    /**
-     * 截取文本摘要：先归一化空白再截断，超长时追加省略号。
-     *
-     * <p>语义与边界统一由 {@link TextTruncation#snippet} 维护，此处只保留 MCP 的调用入口。
-     *
-     * @param text     原文，可为 null
-     * @param maxChars 截断前的最大长度（UTF-16 单元）；{@code <= 0} 返回空串
-     * @return 摘要；发生截断时长度不超过 {@code maxChars + 1}（含省略号），
-     *         代理对边界回退时为 {@code maxChars}，因此按“结果不超过 maxChars”
-     *         做预算的调用方需自行留余量
-     */
-    static String snippet(String text, int maxChars) {
-        return TextTruncation.snippet(text, maxChars);
     }
 }

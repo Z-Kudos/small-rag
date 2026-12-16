@@ -3,6 +3,7 @@ package com.smallrag.ragmcp.mcp;
 import com.smallrag.ragmcp.rag.Exceptions;
 import com.smallrag.ragmcp.rag.QueryUnavailableException;
 import com.smallrag.ragmcp.rag.RagService;
+import com.smallrag.ragmcp.rag.chunking.TextTruncation;
 import com.smallrag.ragmcp.rag.edit.ChunkEditService;
 import com.smallrag.ragmcp.rag.graph.ChunkGraph;
 import com.smallrag.ragmcp.rag.vectorstore.ChunkCatalog;
@@ -171,7 +172,7 @@ public class RagRetrievalTools {
                 item.put("parentIndex", chunk.metadata().get("parent_index"));
                 item.put("chunkIndex", chunk.metadata().get("chunk_index"));
                 item.put("headingPath", stringField(chunk.metadata(), "heading_path"));
-                item.put("text", McpToolSupport.snippet(chunk.text(), CHUNK_SNIPPET_CHARS));
+                item.put("text", TextTruncation.snippet(chunk.text(), CHUNK_SNIPPET_CHARS));
                 item.put("links", chunk.metadata().get("links"));
                 items.add(item);
             }
