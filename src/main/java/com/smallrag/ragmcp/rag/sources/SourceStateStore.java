@@ -13,6 +13,8 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -39,7 +41,8 @@ public class SourceStateStore {
      * @param size           文件字节数
      * @param modifiedMillis 文件 mtime（毫秒）
      * @param sha256         文件内容 SHA-256（十六进制）
-     * @param indexedAt      最近一次成功导入时间（ISO-8601）
+     * @param indexedAt      最近一次状态刷新时间（ISO-8601；正常导入为导入时间，
+     *                       从归档重建时取归档 updatedAt）
      */
     public record FileState(
             String documentId,
@@ -124,8 +127,14 @@ public class SourceStateStore {
     public record State(Map<String, FileState> files, Map<String, IgnoredFile> ignored) {
 
         public State {
-            files = files == null ? Map.of() : Map.copyOf(files);
-            ignored = ignored == null ? Map.of() : Map.copyOf(ignored);
+            // F-10-9：保序包装而非 Map.copyOf（后者丢弃插入顺序，状态文件键序随内容哈希变化）。
+            // 只读视图语义不变，只是落盘与跨重启 diff 稳定。
+            files = files == null
+                    ? Map.of()
+                    : Collections.unmodifiableMap(new LinkedHashMap<>(files));
+            ignored = ignored == null
+                    ? Map.of()
+                    : Collections.unmodifiableMap(new LinkedHashMap<>(ignored));
         }
 
         public State(Map<String, FileState> files) {

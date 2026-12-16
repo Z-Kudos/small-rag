@@ -153,6 +153,30 @@ class SourceSyncServiceTest {
     }
 
     @Test
+    void forceSyncDoesNotResurrectTombstonedFile() throws Exception {
+        Path file = write(notes, "a.md", "AAA");
+        assertThat(service.sync(false).indexed()).isEqualTo(1);
+        String documentId = SourceSyncService.documentIdFor("notes", "a.md");
+        service.removeFromState(documentId);
+
+        // F-10-2 裁决：force 的契约是忽略指纹、绕过单轮上限，不是撤销删除；
+        // 内容不变时墓碑必须压过 force（否则手动删除的文档被静默复活）
+        SourceSyncService.Summary forced = service.sync(true);
+        assertThat(forced.indexed()).isZero();
+        assertThat(forced.updated()).isZero();
+        verify(ragService, times(1)).upsert(anyString(), anyString(), anyMap());
+        assertThat(new SourceStateStore(objectMapper, properties).load().state().ignored())
+                .containsKey("notes::a.md");
+
+        // 内容真正变化才清墓碑重新导入（ragService 是 mock、归档未写入，故计为新增）
+        Files.writeString(file, "changed", StandardCharsets.UTF_8);
+        Files.setLastModifiedTime(file, FileTime.fromMillis(
+                Files.getLastModifiedTime(file).toMillis() + 2_000));
+        assertThat(service.sync(false).indexed()).isEqualTo(1);
+        verify(ragService, times(2)).upsert(anyString(), anyString(), anyMap());
+    }
+
+    @Test
     void deleteMissingOnlyRemovesFilesUnderScannedRoots() throws Exception {
         write(notes, "a.md", "AAA");
         write(notes, "b.md", "BBB");
@@ -751,7 +775,7 @@ class SourceSyncServiceTest {
         SourceSyncService noStateService = new SourceSyncService(ragService,
                 new DocumentArchive(objectMapper, properties), properties, store, guard);
 
-        // 源目录无匹配文件：只告警，不写状态、不抛异常（手动删除仍成功）
+        // 源目录无匹配文件：属于“非目录导入文档”，只记 debug，不写状态、不抛异常（手动删除仍成功）
         org.assertj.core.api.Assertions.assertThatCode(() -> noStateService.removeFromState(
                 java.util.UUID.randomUUID().toString())).doesNotThrowAnyException();
 
@@ -838,7 +862,10 @@ class SourceSyncServiceTest {
         assertThat(service.syncAsync(false).accepted()).isTrue();
         assertThat(upsertEntered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
         // 扫描运行中请求 force：已在运行则排队补扫，force 升级不得在补扫调度时丢失
-        service.syncAsync(true);
+        SourceSyncService.Accepted busy = service.syncAsync(true);
+        // F-10-6：未受理回执须说明“已登记为补扫”，而不是笼统的已在运行
+        assertThat(busy.accepted()).isFalse();
+        assertThat(busy.message()).contains("补扫");
         releaseUpsert.countDown();
 
         awaitLastRun(5);
@@ -938,6 +965,24 @@ class SourceSyncServiceTest {
     }
 
     @Test
+    void unchangedSyncDoesNotRewriteStateFile() throws Exception {
+        write(notes, "a.md", "AAA");
+        service.sync(false);
+        SourceStateStore store =
+                org.mockito.Mockito.spy(new SourceStateStore(objectMapper, properties));
+        SourceSyncService quiet = new SourceSyncService(ragService,
+                new DocumentArchive(objectMapper, properties), properties, store, guard);
+        try {
+            // F-10-9：本轮无任何状态变化，合并结果与磁盘最新一致，不得再做整份 fsync 重写
+            quiet.sync(false);
+        } finally {
+            quiet.shutdown();
+        }
+
+        verify(store, never()).save(any());
+    }
+
+    @Test
     void tombstoneWrittenDuringSyncIsNotClobberedBySnapshotSave() throws Exception {
         write(notes, "a.md", "AAA");
         service.sync(false);
@@ -955,6 +1000,9 @@ class SourceSyncServiceTest {
         SourceSyncService racing = new SourceSyncService(ragService,
                 new DocumentArchive(objectMapper, properties), properties, store, guard);
         try {
+            // 本轮另有新文件导入：合并结果与磁盘最新状态不同，必须落盘。
+            // （若本轮毫无变化，F-10-9 的“等价不重写”会跳过保存，本用例就失去判别对象）
+            write(notes, "b.md", "BBB");
             racing.sync(false);
         } finally {
             racing.shutdown();
@@ -966,6 +1014,7 @@ class SourceSyncServiceTest {
         // 整轮扫描期间的墓碑不得被开始时的旧快照覆盖
         assertThat(saved.getValue().ignored()).containsKey("notes::a.md");
         assertThat(saved.getValue().files()).doesNotContainKey("notes::a.md");
+        assertThat(saved.getValue().files()).containsKey("notes::b.md");
     }
 
     @Test
@@ -980,6 +1029,8 @@ class SourceSyncServiceTest {
             SourceSyncService.Accepted accepted = rejected.syncAsync(false);
 
             assertThat(accepted.accepted()).isFalse();
+            // F-10-6：调度器关闭与“已在运行/排队”不得共用文案
+            assertThat(accepted.message()).contains("调度器已关闭");
             // 调度失败时状态不得显示一个从未运行的触发
             assertThat(rejected.status().lastTrigger()).isNull();
         } finally {

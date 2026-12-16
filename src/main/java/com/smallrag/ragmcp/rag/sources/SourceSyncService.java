@@ -57,8 +57,8 @@ import java.util.concurrent.TimeUnit;
  *   <li>定时扫描（{@code scan-interval-seconds}，{@code <= 0} 关闭）；</li>
  *   <li>文件系统 watcher（{@code watch-enabled}，带防抖）；</li>
  *   <li>MCP {@code rag_sync_sources} 异步触发，{@code rag_sync_status} 轮询；</li>
- *   <li>{@code max-files-per-scan} 限制单轮工作量（{@code force=true} 的手动全量同步同时忽略
- *       指纹与单轮上限）；{@code max-file-bytes} 始终生效。</li>
+ *   <li>{@code max-files-per-scan} 限制单轮工作量（只计成功导入的篇数，跳过与失败不占额度；
+ *       {@code force=true} 的手动全量同步同时忽略指纹与单轮上限）；{@code max-file-bytes} 始终生效。</li>
  * </ul>
  *
  * <p>增量判断：先比 mtime + size，再比 SHA-256；只有内容变化才重新切分。
@@ -243,9 +243,18 @@ public class SourceSyncService {
             throw new IllegalStateException("原始文档归档不可用，无法执行目录导入");
         }
         String runId = UUID.randomUUID().toString();
-        if (!scheduleScan("手动", force)) {
-            log.info("目录导入未受理: runId={}, force={}", runId, force);
-            return new Accepted(false, runId, "目录导入已在运行或排队，请稍后用 rag_sync_status 查询");
+        ScheduleResult scheduled = scheduleScan("手动", force);
+        if (scheduled != ScheduleResult.QUEUED) {
+            log.info("目录导入未受理: runId={}, force={}, result={}", runId, force, scheduled);
+            String message = scheduled == ScheduleResult.BUSY
+                    ? "目录导入已在运行或排队，本次触发已登记为补扫，请稍后用 rag_sync_status 查询"
+                    : "目录导入调度器已关闭（服务正在关停），本次触发未受理";
+            return new Accepted(false, runId, message);
+        }
+        // 新受理的手动触发拥有自己的重试预算：否则长期持锁后的第二次手动触发
+        // 虽回 accepted=true，却会因上一次的 retryAttempts 用尽而不再重排（F-10-6）
+        synchronized (runLock) {
+            retryAttempts = 0;
         }
         log.info("目录导入已受理: runId={}, force={}", runId, force);
         return new Accepted(true, runId, "已提交，请用 rag_sync_status 查询进度");
@@ -259,7 +268,7 @@ public class SourceSyncService {
      *
      * @param documentId 文档 id
      * @return 墓碑已写入（或无需墓碑、含此前已写入墓碑的重复删除）时为 true；
-     *         状态不可写、找不到源文件等失败为 false，调用方据此如实填写回执而不是假定成功
+     *         状态不可写等真实失败为 false，调用方据此如实填写回执而不是假定成功
      */
     public boolean removeFromState(String documentId) {
         if (documentId == null || documentId.isBlank()) {
@@ -306,9 +315,12 @@ public class SourceSyncService {
                             log.debug("文档墓碑已存在（重复删除），保持不变: docId={}", documentId);
                             return true;
                         }
-                        // 没有对应文件条目就无法写墓碑：下一轮可能被重新导入，至少留下可排查的告警
-                        log.warn("状态中找不到该文档，无法留下墓碑: docId={}", documentId);
-                        return false;
+                        // F-10-8：状态中没有该文档（常见于 rag_ingest 等非目录导入文档）：
+                        // 没有源文件条目就无需墓碑。此前每篇都打 WARN，掩盖真实失败。
+                        // 残余：条目意外丢失与“从未纳入目录导入”在状态里不可区分（反查需全量扫描），
+                        // 此路径回 true；下一轮若源文件仍在会重新导入，属于可接受的幂等恢复。
+                        log.debug("文档不在目录导入状态中，无需墓碑: docId={}", documentId);
+                        return true;
                     }
                     files.remove(matchedKey);
                     ignored.put(matchedKey, new SourceStateStore.IgnoredFile(
@@ -331,9 +343,9 @@ public class SourceSyncService {
 
     /**
      * 状态文件缺失时的墓碑：扫描已配置源根，按 {@link #documentIdFor} 反查文档对应的源文件，
-     * 命中即以其当前指纹写入新状态；找不到只告警（不阻断手动删除）。
+     * 命中即以其当前指纹写入新状态；找不到视为该文档不属于目录导入，只记 debug。
      *
-     * @return 墓碑是否已写入
+     * @return 墓碑已写入或无需墓碑为 true；读取/写入失败为 false
      */
     private boolean removeFromStateWithoutState(String documentId) {
         RagProperties.Sources sources = properties.getSources();
@@ -386,9 +398,9 @@ public class SourceSyncService {
                 return false;
             }
         }
-        log.warn("目录导入状态缺失，未在已配置源目录中找到文档对应的源文件，无法留下墓碑: docId={}",
+        log.debug("目录导入状态缺失，未在已配置源目录中找到文档对应的源文件，无需墓碑: docId={}",
                 documentId);
-        return false;
+        return true;
     }
 
     /**
@@ -427,11 +439,19 @@ public class SourceSyncService {
         watcher.close();
     }
 
-    private boolean scheduleScan(String trigger) {
+    /**
+     * 调度结果（F-10-6）：受理、已在运行/排队（本次触发登记为补扫）与调度器已关闭
+     * 必须可区分，回执文案不能把三者混为一谈。
+     */
+    private enum ScheduleResult {
+        QUEUED, BUSY, REJECTED
+    }
+
+    private ScheduleResult scheduleScan(String trigger) {
         return scheduleScan(trigger, false);
     }
 
-    private boolean scheduleScan(String trigger, boolean force) {
+    private ScheduleResult scheduleScan(String trigger, boolean force) {
         synchronized (runLock) {
             if (running || queued) {
                 pendingScan = true;
@@ -439,7 +459,7 @@ public class SourceSyncService {
                     pendingForce = true;
                 }
                 log.debug("目录导入已在运行/排队，{} 触发将在本轮后补扫", trigger);
-                return false;
+                return ScheduleResult.BUSY;
             }
             queued = true;
             // 或运算保留：运行中 syncAsync(true) 已登记的 force 升级不得被补扫的 false 冲掉
@@ -462,9 +482,9 @@ public class SourceSyncService {
                 queued = false;
             }
             log.debug("目录导入调度器已关闭，忽略 {} 触发", trigger);
-            return false;
+            return ScheduleResult.REJECTED;
         }
-        return true;
+        return ScheduleResult.QUEUED;
     }
 
     private void runScheduled(String trigger, boolean force) {
@@ -589,8 +609,10 @@ public class SourceSyncService {
                     skipped++;
                     continue;
                 }
-                if (!force && tombstone != null && sha256.equals(tombstone.sha256())) {
-                    // 手动删除后源文件未变：保持删除状态，只更新墓碑时间戳
+                if (tombstone != null && sha256.equals(tombstone.sha256())) {
+                    // 手动删除后源文件未变：保持删除状态，只更新墓碑时间戳。
+                    // F-10-2 裁决：不受 force 影响——force 的契约是“忽略指纹、绕过单轮上限”，
+                    // 不是撤销删除；内容真正变化（sha 不同）才会清墓碑重新导入。
                     ignored.put(candidate.key(), new SourceStateStore.IgnoredFile(
                             tombstone.documentId(), candidate.rootKey(), candidate.rootPath(),
                             candidate.file(), size, modified, sha256));
@@ -782,7 +804,14 @@ public class SourceSyncService {
                 mergedFiles.remove(entry.getKey());
                 mergedIgnored.put(entry.getKey(), entry.getValue());
             }
-            stateStore.save(new SourceStateStore.State(mergedFiles, mergedIgnored));
+            SourceStateStore.State merged =
+                    new SourceStateStore.State(mergedFiles, mergedIgnored);
+            // F-10-9：与磁盘最新状态等价时不再整份重写（省掉临时文件 + fsync + rename）。
+            // 重读 latest 仍是必需的读-改-写合并，不能用扫描开始时的快照替代。
+            if (merged.equals(latest.state())) {
+                return;
+            }
+            stateStore.save(merged);
         }
     }
 

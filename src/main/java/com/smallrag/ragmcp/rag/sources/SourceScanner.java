@@ -170,6 +170,11 @@ final class SourceScanner {
     /**
      * 扫描全部源根目录，收集候选文件与删除检测所需的根目录信息。
      *
+     * <p>信任边界（F-10-7）：{@code follow-symlinks=true} 时只做物理路径去重，
+     * 不校验解析后的真实路径仍在源根之下——根内指向 {@code /etc}、{@code /home} 等
+     * 外部位置的链接目录/文件会被遍历，匹配扩展名且可读的内容会进入知识库。
+     * 默认 {@code false}；开启即表示信任源目录内的链接，不是沙箱隔离。
+     *
      * @param roots   源根目录
      * @param sources 源目录配置
      * @return 本轮发现结果

@@ -77,7 +77,7 @@ public class RetentionCleanupService {
      *
      * @param cutoff   使用的过期阈值（now - ttl）
      * @param scanned  扫描的归档文档数
-     * @param expired  命中的过期文档数
+     * @param expired  已处理的命中数（达到单轮上限提前截断后不再继续计数）
      * @param deleted  实际删除的文档数（dryRun 时为 0）
      * @param failed   删除失败的文档数
      * @param dryRun   是否为预演
@@ -191,7 +191,11 @@ public class RetentionCleanupService {
                                     summary.documentId());
                             continue;
                         }
-                        sourceSyncService.removeFromState(summary.documentId());
+                        if (!sourceSyncService.removeFromState(summary.documentId())) {
+                            // F-10-8：删除已成功，但墓碑写失败时源文件不变可能被重新导入一次
+                            log.warn("清理过期文档后记录目录导入墓碑失败，源文件不变时可能重新导入: docId={}",
+                                    summary.documentId());
+                        }
                     } else {
                         vectorStore.delete(new FilterExpressionBuilder()
                                 .eq("doc_id", summary.documentId())
