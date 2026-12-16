@@ -41,6 +41,23 @@ class ChunkingServiceTest {
     }
 
     @Test
+    void emptyRecursiveSeparatorsUseTheDefaultList() {
+        RagProperties properties = new RagProperties();
+        properties.setChunkSize(5);
+        properties.setChunkOverlap(0);
+        properties.getChunking().setStrategy(ChunkingStrategy.RECURSIVE);
+        properties.getChunking().getRecursive().setSeparators(List.of());
+
+        ChunkingService service = new ChunkingService(properties, mock(EmbeddingModel.class));
+        ChunkingService.ChunkingResult result = service.chunk("甲乙丙…丁戊己", "doc-1");
+
+        // 旧 8 项兜底列表不含 "…"：只能硬切成 ["甲乙丙…丁", "戊己"]；
+        // 新单一来源（RagProperties 14 项）含 "…"：按省略号断句，分隔符留在前块末尾
+        assertThat(result.chunks()).extracting(TextChunk::text)
+                .containsExactly("甲乙丙…", "丁戊己");
+    }
+
+    @Test
     void semanticStrategySplitsBetweenDissimilarBlocks() {
         EmbeddingModel embeddingModel = mock(EmbeddingModel.class);
         when(embeddingModel.embed(anyList())).thenAnswer(invocation -> {
