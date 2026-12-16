@@ -57,6 +57,31 @@ class EvalMetricsTest {
     }
 
     @Test
+    void kLargerThanRankedSizeStillScoresPresentRelevantDocument() {
+        // F-11-6：k 越界只测过负向（无相关时为 0）；相关文档存在时上界 Math.min(k, size)
+        // 必须让满分可达，且不得越界取数
+        assertThat(EvalMetrics.hitAtK(List.of("a"), Set.of("a"), 5)).isEqualTo(1d);
+        assertThat(EvalMetrics.reciprocalRank(List.of("a"), Set.of("a"), 5)).isEqualTo(1d);
+        assertThat(EvalMetrics.ndcgAtK(List.of("a"), Set.of("a"), 5)).isCloseTo(1d, within(1e-9));
+
+        // 非首位命中 + 超大 k：hit 与 rr/ndcg 仍须区分（F-11-4 的语义区分点之一）
+        assertThat(EvalMetrics.hitAtK(List.of("b", "a"), Set.of("a"), 5)).isEqualTo(1d);
+        assertThat(EvalMetrics.reciprocalRank(List.of("b", "a"), Set.of("a"), 5)).isEqualTo(1d / 2);
+        assertThat(EvalMetrics.ndcgAtK(List.of("b", "a"), Set.of("a"), 5))
+                .isCloseTo(1d / (Math.log(3) / Math.log(2)), within(1e-9));
+    }
+
+    @Test
+    void negativeKScoresZeroByConvention() {
+        // 负 k 约定：与 k=0 同为 0，不取绝对值、不越界（F-11-6）
+        List<String> ranked = List.of("a", "b");
+
+        assertThat(EvalMetrics.hitAtK(ranked, Set.of("a"), -1)).isZero();
+        assertThat(EvalMetrics.reciprocalRank(ranked, Set.of("a"), -1)).isZero();
+        assertThat(EvalMetrics.ndcgAtK(ranked, Set.of("a"), -3)).isZero();
+    }
+
+    @Test
     void meanHandlesEmptyAndValues() {
         assertThat(EvalMetrics.mean(List.of())).isZero();
         assertThat(EvalMetrics.mean(List.of(1d, 0d, 0.5d))).isCloseTo(0.5d, within(1e-9));

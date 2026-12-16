@@ -22,7 +22,7 @@ class RetentionMcpToolsTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final RetentionCleanupService cleanupService = mock(RetentionCleanupService.class);
-    private final RetentionMcpTools tools = new RetentionMcpTools(cleanupService, new ObjectMapper());
+    private final RetentionMcpTools tools = new RetentionMcpTools(cleanupService, MAPPER);
 
     private static RetentionCleanupService.CleanupReport report(boolean dryRun) {
         return new RetentionCleanupService.CleanupReport(

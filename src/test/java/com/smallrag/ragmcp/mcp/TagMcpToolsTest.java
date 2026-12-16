@@ -19,8 +19,10 @@ import static org.mockito.Mockito.when;
  */
 class TagMcpToolsTest {
 
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
     private final TagService tagService = mock(TagService.class);
-    private final TagMcpTools tools = new TagMcpTools(tagService, new ObjectMapper());
+    private final TagMcpTools tools = new TagMcpTools(tagService, MAPPER);
 
     @Test
     void setTagsReturnsCounts() {

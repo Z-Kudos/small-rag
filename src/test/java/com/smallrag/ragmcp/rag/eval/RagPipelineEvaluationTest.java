@@ -41,9 +41,10 @@ import static org.assertj.core.api.Assertions.within;
  */
 class RagPipelineEvaluationTest {
 
-    // 让每篇语料都切成多块，同时给上下文留出完整展开空间；指标满分依赖这组取值。
-    private static final int CHUNK_SIZE = 80;
-    private static final int CHUNK_OVERLAP = 20;
+    // 让每篇语料都切成多块（最短的 mmr 语料约 66 当量，故窗口须小于该值），
+    // 同时给上下文留出完整展开空间；指标满分依赖这组取值（F-11-2 前提守卫逐篇验证）。
+    private static final int CHUNK_SIZE = 40;
+    private static final int CHUNK_OVERLAP = 10;
     private static final int MAX_CHUNK_CHARS = 2_000;
     private static final int MAX_CONTEXT_CHARS = 20_000;
     private static final int EMBEDDING_DIMENSIONS = 64;
@@ -67,6 +68,9 @@ class RagPipelineEvaluationTest {
             double hit = EvalMetrics.hitAtK(ranked, Set.of(expectedDocId), 3);
             double rr = EvalMetrics.reciprocalRank(ranked, Set.of(expectedDocId), 3);
             double ndcg = EvalMetrics.ndcgAtK(ranked, Set.of(expectedDocId), 3);
+            // 单相关文档时 hit/rr/ndcg 等价于“期望文档排第 1”，三条断言不是三种独立信号
+            // （F-11-4）；指标语义的区分（排名折扣、多相关理想 DCG、k 越界）由
+            // EvalMetricsTest 覆盖，本评测只锁定管线产出的排名本身。
             // 逐条断言并带上 query：均值只报 0.75 时无法知道是哪条退化
             assertThat(hit).as("hit query=%s expected=%s ranked=%s", query.getKey(), expectedDocId, ranked)
                     .isEqualTo(1d);
@@ -96,18 +100,26 @@ class RagPipelineEvaluationTest {
     }
 
     @Test
-    void relevanceRankingKeepsTheRelevantDocumentFirst() {
-        // 纯相关排序（λ=1，MMR 关闭）：只证明最相关文档排在首位；
-        // MMR 的多样性选择由 RagSearchServiceTest 覆盖
+    void searchReturnsDocumentsWithMetadataAndScoreContract() {
+        // 与 retrievesEveryTopicWithPerfectMetrics 分工（F-11-1）：评测循环只抽取
+        // doc_id 排名算指标、不看原始 Document；本用例锁定循环未覆盖的返回契约——
+        // 每条命中都带 doc_id 元数据与非空相似度分数，且首项为相关文档。
+        // MMR 的多样性选择仍由 RagSearchServiceTest 覆盖。
         EvalContext context = context();
         String expectedDocId = context.docIds().get("chunking");
 
         List<Document> hits = context.service().search(
                 "How does parent child chunking expand child chunks?", 3, false, null, null);
 
-        // 不绑定命中数：语料/阈值调整时只验证“非空且首项是相关文档”
+        // 不绑定命中数：语料/阈值调整时只验证契约与首项
         assertThat(hits).isNotEmpty();
         assertThat(hits.getFirst().getMetadata().get("doc_id")).isEqualTo(expectedDocId);
+        assertThat(hits).allSatisfy(hit -> {
+            assertThat(hit.getMetadata()).containsKey("doc_id");
+            assertThat(hit.getScore())
+                    .as("命中必须带相似度分数: text=%s", hit.getText())
+                    .isNotNull();
+        });
     }
 
     private EvalContext context() {
@@ -131,14 +143,15 @@ class RagPipelineEvaluationTest {
                 chunkingService, archive, new FakeDocumentPointsPort(), embeddingModel, new IndexActivityGuard());
 
         Map<String, String> docIds = new LinkedHashMap<>();
-        int totalChunks = 0;
         for (Map.Entry<String, String> doc : corpus().entrySet()) {
             RagService.IngestResult result = service.ingest(doc.getValue(), Map.of("topic", doc.getKey()));
             docIds.put(doc.getKey(), result.documentId());
-            totalChunks += result.chunkCount();
+            // 前提守卫（F-11-2）：每篇语料必须切成多块，否则该篇的多块检索路径
+            // 不再被执行而指标仍可能满分；只看总块数会被“1 篇多块、其余单块”蒙混过关
+            assertThat(result.chunkCount())
+                    .as("doc=%s 必须切成多块（chunkSize=%s）", doc.getKey(), CHUNK_SIZE)
+                    .isGreaterThanOrEqualTo(2);
         }
-        // 前提守卫：每篇语料必须切成多块，否则多块检索/去重路径不再被执行而指标仍是满分
-        assertThat(totalChunks).isGreaterThan(corpus().size());
         return new EvalContext(service, docIds, queries());
     }
 

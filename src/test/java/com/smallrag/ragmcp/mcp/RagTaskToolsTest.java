@@ -20,10 +20,12 @@ import static org.mockito.Mockito.when;
  */
 class RagTaskToolsTest {
 
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
     private final RagService ragService = mock(RagService.class);
     private final ReindexTaskService reindexTaskService = mock(ReindexTaskService.class);
     private final RagTaskTools tools =
-            new RagTaskTools(ragService, reindexTaskService, new ObjectMapper());
+            new RagTaskTools(ragService, reindexTaskService, MAPPER);
 
     @Test
     void rebuildRequiresExplicitConfirmation() {
@@ -139,8 +141,6 @@ class RagTaskToolsTest {
         assertThat(tools.ragReindex(null)).contains("\"taskId\":\"task-2\"");
         verify(reindexTaskService).submit("reindex", false);
     }
-
-    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private static ReindexTaskService.ReindexTaskView taskView(
             String taskId, String mode, String status, int percent) {

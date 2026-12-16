@@ -1,11 +1,22 @@
 package com.smallrag.ragmcp.config;
 
+import com.smallrag.ragmcp.rag.vectorstore.SqliteVectorStore;
+import io.qdrant.client.QdrantClient;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.ai.vectorstore.qdrant.QdrantVectorStore;
 import org.springframework.boot.test.context.assertj.AssertableApplicationContext;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import tools.jackson.databind.ObjectMapper;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * @author zjk
@@ -89,6 +100,64 @@ class VectorStoreTypeValidationTest {
                 .run(context -> assertThat(context).hasNotFailed());
         runner.withPropertyValues("spring.ai.vectorstore.type= ", "rag.vector-store.type=qdrant")
                 .run(context -> assertThat(context).hasNotFailed());
+    }
+
+    @TempDir
+    Path tempDir;
+
+    /**
+     * 大写后端名必须真正选中 SQLite 后端：此前大小写用例只加载 CommonRagConfig，
+     * 只证明了 BFPP 的 toLowerCase，从未执行两个后端配置的 @ConditionalOnProperty
+     * havingValue 匹配（F-1-11）。本用例同时加载两份后端配置，断言 SQLITE 只装配
+     * SqliteVectorStore、Qdrant 侧 Bean 全部缺席。
+     */
+    @Test
+    void uppercaseSqliteTypeSelectsOnlySqliteBackend() throws Exception {
+        // SqliteVectorStoreConfig 的 sqliteInitializer 会真实建库，落到临时路径
+        Path sqlitePath = Files.createDirectories(tempDir.resolve("db")).resolve("smallrag.sqlite");
+        EmbeddingModel embeddingModel = mock(EmbeddingModel.class);
+        when(embeddingModel.dimensions()).thenReturn(1536);
+
+        new ApplicationContextRunner()
+                .withUserConfiguration(CommonRagConfig.class, SqliteVectorStoreConfig.class, QdrantConfig.class)
+                .withBean(EmbeddingModel.class, () -> embeddingModel)
+                .withBean(ObjectMapper.class, ObjectMapper::new)
+                .withPropertyValues(
+                        "spring.ai.vectorstore.type=sqlite",
+                        "rag.vector-store.type=SQLITE",
+                        "rag.vector-store.sqlite.path=" + sqlitePath)
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasSingleBean(SqliteVectorStore.class);
+                    assertThat(context).doesNotHaveBean(QdrantClient.class);
+                    assertThat(context).doesNotHaveBean(QdrantVectorStore.class);
+                });
+    }
+
+    /**
+     * 对称方向：大写 QDRANT 必须真正选中 Qdrant 后端。若 havingValue 匹配失效，
+     * 后端一个都不会装配（或两个都装配），本断言随之变红。
+     */
+    @Test
+    void uppercaseQdrantTypeSelectsOnlyQdrantBackend() {
+        EmbeddingModel embeddingModel = mock(EmbeddingModel.class);
+        when(embeddingModel.dimensions()).thenReturn(1536);
+
+        new ApplicationContextRunner()
+                .withUserConfiguration(CommonRagConfig.class, SqliteVectorStoreConfig.class, QdrantConfig.class)
+                .withBean(EmbeddingModel.class, () -> embeddingModel)
+                .withBean(ObjectMapper.class, ObjectMapper::new)
+                .withPropertyValues(
+                        "spring.ai.vectorstore.type=qdrant",
+                        "rag.vector-store.type=QDRANT",
+                        // ensureAtStartup 只允许连接类失败快速软化，不依赖本机真有 Qdrant 服务
+                        "rag.qdrant.host=127.0.0.1",
+                        "rag.qdrant.init-timeout-ms=200")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasSingleBean(QdrantClient.class);
+                    assertThat(context).doesNotHaveBean(SqliteVectorStore.class);
+                });
     }
 
     /**

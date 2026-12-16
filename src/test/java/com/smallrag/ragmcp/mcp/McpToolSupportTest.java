@@ -11,11 +11,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class McpToolSupportTest {
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Test
     void callReturnsRawMessageForIllegalArgument() {
-        String json = McpToolSupport.call(objectMapper, "入库", () -> {
+        String json = McpToolSupport.call(MAPPER, "入库", () -> {
             throw new IllegalArgumentException("text 不能为空");
         });
 
@@ -24,7 +24,7 @@ class McpToolSupportTest {
 
     @Test
     void callReturnsRawMessageForIllegalState() {
-        String json = McpToolSupport.call(objectMapper, "入库", () -> {
+        String json = McpToolSupport.call(MAPPER, "入库", () -> {
             throw new IllegalStateException("索引活动进行中（reindex:task-9），请稍后重试");
         });
 
@@ -35,7 +35,7 @@ class McpToolSupportTest {
 
     @Test
     void callPrefixesActionAndUsesRootCauseForOtherFailures() {
-        String json = McpToolSupport.call(objectMapper, "入库", () -> {
+        String json = McpToolSupport.call(MAPPER, "入库", () -> {
             throw new RuntimeException("外层失败", new IllegalStateException("连接超时"));
         });
 
@@ -58,13 +58,13 @@ class McpToolSupportTest {
 
     @Test
     void errorUsesUnknownMessageForNull() {
-        assertThat(McpToolSupport.error(objectMapper, null)).isEqualTo("{\"error\":\"未知错误\"}");
+        assertThat(McpToolSupport.error(MAPPER, null)).isEqualTo("{\"error\":\"未知错误\"}");
     }
 
     @Test
     void requireNonBlankReturnsNullForValidValueAndErrorJsonOtherwise() {
-        assertThat(McpToolSupport.requireNonBlank(objectMapper, "documentId", "doc-1")).isNull();
-        assertThat(McpToolSupport.requireNonBlank(objectMapper, "documentId", "  "))
+        assertThat(McpToolSupport.requireNonBlank(MAPPER, "documentId", "doc-1")).isNull();
+        assertThat(McpToolSupport.requireNonBlank(MAPPER, "documentId", "  "))
                 .isEqualTo("{\"error\":\"documentId 不能为空\"}");
     }
 

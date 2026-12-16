@@ -11,7 +11,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.ai.openai.http.okhttp.SpringAiOpenAiHttpClient;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
-import org.springframework.core.env.Environment;
+import org.springframework.mock.env.MockEnvironment;
 
 import java.time.Duration;
 
@@ -34,9 +34,11 @@ class EmbeddingConfigTest {
         SpringAiOpenAiHttpClient.Builder builder = mock(SpringAiOpenAiHttpClient.Builder.class);
         when(builder.timeout(any(Timeout.class))).thenReturn(builder);
         when(builder.interceptor(any(Interceptor.class))).thenReturn(builder);
-        Environment environment = mock(Environment.class);
-        when(environment.getProperty("spring.ai.openai.base-url")).thenReturn(springBaseUrl);
-        when(environment.getProperty("spring.ai.openai.embedding.model")).thenReturn(springModel);
+        // 用真实 MockEnvironment 而非 mock(Environment)：生产代码改属性名或新增读取的键时
+        // 按真实解析返回 null 并走另一分支，mock 只桩预设键会把这种变化静默吞掉（F-1-10）
+        MockEnvironment environment = new MockEnvironment();
+        environment.setProperty("spring.ai.openai.base-url", springBaseUrl);
+        environment.setProperty("spring.ai.openai.embedding.model", springModel);
         new EmbeddingConfig().embeddingHttpTimeoutCustomizer(properties, environment).customize(builder);
     }
 
@@ -87,8 +89,8 @@ class EmbeddingConfigTest {
         when(builder.timeout(any(Timeout.class))).thenReturn(builder);
         when(builder.interceptor(any(Interceptor.class))).thenReturn(builder);
 
-        Environment environment = mock(Environment.class);
-        when(environment.getProperty("spring.ai.openai.base-url")).thenReturn("https://api.openai.com/v1");
+        MockEnvironment environment = new MockEnvironment();
+        environment.setProperty("spring.ai.openai.base-url", "https://api.openai.com/v1");
         new EmbeddingConfig().embeddingHttpTimeoutCustomizer(properties, environment).customize(builder);
 
         ArgumentCaptor<Timeout> captor = ArgumentCaptor.forClass(Timeout.class);
@@ -111,8 +113,8 @@ class EmbeddingConfigTest {
         SpringAiOpenAiHttpClient.Builder builder = mock(SpringAiOpenAiHttpClient.Builder.class);
         when(builder.timeout(any(Timeout.class))).thenReturn(builder);
         when(builder.interceptor(any(Interceptor.class))).thenReturn(builder);
-        Environment environment = mock(Environment.class);
-        when(environment.getProperty("spring.ai.openai.base-url")).thenReturn("https://api.openai.com/v1");
+        MockEnvironment environment = new MockEnvironment();
+        environment.setProperty("spring.ai.openai.base-url", "https://api.openai.com/v1");
 
         new EmbeddingConfig().embeddingHttpTimeoutCustomizer(properties, environment).customize(builder);
 
@@ -129,8 +131,8 @@ class EmbeddingConfigTest {
         SpringAiOpenAiHttpClient.Builder builder = mock(SpringAiOpenAiHttpClient.Builder.class);
         when(builder.timeout(any(Timeout.class))).thenReturn(builder);
         when(builder.interceptor(any(Interceptor.class))).thenReturn(builder);
-        Environment environment = mock(Environment.class);
-        when(environment.getProperty("spring.ai.openai.base-url")).thenReturn("https://api.openai.com/v1");
+        MockEnvironment environment = new MockEnvironment();
+        environment.setProperty("spring.ai.openai.base-url", "https://api.openai.com/v1");
         new EmbeddingConfig().embeddingHttpTimeoutCustomizer(new RagProperties(), environment).customize(builder);
 
         ArgumentCaptor<Interceptor> captor = ArgumentCaptor.forClass(Interceptor.class);

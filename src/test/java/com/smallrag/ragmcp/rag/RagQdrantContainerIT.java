@@ -162,6 +162,10 @@ class RagQdrantContainerIT {
         long before = countPoints();
         long parentsBefore = countParentPoints();
         Set<UUID> liveParentsBefore = pointIds(parentFilter());
+        // 正数前提（F-11-3）：ingest 若回归为零写入，before+2/按 id 相等仍会真空通过
+        assertThat(before).isPositive();
+        assertThat(parentsBefore).isPositive();
+        assertThat(liveParentsBefore).isNotEmpty();
 
         UUID orphanParent = UUID.randomUUID();
         UUID legacy = UUID.randomUUID();

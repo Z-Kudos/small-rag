@@ -91,7 +91,10 @@ class BreakpointPercentileCalibration {
         System.out.printf(Locale.ROOT, "%-14s %8s %10s %10s %10s %10s %12s%n",
                 "percentile", "chunks", "mean", "median", "p90", "max", "oversized");
 
-        // 直接读取生产默认值：默认配置变化时校准结论不会悄悄过期
+        // 只读取 RagProperties 的 Java 字段默认值（F-11-5）：生产运行时由
+        // application.yml 绑定（SEMANTIC_* 环境变量可覆盖 similarity-threshold /
+        // min-chunk-chars / batch-size），只改 yml 不改 Java 默认值时本校准会与
+        // 生产配置漂移——校准前须人工核对两者一致，不能声称“默认变化不会过期”。
         RagProperties defaults = new RagProperties();
         double absoluteThreshold = defaults.getChunking().getSemantic().getSimilarityThreshold();
         for (double percentile : PERCENTILES) {

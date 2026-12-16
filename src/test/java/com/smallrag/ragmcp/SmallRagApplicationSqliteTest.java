@@ -17,11 +17,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  * SQLite 后端的应用上下文冒烟测试：rag.vector-store.type=sqlite 时
  * 装配、schema 创建与启动校验成立，且不依赖任何外部服务。
  *
- * <p>只验证上下文装配，不做写入也不做检索：维度保持默认值，因此 SQLite schema
- * 与自动装配的 Embedding 模型默认维度来自同一占位符，不会出现“schema 8 维、
- * 模型 1536 维”的假一致。{@code EMBEDDING_DIMENSION → QDRANT_DIMENSION} 的占位符
- * 回退属于 application.yml 的解析行为，本上下文测试显式覆盖维度时反而会让回退
- * 不再求值，因此不在这里覆盖。
+ * <p>只验证上下文装配与启动校验（schema 创建/维度校验路径），不做写入也不做检索，
+ * 也不验证一致性：自动装配的 Embedding 模型维度来自模型与
+ * {@code spring.ai.openai.embedding.options.dimensions}，并不读取
+ * {@code EMBEDDING_DIMENSION → QDRANT_DIMENSION} 占位符；SQLite schema 维度与模型
+ * 维度当前同为 1536 只是默认值巧合，本测试从不调用 embed，无法发现两者漂移
+ * （F-11-7）。占位符回退属于 application.yml 的解析行为，本上下文测试显式覆盖维度时
+ * 反而会让回退不再求值，因此不在这里覆盖。
  *
  * @author zjk
  */

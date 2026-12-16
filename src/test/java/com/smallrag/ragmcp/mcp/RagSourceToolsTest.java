@@ -28,7 +28,7 @@ class RagSourceToolsTest {
     private final RagService ragService = mock(RagService.class);
     private final SourceSyncService sourceSyncService = mock(SourceSyncService.class);
     private final RagSourceTools tools =
-            new RagSourceTools(ragService, sourceSyncService, new ObjectMapper());
+            new RagSourceTools(ragService, sourceSyncService, MAPPER);
 
     @Test
     void syncSourcesDelegates() {

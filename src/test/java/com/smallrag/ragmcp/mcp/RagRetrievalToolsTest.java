@@ -42,7 +42,7 @@ class RagRetrievalToolsTest {
         ragService = mock(RagService.class);
         chunkEditService = mock(ChunkEditService.class);
         chunkCatalog = ChunkCatalogFixture.stub(mock(ChunkCatalog.class));
-        tools = new RagRetrievalTools(ragService, chunkEditService, chunkCatalog, new ObjectMapper());
+        tools = new RagRetrievalTools(ragService, chunkEditService, chunkCatalog, MAPPER);
     }
 
     @Test
@@ -183,7 +183,7 @@ class RagRetrievalToolsTest {
     void ragChunksOrdersParentBeforeItsChildren() throws Exception {
         String json = tools.ragChunks("doc-1", null);
 
-        var chunks = new ObjectMapper().readTree(json).path("chunks");
+        var chunks = MAPPER.readTree(json).path("chunks");
         // 树序：父块没有 chunk_index，旧排序把它排到所有子块之后
         assertThat(chunks.get(0).path("pointId").stringValue()).isEqualTo(PARENT_POINT);
         assertThat(chunks.get(0).path("type").stringValue()).isEqualTo("parent");

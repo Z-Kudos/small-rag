@@ -29,7 +29,7 @@ import static org.mockito.Mockito.when;
  */
 class RagGraphToolsTest {
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private RagService ragService;
     private RagGraphTools tools;
@@ -38,34 +38,34 @@ class RagGraphToolsTest {
     void setUp() {
         ragService = mock(RagService.class);
         ChunkCatalog chunkCatalog = ChunkCatalogFixture.stub(mock(ChunkCatalog.class));
-        tools = new RagGraphTools(ragService, chunkCatalog, objectMapper);
+        tools = new RagGraphTools(ragService, chunkCatalog, MAPPER);
     }
 
     @Test
     void ragGraphDepthControlsExpansionFrontier() throws Exception {
         // doc:doc-1 种子：depth=0 只有种子节点；depth=1 展开该文档的 chunk；
         // depth=2 才能经父块的 links_to 到达另一篇文档、并出现 section 节点
-        JsonNode depth0 = objectMapper.readTree(tools.ragGraph("doc:doc-1", 0, null));
+        JsonNode depth0 = MAPPER.readTree(tools.ragGraph("doc:doc-1", 0, null));
         assertThat(nodeIds(depth0)).containsExactly("document:doc-1");
         assertThat(depth0.path("edges").size()).isZero();
 
-        JsonNode depth1 = objectMapper.readTree(tools.ragGraph("doc:doc-1", 1, null));
+        JsonNode depth1 = MAPPER.readTree(tools.ragGraph("doc:doc-1", 1, null));
         assertThat(nodeIds(depth1)).containsExactlyInAnyOrder(
                 "document:doc-1", PARENT_POINT, CHILD_1_POINT, CHILD_2_POINT);
         assertThat(edgeTypes(depth1)).contains("contains", "parent_of").doesNotContain("links_to");
 
-        JsonNode depth2 = objectMapper.readTree(tools.ragGraph("doc:doc-1", 2, null));
+        JsonNode depth2 = MAPPER.readTree(tools.ragGraph("doc:doc-1", 2, null));
         assertThat(edgeTypes(depth2)).contains("contains", "parent_of", "links_to", "section");
         assertThat(nodeIds(depth2)).contains("document:doc-2");
 
         // 越界 depth 由 ChunkGraph 钳制到 0..2
-        assertThat(objectMapper.readTree(tools.ragGraph("doc:doc-1", -1, null))).isEqualTo(depth0);
-        assertThat(objectMapper.readTree(tools.ragGraph("doc:doc-1", 99, null))).isEqualTo(depth2);
+        assertThat(MAPPER.readTree(tools.ragGraph("doc:doc-1", -1, null))).isEqualTo(depth0);
+        assertThat(MAPPER.readTree(tools.ragGraph("doc:doc-1", 99, null))).isEqualTo(depth2);
     }
 
     @Test
     void ragGraphExportRespectsNodeLimit() throws Exception {
-        JsonNode root = objectMapper.readTree(tools.ragGraphExport(3));
+        JsonNode root = MAPPER.readTree(tools.ragGraphExport(3));
 
         assertThat(root.path("truncated").booleanValue()).isTrue();
         JsonNode nodes = root.path("nodes");
@@ -83,7 +83,7 @@ class RagGraphToolsTest {
     @Test
     void ragGraphExportKeepsUsableEdgesWhenDocumentsOutnumberLimit() throws Exception {
         // 夹具含 2 篇文档：limit=2 时旧的“按插入序截节点再筛边”只剩文档节点、零条边
-        JsonNode root = objectMapper.readTree(tools.ragGraphExport(2));
+        JsonNode root = MAPPER.readTree(tools.ragGraphExport(2));
 
         assertThat(root.path("truncated").booleanValue()).isTrue();
         assertThat(root.path("nodes").size()).isLessThanOrEqualTo(2);
@@ -97,13 +97,13 @@ class RagGraphToolsTest {
 
     @Test
     void ragGraphClampsNodeLimit() throws Exception {
-        JsonNode full = objectMapper.readTree(tools.ragGraph("doc:doc-1", 2, Integer.MAX_VALUE));
+        JsonNode full = MAPPER.readTree(tools.ragGraph("doc:doc-1", 2, Integer.MAX_VALUE));
         assertThat(full.path("nodes").size()).isGreaterThan(1);
 
         // 非正数钳到 1，而不是返回空图
-        assertThat(objectMapper.readTree(tools.ragGraph("doc:doc-1", 2, 0)).path("nodes").size())
+        assertThat(MAPPER.readTree(tools.ragGraph("doc:doc-1", 2, 0)).path("nodes").size())
                 .isEqualTo(1);
-        assertThat(objectMapper.readTree(tools.ragGraph("doc:doc-1", 2, -5)).path("nodes").size())
+        assertThat(MAPPER.readTree(tools.ragGraph("doc:doc-1", 2, -5)).path("nodes").size())
                 .isEqualTo(1);
     }
 
@@ -117,9 +117,9 @@ class RagGraphToolsTest {
                 .toList();
         when(bigCatalog.listChunks(null)).thenReturn(many);
         when(bigCatalog.listChunks("doc-1")).thenReturn(many);
-        RagGraphTools bigTools = new RagGraphTools(ragService, bigCatalog, objectMapper);
+        RagGraphTools bigTools = new RagGraphTools(ragService, bigCatalog, MAPPER);
 
-        JsonNode graph = objectMapper.readTree(bigTools.ragGraph("doc:doc-1", 2, Integer.MAX_VALUE));
+        JsonNode graph = MAPPER.readTree(bigTools.ragGraph("doc:doc-1", 2, Integer.MAX_VALUE));
 
         // 区分度：删掉 Math.min(MAX_GRAPH_LIMIT, limit) 时节点数会是 5002
         assertThat(graph.path("nodes").size()).isEqualTo(RagGraphTools.MAX_GRAPH_LIMIT);
@@ -127,8 +127,8 @@ class RagGraphToolsTest {
 
     @Test
     void ragGraphExportDefaultsToFullGraphForSmallFixture() throws Exception {
-        JsonNode full = objectMapper.readTree(tools.ragGraphExport(Integer.MAX_VALUE));
-        JsonNode defaulted = objectMapper.readTree(tools.ragGraphExport(null));
+        JsonNode full = MAPPER.readTree(tools.ragGraphExport(Integer.MAX_VALUE));
+        JsonNode defaulted = MAPPER.readTree(tools.ragGraphExport(null));
 
         // 夹具远小于默认上限：默认参数不得截断
         assertThat(defaulted.path("truncated").booleanValue()).isFalse();
@@ -140,7 +140,7 @@ class RagGraphToolsTest {
         String json = tools.ragGraph("doc:不存在的文档-id", 1, null);
 
         // seed 未命中必须返回合法 JSON 且带回 seed（此前返回未拼接的字面量文本）
-        JsonNode node = objectMapper.readTree(json);
+        JsonNode node = MAPPER.readTree(json);
         assertThat(node.path("error").stringValue()).contains("不存在的文档-id");
     }
 
