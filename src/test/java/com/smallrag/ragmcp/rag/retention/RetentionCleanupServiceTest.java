@@ -67,6 +67,10 @@ class RetentionCleanupServiceTest {
         vectorStore = mock(VectorStore.class);
         archive = mock(DocumentArchive.class);
         when(archive.delete(anyString())).thenReturn(true);
+        // 默认归档可见：deleteArchive=true 的删除路径要求原文存在；卷消失场景由专门用例覆盖
+        when(archive.find(anyString())).thenAnswer(invocation -> Optional.of(new ArchivedDocument(
+                invocation.getArgument(0), "原文", Map.of(), "sig-current",
+                Instant.now().toString())));
         ragService = mock(RagService.class);
         // 默认走真实 RagService.delete 的成功契约（归档已删）：计数口径用例只关心 FAILED 区分
         when(ragService.delete(anyString())).thenReturn(
@@ -306,6 +310,24 @@ class RetentionCleanupServiceTest {
         assertThat(report.deleted()).isZero();
         assertThat(report.failed()).isEqualTo(1);
         // 删除未完成时归档保留（签名已复位可自愈）：不得提前清掉目录导入状态/墓碑
+        verify(sourceSyncService, never()).removeFromState(anyString());
+    }
+
+    @Test
+    void missingArchiveFileCountsAsFailedWithoutDeletingVectorsOrState() {
+        // 摘要已加载但归档卷运行中消失：find 为空时 RagService.delete 会把缺失文件当已删
+        // （NOT_FOUND），TTL 会误计 deleted 并写墓碑；必须在删向量前要求原文可见
+        when(archive.listSummaries())
+                .thenReturn(List.of(summary("expired", Instant.now().minus(2, ChronoUnit.HOURS))));
+        when(archive.find("expired")).thenReturn(Optional.empty());
+
+        RetentionCleanupService.CleanupReport report = service.cleanup(false, null);
+
+        assertThat(report.expired()).isEqualTo(1);
+        assertThat(report.deleted()).isZero();
+        assertThat(report.failed()).isEqualTo(1);
+        verify(ragService, never()).delete(anyString());
+        verify(vectorStore, never()).delete(any(Filter.Expression.class));
         verify(sourceSyncService, never()).removeFromState(anyString());
     }
 

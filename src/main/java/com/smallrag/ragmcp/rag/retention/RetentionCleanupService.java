@@ -37,6 +37,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>{@code deleteArchive=true} 时走 {@link RagService#delete(String)} 的崩溃安全删除
  * （预复位切分签名 → 删向量 → 删归档）：预复位成功后失败时签名已为 null，启动自愈可按原文重新入库；
  * 预复位本身失败时原文与向量原样保留（未删向量、签名未复位），可直接重试。
+ * 删除前要求归档可见（{@link DocumentArchive#find(String)} 非空）：归档卷运行中消失时计失败，
+ * 不删向量、不写墓碑，卷恢复后可重试。
  * 回执 {@code FAILED} 计为失败且不清理目录导入状态。{@code false} 时只删向量并写
  * {@link #VECTORS_DELETED_MARKER} 标记、归档原样保留：签名保持不变（启动自愈不会复活已过期向量），
  * 标记仅在归档 {@code updatedAt} 未被重新入库/重切刷新前跳过重复计数（防饿死），刷新后失效。
@@ -182,6 +184,15 @@ public class RetentionCleanupService {
                 }
                 try {
                     if (retention.isDeleteArchive()) {
+                        // 归档卷运行中消失时摘要仍在、find 为空：RagService.delete 会把缺失文件
+                        // 当已删并返回 NOT_FOUND，TTL 却计 deleted 并写墓碑。原文不可见时不得删除
+                        // 向量，保留后可在卷恢复后重试（与重建的 fail-closed 预检同向）。
+                        if (documentArchive.find(summary.documentId()).isEmpty()) {
+                            failed++;
+                            log.warn("清理过期文档失败（归档不可见，未删除向量）: docId={}",
+                                    summary.documentId());
+                            continue;
+                        }
                         // 同线程已持 RETENTION 租约：RagService.delete 的服务写门控
                         // 会嵌套复用租约，不会自锁；其崩溃安全顺序保证失败后可自愈。
                         RagService.DeleteResult result = ragService.delete(summary.documentId());
