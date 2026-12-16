@@ -351,7 +351,7 @@ Changing strategy or sizes changes `ChunkingSignature`, so archived documents ar
 mvn test
 ```
 
-Unit tests do not require Qdrant or model credentials; there are currently 1105 tests.
+Unit tests do not require Qdrant or model credentials; there are currently 1107 tests.
 
 - Container E2E (requires Docker / Podman): `mvn verify -Pcontainer-it`. Testcontainers starts a real Qdrant and covers ingestion, retrieval, idempotent upserts, and orphan cleanup.
 - The E2E image is digest-pinned by default (see `RagQdrantContainerIT`); override with `-Dsmallrag.qdrant.image=...` or `SMALL_RAG_QDRANT_IMAGE` (for example a locally cached `qdrant/qdrant:latest`).

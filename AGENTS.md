@@ -58,7 +58,7 @@
 
 ## 代码约束
 
-- 测试：默认 `mvn test`（当前基线 1105 个测试）不依赖外部服务；容器化 E2E 用 `mvn verify -Pcontainer-it`（Testcontainers + 真实 Qdrant，需 Docker/Podman）；CI 见 `.github/workflows/ci.yml`。
+- 测试：默认 `mvn test`（当前基线 1107 个测试）不依赖外部服务；容器化 E2E 用 `mvn verify -Pcontainer-it`（Testcontainers + 真实 Qdrant，需 Docker/Podman）；CI 见 `.github/workflows/ci.yml`。
 - Lombok：DTO 用 `@Data`/`@Builder`/`@NoArgsConstructor`/`@AllArgsConstructor`，Service 用 `@RequiredArgsConstructor` 构造注入（禁 `@Autowired` 字段注入），日志 `@Slf4j`。
 - **Spring Boot 4 已迁移 Jackson 3**：import 一律 `tools.jackson.*`，`com.fasterxml.jackson.*` 编译失败。
 - 暂不开启 AOT/Native Image。
