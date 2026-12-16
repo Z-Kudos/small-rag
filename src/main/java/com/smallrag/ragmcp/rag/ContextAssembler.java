@@ -149,8 +149,9 @@ class ContextAssembler {
         double side = Math.max(0d, (budget - anchorWeight) / 2);
         int from = TextWeights.fitCharsBefore(text, anchorIndex, side);
         double usedBefore = TextWeights.weight(text.substring(from, anchorEnd));
-        int to = Math.min(text.length(),
-                anchorEnd + TextWeights.fitChars(text.substring(anchorEnd), Math.max(0d, budget - usedBefore)));
+        // fitChars 不超过子串长度，to 必然 ≤ text.length()，无需再取 min（审计 F-4-9）
+        int to = anchorEnd
+                + TextWeights.fitChars(text.substring(anchorEnd), Math.max(0d, budget - usedBefore));
 
         // 前向空间被尾部截断时，把剩余预算还给前文
         double used = TextWeights.weight(text.substring(from, to));

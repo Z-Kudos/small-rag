@@ -1,7 +1,6 @@
 package com.smallrag.ragmcp.rag;
 
 import com.smallrag.ragmcp.config.RagProperties;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -22,7 +21,6 @@ public class QueryCircuitBreaker extends ResilientCallBreaker {
     /**
      * @param properties RAG 配置（读取 {@code rag.query-breaker.*}）
      */
-    @Autowired
     public QueryCircuitBreaker(RagProperties properties) {
         this(properties.getQueryBreaker());
     }

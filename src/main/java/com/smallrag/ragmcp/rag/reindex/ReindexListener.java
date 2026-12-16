@@ -1,12 +1,10 @@
 package com.smallrag.ragmcp.rag.reindex;
 
-import com.smallrag.ragmcp.rag.RagService;
-
 /**
  * 重建进度回调。
  *
- * <p>同步重切（{@link RagService#reindexAll()}、{@link RagService#rebuild()}）使用
- * {@link #NOOP}；异步任务由 {@link ReindexTaskService} 注入实现，把事件转成可查询快照。
+ * <p>同步重切（归档重建的 {@code NOOP} 路径）使用 {@link #NOOP}；
+ * 异步任务由 {@link ReindexTaskService} 注入实现，把事件转成可查询快照。
  *
  * @author zjk
  */

@@ -45,8 +45,11 @@ public class IndexActivityGuard {
 
     /**
      * 一次获取的活动锁凭据；释放按引用比较，只有同一实例能释放。
+     *
+     * <p>实现 {@link AutoCloseable} 以支持 try-with-resources：
+     * {@code acquireServiceWrite} 的嵌套复用返回 null，try-with-resources 对 null 资源安全。
      */
-    public static final class Lease {
+    public static final class Lease implements AutoCloseable {
 
         private final IndexActivityGuard guard;
         private final String label;
@@ -80,6 +83,12 @@ public class IndexActivityGuard {
         public void transferToCurrentThread() {
             guard.current.set(this);
             ownerThread = Thread.currentThread();
+        }
+
+        /** 释放本租约（已释放或已被看门狗强制释放时为空操作）。 */
+        @Override
+        public void close() {
+            guard.releaseServiceWrite(this);
         }
     }
 

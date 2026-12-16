@@ -135,7 +135,7 @@ class RagQdrantContainerIT {
                 + "本段落的唯一标记是 " + token + "。";
         ragService.ingest(text, Map.of("source", "container-it"));
 
-        String answer = ragService.query("Qdrant 向量数据库如何做相似度检索？", 3);
+        String answer = ragService.query("Qdrant 向量数据库如何做相似度检索？", 3, null, null);
 
         assertThat(answer).contains(token);
     }

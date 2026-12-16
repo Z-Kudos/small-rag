@@ -62,7 +62,7 @@ class RagPipelineEvaluationTest {
         List<Double> ndcgs = new ArrayList<>();
         for (Map.Entry<String, String> query : context.queryToTopic().entrySet()) {
             String expectedDocId = context.docIds().get(query.getValue());
-            List<String> ranked = rank(context.service().search(query.getKey(), 3, false));
+            List<String> ranked = rank(context.service().search(query.getKey(), 3, false, null, null));
 
             double hit = EvalMetrics.hitAtK(ranked, Set.of(expectedDocId), 3);
             double rr = EvalMetrics.reciprocalRank(ranked, Set.of(expectedDocId), 3);
@@ -89,7 +89,7 @@ class RagPipelineEvaluationTest {
         EvalContext context = context();
 
         String answer = context.service().query(
-                "How does IndexActivityGuard serialize indexing in a single instance?", 3);
+                "How does IndexActivityGuard serialize indexing in a single instance?", 3, null, null);
 
         // “released by the owning thread” 也含子串 lease：必须断言租约获取的原句
         assertThat(answer).contains("IndexActivityGuard").contains("A lease is acquired");
@@ -103,7 +103,7 @@ class RagPipelineEvaluationTest {
         String expectedDocId = context.docIds().get("chunking");
 
         List<Document> hits = context.service().search(
-                "How does parent child chunking expand child chunks?", 3, false);
+                "How does parent child chunking expand child chunks?", 3, false, null, null);
 
         // 不绑定命中数：语料/阈值调整时只验证“非空且首项是相关文档”
         assertThat(hits).isNotEmpty();

@@ -133,7 +133,7 @@ class RagServiceTest {
         ServiceBuilder builder = newService(vectorStore, properties).probe(() -> true);
         RagService service = builder.build();
 
-        assertThat(service.query("项目支持哪些向量数据库？", 3))
+        assertThat(service.query("项目支持哪些向量数据库？", 3, null, null))
                 .isEqualTo(properties.getEmptyContextAnswer());
         // 短路必须同时跳过向量库与 Embedding：只断言前者无法发现“探活失效后仍去嵌入”
         verifyNoInteractions(vectorStore, builder.embeddingModel());
@@ -147,7 +147,7 @@ class RagServiceTest {
 
         RagService service = newService(vectorStore, properties).build();
 
-        assertThat(service.query("任意问题", 3)).isEqualTo(properties.getEmptyContextAnswer());
+        assertThat(service.query("任意问题", 3, null, null)).isEqualTo(properties.getEmptyContextAnswer());
     }
 
     @Test
@@ -164,7 +164,7 @@ class RagServiceTest {
 
         RagService service = newService(vectorStore, properties).build();
 
-        assertThat(service.query("向量库是什么？", 3))
+        assertThat(service.query("向量库是什么？", 3, null, null))
                 .contains("[1]")
                 .contains("source=verify")
                 .contains("heading=指南 > 存储")
@@ -240,7 +240,7 @@ class RagServiceTest {
         RagService service = newService(vectorStore, properties).pointsPort(pointsPort).build();
 
         ArgumentCaptor<SearchRequest> requestCaptor = ArgumentCaptor.forClass(SearchRequest.class);
-        String context = service.query("上下文是什么？", 2);
+        String context = service.query("上下文是什么？", 2, null, null);
 
         verify(vectorStore).similaritySearch(requestCaptor.capture());
         Filter.Expression filter = requestCaptor.getValue().getFilterExpression();
@@ -271,7 +271,7 @@ class RagServiceTest {
 
         RagService service = newService(vectorStore, properties).pointsPort(pointsPort).build();
 
-        String context = service.query("问题", 2);
+        String context = service.query("问题", 2, null, null);
 
         // 同一父块的两次命中只保留一条，topK=2 返回两个不同父块
         assertThat(context).contains("第一个父块的正文").contains("第二个父块的正文");
@@ -293,7 +293,7 @@ class RagServiceTest {
 
         RagService service = newService(vectorStore, properties).pointsPort(pointsPort).build();
 
-        String context = service.query("问题", 1);
+        String context = service.query("问题", 1, null, null);
 
         // 窗口截断以命中子块为中心，命中内容不被截掉
         assertThat(context).contains("命中的关键内容").contains("…");
@@ -320,7 +320,7 @@ class RagServiceTest {
 
         RagService service = newService(vectorStore, properties).build();
 
-        String context = service.query("问题", 1);
+        String context = service.query("问题", 1, null, null);
 
         assertThat(context).contains("H".repeat(10)).doesNotContain("ZZ");
     }
@@ -356,7 +356,7 @@ class RagServiceTest {
                 assertThat(d.getMetadata()).doesNotContainKey("parent_text"));
         assertThat(parents).allSatisfy(d -> {
             String parentId = String.valueOf(d.getMetadata().get("parent_id"));
-            assertThat(d.getId()).isEqualTo(RagService.parentPointUuid(parentId).toString());
+            assertThat(d.getId()).isEqualTo(com.smallrag.ragmcp.rag.vectorstore.PointIds.parentPointUuid(parentId).toString());
             assertThat(d.getText()).isNotBlank();
         });
         assertThat(result.chunkCount()).isEqualTo(children.size());
@@ -375,7 +375,7 @@ class RagServiceTest {
 
         RagService service = newService(vectorStore, properties).pointsPort(pointsPort).build();
 
-        String context = service.query("问题", 2);
+        String context = service.query("问题", 2, null, null);
 
         // 父块取回失败不中断检索：回退为子块原文
         assertThat(context).contains("命中的子块");
@@ -585,13 +585,13 @@ class RagServiceTest {
             RagService service = newService(mock(VectorStore.class), new RagProperties()).guard(guard).build();
 
             // 公共写入口必须与单篇写入一致地尊重活动锁，不能绕过门控并发写
-            assertThatThrownBy(service::reindexAll)
+            // （原 reindexAll/rebuild 门面已删：分别等价于 reindexArchived(false/true, NOOP)，下方两条覆盖）
+            assertThatThrownBy(service::cleanupOrphans).isInstanceOf(IllegalStateException.class);
+            // 归档重建同样是复合写入入口：不能绕过活动锁直接并发写（clearFirst true/false 两条路径）
+            assertThatThrownBy(() -> service.reindexArchived(false, null))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining(IndexActivityGuard.SOURCES);
-            assertThatThrownBy(service::rebuild).isInstanceOf(IllegalStateException.class);
-            assertThatThrownBy(service::cleanupOrphans).isInstanceOf(IllegalStateException.class);
-            // 归档重建同样是复合写入入口：不能绕过活动锁直接并发写
-            assertThatThrownBy(() -> service.reindexArchived(false, null))
+            assertThatThrownBy(() -> service.reindexArchived(true, null))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining(IndexActivityGuard.SOURCES);
         } finally {
@@ -849,7 +849,7 @@ class RagServiceTest {
         RagProperties properties = new RagProperties();
         RagService service = newService(mock(VectorStore.class), properties).breaker(breaker).build();
 
-        assertThat(service.query("任意问题", 3))
+        assertThat(service.query("任意问题", 3, null, null))
                 .isEqualTo("知识库检索暂时不可用（熔断已打开，请稍后重试）");
     }
 
@@ -861,7 +861,7 @@ class RagServiceTest {
         RagService service = newService(vectorStore, new RagProperties()).build();
 
         // 非熔断异常：返回可读提示并带最内层根因，而不是把英文堆栈透给用户
-        assertThat(service.query("任意问题", 3))
+        assertThat(service.query("任意问题", 3, null, null))
                 .isEqualTo("知识库检索失败，请确认向量库与 Embedding 模型可用：collection missing");
     }
 
@@ -879,7 +879,7 @@ class RagServiceTest {
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(document));
         RagService service = newService(vectorStore, properties).build();
 
-        assertThat(service.query("任意问题", 3)).isEqualTo(ContextAssembler.BUDGET_EXCEEDED_ANSWER);
+        assertThat(service.query("任意问题", 3, null, null)).isEqualTo(ContextAssembler.BUDGET_EXCEEDED_ANSWER);
     }
 
     @Test

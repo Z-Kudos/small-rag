@@ -11,7 +11,6 @@ import com.smallrag.ragmcp.rag.chunking.ChunkingSignature;
 import com.smallrag.ragmcp.rag.vectorstore.IndexNamespaces;
 import com.smallrag.ragmcp.rag.vectorstore.CleanupResult;
 import com.smallrag.ragmcp.rag.vectorstore.DocumentPointsPort;
-import com.smallrag.ragmcp.rag.vectorstore.PointIds;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.EmbeddingModel;
@@ -96,17 +95,6 @@ public class RagService {
     }
 
     /**
-     * 检索知识库并返回增强上下文（不调用生成模型）。
-     *
-     * @param query 自然语言查询
-     * @param topK  检索片段数量，null 或非正数时使用默认值
-     * @return 带编号、来源与相似度的上下文；空知识库/无命中时返回固定提示
-     */
-    public String query(String query, Integer topK) {
-        return query(query, topK, null, null);
-    }
-
-    /**
      * 带分类 / 标签过滤的检索（不调用生成模型）。
      *
      * @param query    自然语言查询
@@ -148,16 +136,7 @@ public class RagService {
     }
 
     /**
-     * 仅做向量检索，返回命中分块（供 rag_search 使用）。
-     *
-     * <p>Parent-Child 策略下默认按父块去重后返回父块级结果。
-     */
-    public List<Document> search(String query, Integer topK) {
-        return search(query, topK, true, null, null);
-    }
-
-    /**
-     * 带分类 / 标签过滤的向量检索。
+     * 带分类 / 标签过滤的向量检索（供 rag_search 与对话服务使用）。
      *
      * @param query         自然语言查询
      * @param topK          返回片段数，null 或非正数时使用默认值
@@ -172,18 +151,6 @@ public class RagService {
     }
 
     /**
-     * 仅做向量检索。
-     *
-     * @param query         自然语言查询
-     * @param topK          返回片段数，null 或非正数时使用默认值
-     * @param expandParents Parent-Child 策略下是否展开为去重后的父块结果
-     * @return 按相似度降序排列的分块
-     */
-    public List<Document> search(String query, Integer topK, boolean expandParents) {
-        return search(query, topK, expandParents, null, null);
-    }
-
-    /**
      * 按配置的切分策略把纯文本切块后写入向量库（Qdrant / SQLite），并归档原始文档。
      *
      * @param text     文本内容
@@ -193,8 +160,7 @@ public class RagService {
     public IngestResult ingest(String text, Map<String, String> metadata) {
         // 廉价参数校验先于门控：非法参数不应因他线程持锁而被报成“索引活动进行中”
         DocumentReindexer.requireText(text);
-        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("ingest");
-        try {
+        try (var lease = activity.acquireServiceWrite("ingest")) {
             String documentId = UUID.randomUUID().toString();
             Map<String, String> businessMetadata = withoutRetentionMarkers(metadata);
 
@@ -231,8 +197,6 @@ public class RagService {
                 }
                 throw e;
             }
-        } finally {
-            activity.releaseServiceWrite(lease);
         }
     }
 
@@ -251,11 +215,8 @@ public class RagService {
         // 廉价参数校验先于门控
         DocumentReindexer.requireDocumentId(documentId);
         DocumentReindexer.requireText(text);
-        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("reindex");
-        try {
+        try (var lease = activity.acquireServiceWrite("reindex")) {
             return documentReindexer.reindex(documentId, text, metadata, ReindexListener.NOOP);
-        } finally {
-            activity.releaseServiceWrite(lease);
         }
     }
 
@@ -270,11 +231,8 @@ public class RagService {
      * @throws IllegalStateException 任一步失败时
      */
     public CleanupResult cleanupOrphans() {
-        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("cleanup-orphans");
-        try {
+        try (var lease = activity.acquireServiceWrite("cleanup-orphans")) {
             return pointsPort.cleanupOrphans();
-        } finally {
-            activity.releaseServiceWrite(lease);
         }
     }
 
@@ -293,8 +251,7 @@ public class RagService {
         // 廉价参数校验先于门控
         DocumentReindexer.requireDocumentId(documentId);
         DocumentReindexer.requireText(text);
-        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("upsert");
-        try {
+        try (var lease = activity.acquireServiceWrite("upsert")) {
             requireArchiveEnabled();
 
             ArchivedDocument existing = documentArchive.find(documentId).orElse(null);
@@ -309,8 +266,6 @@ public class RagService {
             log.info("文档已写入: docId={}, chunks={}, created={}",
                     documentId, result.chunkCount(), existing == null);
             return result;
-        } finally {
-            activity.releaseServiceWrite(lease);
         }
     }
 
@@ -326,8 +281,7 @@ public class RagService {
         // 廉价参数校验先于门控
         DocumentReindexer.requireDocumentId(documentId);
         DocumentReindexer.requireText(text);
-        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("update");
-        try {
+        try (var lease = activity.acquireServiceWrite("update")) {
             requireArchiveEnabled();
 
             ArchivedDocument existing = documentArchive.find(documentId)
@@ -341,8 +295,6 @@ public class RagService {
             markIndexedQuietly(documentId);
             log.info("文档已更新: docId={}, chunks={}", documentId, result.chunkCount());
             return result;
-        } finally {
-            activity.releaseServiceWrite(lease);
         }
     }
 
@@ -362,8 +314,7 @@ public class RagService {
     public DeleteResult delete(String documentId) {
         // 廉价参数校验先于门控
         DocumentReindexer.requireDocumentId(documentId);
-        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("delete");
-        try {
+        try (var lease = activity.acquireServiceWrite("delete")) {
             boolean archiveEnabled = documentArchive.isEnabled();
             Optional<ArchivedDocument> archived =
                     archiveEnabled ? documentArchive.find(documentId) : Optional.empty();
@@ -396,8 +347,6 @@ public class RagService {
                 log.info("文档已删除: docId={}, archiveStatus={}", documentId, archiveStatus);
             }
             return new DeleteResult(documentExisted, archiveStatus);
-        } finally {
-            activity.releaseServiceWrite(lease);
         }
     }
 
@@ -411,8 +360,7 @@ public class RagService {
     public IngestResult reindexDocument(String documentId) {
         // 廉价参数校验先于门控
         DocumentReindexer.requireDocumentId(documentId);
-        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("reindex-document");
-        try {
+        try (var lease = activity.acquireServiceWrite("reindex-document")) {
             requireArchiveEnabled();
             ArchivedDocument document = documentArchive.find(documentId)
                     .orElseThrow(() -> new IllegalArgumentException("归档文档不存在: " + documentId));
@@ -437,8 +385,6 @@ public class RagService {
                 }
                 throw e;
             }
-        } finally {
-            activity.releaseServiceWrite(lease);
         }
     }
 
@@ -453,32 +399,6 @@ public class RagService {
         } catch (RuntimeException e) {
             log.error("复位归档签名失败，需手动重建: docId={}, 原因={}",
                     document.documentId(), e.toString());
-        }
-    }
-
-    /**
-     * 手动重建全部已归档文档的向量；不会清理归档之外的残留片段。
-     */
-    public RebuildResult reindexAll() {
-        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("reindex-all");
-        try {
-            return rebuildRunner.reindexAll();
-        } finally {
-            activity.releaseServiceWrite(lease);
-        }
-    }
-
-    /**
-     * 全量重建：先清空当前集合中由 small-rag 写入的片段，再按归档重建全部文档。
-     *
-     * <p>没有归档文档时拒绝执行，避免误清空知识库。
-     */
-    public RebuildResult rebuild() {
-        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("rebuild");
-        try {
-            return rebuildRunner.rebuild();
-        } finally {
-            activity.releaseServiceWrite(lease);
         }
     }
 
@@ -534,11 +454,8 @@ public class RagService {
      */
     public RebuildResult reindexArchived(boolean clearFirst, ReindexListener listener,
             Set<String> skipDocumentIds) {
-        IndexActivityGuard.Lease lease = activity.acquireServiceWrite("reindex-archived");
-        try {
+        try (var lease = activity.acquireServiceWrite("reindex-archived")) {
             return rebuildRunner.reindexArchived(clearFirst, listener, skipDocumentIds);
-        } finally {
-            activity.releaseServiceWrite(lease);
         }
     }
 
@@ -568,9 +485,10 @@ public class RagService {
         ChunkingService.ChunkingResult chunked = chunkingService.chunk(text, documentId);
         List<Document> documents = documentReindexer.buildDocuments(documentId, metadata, chunked);
         vectorStore.add(documents);
-        log.info("文档已入库: docId={}, strategy={}, chunks={}, parents={}, metadata={}",
+        // 只记 metadata 键名：完整业务 metadata 可能很大或含不应落日志的字段（INFO 口径与重切路径一致）
+        log.info("文档已入库: docId={}, strategy={}, chunks={}, parents={}, metadataKeys={}",
                 documentId, chunkingService.strategy(), chunked.chunks().size(),
-                chunked.parentCount(), metadata);
+                chunked.parentCount(), metadata == null ? List.of() : metadata.keySet());
         return new IngestResult(documentId, chunked.chunks().size(), chunked.parentCount());
     }
 
@@ -615,13 +533,6 @@ public class RagService {
      */
     public String buildContext(List<Document> documents) {
         return contextAssembler.buildContext(documents);
-    }
-
-    /**
-     * parent_id → 父块 point id 的确定性映射，重切后保持稳定。
-     */
-    public static UUID parentPointUuid(String parentId) {
-        return PointIds.parentPointUuid(parentId);
     }
 
     /**
