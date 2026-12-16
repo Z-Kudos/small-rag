@@ -130,7 +130,7 @@ class ChunkGraphBuilderTest {
 
     @Test
     void fromSearchHitsNormalizesBeforeTruncating() {
-        // 前 240 个字符全是空白：先按 2×120 截断再归一化会得到空 label 并丢掉后续正文
+        // 前 300 个字符全是空白：先按 2×80 截断再归一化会得到空 label 并丢掉后续正文
         String text = " ".repeat(300) + "正文";
         Map<String, Object> hit = Map.of("id", "p1", "text", text,
                 "metadata", Map.of("doc_id", "docA"));
@@ -144,8 +144,9 @@ class ChunkGraphBuilderTest {
 
     @Test
     void fromSearchHitsSnippetDoesNotSplitSurrogatePair() {
-        // 第 120 个 UTF-16 单元正好落在 emoji 的低代理上
-        String text = "a".repeat(119) + "😀" + "tail";
+        // F-5-10：检索命中图与全量图共用同一 label 截断常量（80）：
+        // 第 80 个 UTF-16 单元正好落在 emoji 的低代理上（79 个 a + emoji 占 80/81）
+        String text = "a".repeat(79) + "😀" + "tail";
         Map<String, Object> hit = Map.of("id", "p1", "text", text,
                 "metadata", Map.of("doc_id", "docA"));
 
@@ -154,7 +155,7 @@ class ChunkGraphBuilderTest {
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> nodes = (List<Map<String, Object>>) graph.get("nodes");
         String label = String.valueOf(nodes.get(0).get("label"));
-        assertThat(label).isEqualTo("a".repeat(119) + "…");
+        assertThat(label).isEqualTo("a".repeat(79) + "…");
         assertThat(label).doesNotContain("\uD83D");
     }
 

@@ -15,6 +15,7 @@ import static com.smallrag.ragmcp.rag.graph.GraphTestSupport.withHeading;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -135,6 +136,50 @@ class OnDemandGraphExpanderTest {
 
         assertThat(result).isPresent();
         verify(catalog, org.mockito.Mockito.times(1)).listChunks("docA");
+    }
+
+    @Test
+    void linksToDocumentNodeCarriesSourceFromTargetChunk() {
+        // F-5-11(a)：links_to 目标文档节点须与全量图一致地带 source（取自目标文档任一 chunk）
+        java.util.Map<String, Object> targetMeta = new java.util.LinkedHashMap<>();
+        targetMeta.put("doc_id", "docB");
+        targetMeta.put("chunk_type", "chunk");
+        targetMeta.put("source", "notes-b");
+        targetMeta.put("source_path", "/data/notes/b.md");
+        List<ChunkSummary> chunks = List.of(
+                chunk("c1", "docA", "chunk", null, null, "0", "参见 [[b.md]]",
+                        "/data/notes/a.md", List.of("b.md")),
+                new ChunkSummary("c2", "另一篇", targetMeta));
+
+        ChunkGraph.BuildResult result = OnDemandGraphExpander.expandFromCatalog(
+                catalogOf(chunks), "c1", 1, 100).orElseThrow();
+
+        assertThat(result.nodes()).filteredOn(node -> node.id().equals("document:docB"))
+                .singleElement()
+                .satisfies(node -> assertThat(node.attrs())
+                        .containsEntry("doc_id", "docB")
+                        .containsEntry("source", "notes-b"));
+    }
+
+    @Test
+    void bareHeadingSeedPopulatesSectionChunkCache() {
+        // F-5-11(c)：裸 heading 种子解析后须把命中片段写入 sectionChunks 缓存，
+        // depth>=1 展开该 section 时不再以 (docId, heading) 再查一次目录
+        ChunkCatalog catalog = mock(ChunkCatalog.class);
+        ChunkSummary inA = withHeading(chunk("c1", "docA", "chunk", null, null, "0",
+                "甲正文", "/data/notes/a.md", null), "指南 > 安装");
+        ChunkSummary inB = withHeading(chunk("c2", "docB", "chunk", null, null, "0",
+                "乙正文", "/data/notes/b.md", null), "指南 > 安装");
+        when(catalog.findByHeadingPath(null, "指南 > 安装")).thenReturn(List.of(inA, inB));
+        when(catalog.findByHeadingPath("docA", "指南 > 安装")).thenReturn(List.of(inA));
+
+        ChunkGraph.BuildResult result = OnDemandGraphExpander.expandFromCatalog(
+                catalog, "指南 > 安装", 1, 100).orElseThrow();
+
+        assertThat(result.nodes()).extracting(ChunkGraph.GraphNode::id)
+                .contains("section|docA|指南 > 安装", "c1");
+        verify(catalog, times(1)).findByHeadingPath(null, "指南 > 安装");
+        verify(catalog, never()).findByHeadingPath("docA", "指南 > 安装");
     }
 
     @Test

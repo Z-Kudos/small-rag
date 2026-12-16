@@ -134,7 +134,8 @@ final class ChunkGraphBuilder {
                 chunkNode.put("parent_id", metadata.get("parent_id"));
             }
             Object hitText = hit.get("text");
-            chunkNode.put("label", ChunkGraph.snippet(hitText == null ? null : hitText.toString(), 120));
+            // F-5-10：与 chunkNode 同走默认 snippet（统一 MAX_LABEL），不再单独 120
+            chunkNode.put("label", ChunkGraph.snippet(hitText == null ? null : hitText.toString()));
             putNode(nodes, seen, chunkNode);
             if (!docId.isBlank()) {
                 String docNodeId = ChunkGraph.DOCUMENT_PREFIX + docId;

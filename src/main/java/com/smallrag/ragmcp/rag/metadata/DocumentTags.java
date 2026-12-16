@@ -57,6 +57,12 @@ public final class DocumentTags {
 
     /**
      * 就地规范化元数据：合并标签来源、去重并 trimming，移除空的 category。
+     *
+     * <p>F-5-12 既定行为：{@code frontmatter_tags} 原文键<b>保留</b>在元数据中不删除，
+     * {@code tags} 是它与业务 {@code tags} 合并后的视图。用 {@code frontmatter_tags}
+     * 做过滤/统计（值仍是逗号拼接字符串）与用 {@code tags}（规范数组）结果一致，只是形态不同；
+     * {@code TagService.listTags} 再对两者取并集去重。删除原文键会改变既有 payload 输出，
+     * 故只文档化并由测试锁定，不在 normalize 中移除。
      */
     public static void normalize(Map<String, Object> metadata) {
         if (metadata == null) {

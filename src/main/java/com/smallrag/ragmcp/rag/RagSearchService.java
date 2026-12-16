@@ -186,7 +186,18 @@ class RagSearchService {
         Set<String> realParentIds = bestByParent.keySet().stream()
                 .filter(key -> !key.startsWith("point:"))
                 .collect(Collectors.toSet());
-        Map<String, ParentPoint> parents = pointsPort.fetchParents(realParentIds);
+        Map<String, ParentPoint> parents;
+        try {
+            parents = pointsPort.fetchParents(realParentIds);
+        } catch (RuntimeException e) {
+            // F-3-2：取回本身失败（瞬时故障）与父块缺失同路回退子块原文，
+            // 向量检索已成功，不得因父块补取失败让整次查询报错
+            log.warn("父块取回失败，回退为子块原文: {} ({})", realParentIds.size(), e.toString());
+            parents = Map.of();
+        }
+        if (parents == null) {
+            parents = Map.of();
+        }
 
         List<Candidate> candidates = new ArrayList<>(bestByParent.size());
         for (Map.Entry<String, Document> entry : bestByParent.entrySet()) {
@@ -247,8 +258,14 @@ class RagSearchService {
      * {@link #maxSimilarity(float[], List)}），属于向量缺失时的已知退化。
      */
     private List<Document> selectByMmr(List<Candidate> candidates, int limit) {
+        if (limit <= 0) {
+            return List.of();
+        }
         double lambda = Math.min(1d, Math.max(0d, properties.getMmrLambda()));
-        List<Candidate> pool = new ArrayList<>(candidates);
+        // F-3-10：非有限分数（NaN/Infinity）恒不大于 bestValue，会选出 null 并 NPE——剔除
+        List<Candidate> pool = candidates.stream()
+                .filter(candidate -> Double.isFinite(candidate.score()))
+                .collect(Collectors.toCollection(ArrayList::new));
         List<Candidate> selected = new ArrayList<>(limit);
 
         Candidate first = pool.stream().max(Comparator.comparingDouble(Candidate::score)).orElse(null);
@@ -268,6 +285,10 @@ class RagSearchService {
                     bestValue = value;
                     best = candidate;
                 }
+            }
+            if (best == null) {
+                // 池中候选的 MMR 值全为 NaN（如向量含 NaN）：停止选择，绝不加入 null
+                break;
             }
             selected.add(best);
             pool.remove(best);
@@ -342,8 +363,9 @@ class RagSearchService {
     private int resolveTopK(Integer topK) {
         int requested = (topK == null || topK <= 0) ? properties.getDefaultTopK() : topK;
         int max = Math.max(1, properties.getMaxTopK());
-        // 候选硬上限同时约束最终返回量：超过 MAX_FETCH_TOPK 的请求本来也只能拿到这么多
-        return Math.min(Math.min(requested, max), MAX_FETCH_TOPK);
+        // 候选硬上限同时约束最终返回量：超过 MAX_FETCH_TOPK 的请求本来也只能拿到这么多；
+        // F-3-10：defaultTopK 配成 0/负数时至少钳到 1，避免 MMR 与非 MMR 两条路径返回量不一致
+        return Math.max(1, Math.min(Math.min(requested, max), MAX_FETCH_TOPK));
     }
 
     /**

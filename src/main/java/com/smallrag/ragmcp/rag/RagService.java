@@ -384,24 +384,12 @@ public class RagService {
                 return result;
             } catch (RuntimeException e) {
                 if (!signatureInvalidated) {
-                    resetSignatureQuietly(document);
+                    // 签名复位统一在归档层（与 RagRebuildRunner 共用同一实现，F-3-7）：
+                    // 失败只告警，不能覆盖正在传播的原始重切异常
+                    documentArchive.resetSignatureQuietly(document);
                 }
                 throw e;
             }
-        }
-    }
-
-    /**
-     * 把归档签名复位为 {@code null}，让启动自动重切按原文重建。
-     *
-     * <p>复位本身失败只记 error：不能覆盖正在传播的原始异常，也不能改变删除/重切结果。
-     */
-    private void resetSignatureQuietly(ArchivedDocument document) {
-        try {
-            documentArchive.save(document.documentId(), document.text(), document.metadata(), null);
-        } catch (RuntimeException e) {
-            log.error("复位归档签名失败，需手动重建: docId={}, 原因={}",
-                    document.documentId(), e.toString());
         }
     }
 

@@ -38,6 +38,19 @@ class DocumentTagsTest {
     }
 
     @Test
+    void normalizeRetainsFrontmatterTagsOriginalKey() {
+        // F-5-12 锁定：frontmatter_tags 原文键保留在 payload 中，tags 是合并视图；
+        // 下游按 frontmatter_tags 过滤/统计是既定行为，不得被 normalize 悄悄删除
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put(DocumentTags.FIELD_FRONTMATTER_TAGS, "检索, 架构");
+
+        DocumentTags.normalize(metadata);
+
+        assertThat(metadata.get(DocumentTags.FIELD_FRONTMATTER_TAGS)).isEqualTo("检索, 架构");
+        assertThat(metadata.get(DocumentTags.FIELD_TAGS)).isEqualTo(List.of("检索", "架构"));
+    }
+
+    @Test
     void removesEmptyTagsAndCategory() {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put(DocumentTags.FIELD_TAGS, "  ");

@@ -134,6 +134,8 @@ class RagRebuildRunnerTest {
         // 逐篇锁定签名恢复：每篇文档各写一次当前签名，而不是 anyString 只证明“调了两次”
         verify(archive).markIndexed(eq(first.documentId()), eq("test-signature"));
         verify(archive).markIndexed(eq(second.documentId()), eq("test-signature"));
+        // T5 复核 M3：逐篇 eq 之外再界定总调用次数——以违例参数多调一次也必须被捕获
+        verify(archive, times(2)).markIndexed(anyString(), anyString());
     }
 
     @Test
@@ -262,7 +264,8 @@ class RagRebuildRunnerTest {
         verify(vectorStore, times(1)).add(anyList());
         verify(vectorStore, times(1)).delete(any(Filter.Expression.class));
         // 被撤销的文档可能已删旧片段或写了一半：签名必须复位，重启后由启动自愈重切
-        verify(archive).save(second.documentId(), second.text(), second.metadata(), null);
+        // F-3-7：复位统一委托归档层 resetSignatureQuietly（实现内即 save(..., null)）
+        verify(archive).resetSignatureQuietly(second);
     }
 
     @Test
@@ -310,6 +313,8 @@ class RagRebuildRunnerTest {
         verify(vectorStore, times(2)).add(anyList());
         verify(archive).markIndexed(eq(first.documentId()), eq("test-signature"));
         verify(archive).markIndexed(eq(second.documentId()), eq("test-signature"));
+        // T5 复核 M3：同上，总调用次数一并界定
+        verify(archive, times(2)).markIndexed(anyString(), anyString());
     }
 
     @Test
@@ -403,8 +408,9 @@ class RagRebuildRunnerTest {
         when(archive.listSummaries()).thenReturn(List.of(
                 ArchivedDocumentSummary.of(readable),
                 new ArchivedDocumentSummary(corruptId, Map.of(), null, UPDATED_AT, 10)));
-        when(archive.find(readableId)).thenReturn(Optional.of(readable));
-        when(archive.find(corruptId)).thenReturn(Optional.empty());
+        // F-3-6：清空预检只信任 verifyAllReadable（其内部已逐文件全读并核对索引一致性），
+        // 不再逐篇 find 第二遍；不可读 id 直接由它给出
+        when(archive.verifyAllReadable()).thenReturn(List.of(corruptId));
 
         assertThatThrownBy(() -> runner().rebuild())
                 .isInstanceOf(IllegalStateException.class)
@@ -412,6 +418,8 @@ class RagRebuildRunnerTest {
                 .hasMessageContaining(corruptId)
                 .hasMessageNotContaining(readableId);
         verify(vectorStore, never()).delete(any(Filter.Expression.class));
+        // 判别行：precheckClearable 的 find 循环——保留它会多读一遍每篇归档（F-3-6）
+        verify(archive, never()).find(anyString());
     }
 
     @Test
@@ -520,7 +528,7 @@ class RagRebuildRunnerTest {
 
         assertThat(result.failed()).isEqualTo(1);
         // 回退路径可能已删掉旧向量：签名必须复位为 null，启动自愈才会按原文重切
-        verify(archive).save(document.documentId(), document.text(), document.metadata(), null);
+        verify(archive).resetSignatureQuietly(document);
         verify(archive, never()).markIndexed(anyString(), anyString());
     }
 
@@ -529,8 +537,8 @@ class RagRebuildRunnerTest {
         ArchivedDocument document = archived("归档正文", Map.of(), "test-signature");
         stubArchive(archive, document);
         doThrow(new IllegalStateException("write failed")).when(vectorStore).add(anyList());
-        doThrow(new IllegalStateException("archive read-only"))
-                .when(archive).save(anyString(), anyString(), any(), isNull());
+        // F-3-7 后契约在归档层：resetSignatureQuietly 内部吞掉 save 失败只告警（真实实现
+        // 由 DocumentArchiveTest 锁定）；mock 只记录调用、不应让 quietly 方法抛出新异常
 
         // 复位签名自身失败只告警：原始重建失败必须照常计数并继续
         RagService.RebuildResult result = runner().reindexArchived(false, progress -> {

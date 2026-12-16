@@ -43,16 +43,18 @@ final class OnDemandGraphExpander {
         Map<String, List<ChunkSummary>> docChunks = new LinkedHashMap<>();
         Map<String, List<ChunkSummary>> sectionChunks = new LinkedHashMap<>();
         ChunkGraph.GraphNode start;
-        if (trimmed.startsWith("chunk:")) {
-            start = chunkSeed(catalog, summaries, trimmed.substring("chunk:".length()).strip());
-        } else if (trimmed.startsWith("doc:")) {
-            start = documentSeed(catalog, trimmed.substring("doc:".length()).strip(), docChunks);
-        } else if (trimmed.startsWith(ChunkGraph.SECTION_PREFIX)) {
-            String[] parts = trimmed.split("\\|", 3);
+        // F-5-9：前缀语法走 ChunkGraph.parseSeed 单一来源（与 oracle 同一 strip 口径）
+        ChunkGraph.ParsedSeed parsedSeed = ChunkGraph.parseSeed(trimmed);
+        if (parsedSeed.kind() == ChunkGraph.SeedKind.CHUNK) {
+            start = chunkSeed(catalog, summaries, parsedSeed.value());
+        } else if (parsedSeed.kind() == ChunkGraph.SeedKind.DOCUMENT) {
+            start = documentSeed(catalog, parsedSeed.value(), docChunks);
+        } else if (parsedSeed.kind() == ChunkGraph.SeedKind.SECTION) {
+            String[] parts = parsedSeed.value().split("\\|", 3);
             start = parts.length == 3
                     ? sectionSeed(catalog, sectionChunks, parts[1], parts[2]) : null;
         } else if (trimmed.contains(ChunkGraph.HEADING_SEPARATOR)) {
-            start = bareHeadingSeed(catalog, trimmed, warnings);
+            start = bareHeadingSeed(catalog, trimmed, warnings, sectionChunks);
         } else {
             start = chunkSeed(catalog, summaries, trimmed);
             if (start == null) {
@@ -60,7 +62,7 @@ final class OnDemandGraphExpander {
             }
             if (start == null) {
                 // 单级标题（无 " > "）在 point/document 均未命中后按 heading 兜底
-                start = bareHeadingSeed(catalog, trimmed, warnings);
+                start = bareHeadingSeed(catalog, trimmed, warnings, sectionChunks);
             }
         }
         if (start == null) {
@@ -69,6 +71,8 @@ final class OnDemandGraphExpander {
 
         Map<String, ChunkGraph.GraphNode> nodes = new LinkedHashMap<>();
         Set<ChunkGraph.GraphEdge> edges = new LinkedHashSet<>();
+        // F-5-11(b)：BFS 已解析过 links 的 chunk，前沿补齐时不再重复解析（避免重复工作与告警）
+        Set<String> linksResolvedChunks = new LinkedHashSet<>();
         Deque<Map.Entry<String, Integer>> queue = new ArrayDeque<>();
         Supplier<Map<String, String>> docIdByPath =
                 new Lazy<>(() -> sourcePathsByDocId(catalog, warnings));
@@ -85,7 +89,7 @@ final class OnDemandGraphExpander {
                 continue;
             }
             for (Neighbor neighbor : neighbors(current, catalog, summaries, docChunks, sectionChunks,
-                    docIdByPath, warnings)) {
+                    docIdByPath, warnings, linksResolvedChunks)) {
                 edges.add(neighbor.edge());
                 if (nodes.size() >= maxNodes || nodes.containsKey(neighbor.node().id())) {
                     continue;
@@ -95,7 +99,7 @@ final class OnDemandGraphExpander {
             }
         }
         // 与 expand() 的诱导子图对齐：补齐已访问节点之间未在 BFS 中走过的边
-        addFrontierEdges(edges, nodes, summaries, docIdByPath, warnings);
+        addFrontierEdges(edges, nodes, summaries, docIdByPath, warnings, linksResolvedChunks);
         List<ChunkGraph.GraphEdge> keptEdges = edges.stream()
                 .filter(edge -> nodes.containsKey(edge.from()) && nodes.containsKey(edge.to()))
                 .toList();
@@ -153,12 +157,13 @@ final class OnDemandGraphExpander {
      * 多文档命中时取首个文档并记 warning。
      */
     private static ChunkGraph.GraphNode bareHeadingSeed(ChunkCatalog catalog, String headingPath,
-            List<String> warnings) {
+            List<String> warnings, Map<String, List<ChunkSummary>> sectionChunks) {
         if (headingPath == null || headingPath.isBlank()) {
             return null;
         }
         Map<String, ChunkSummary> firstByDoc = new LinkedHashMap<>();
-        for (ChunkSummary chunk : catalog.findByHeadingPath(null, headingPath)) {
+        List<ChunkSummary> hits = catalog.findByHeadingPath(null, headingPath);
+        for (ChunkSummary chunk : hits) {
             String docId = ChunkGraph.stringField(chunk.metadata(), "doc_id");
             if (docId != null) {
                 firstByDoc.putIfAbsent(docId, chunk);
@@ -172,7 +177,15 @@ final class OnDemandGraphExpander {
                     + " candidates=" + firstByDoc.keySet());
         }
         Map.Entry<String, ChunkSummary> first = firstByDoc.entrySet().iterator().next();
-        return ChunkGraph.sectionNode(ChunkGraph.sectionId(first.getKey(), headingPath), first.getKey(),
+        // F-5-11(c)：已查到的命中按文档过滤后写入 sectionChunks 缓存，depth>=1 展开该
+        // section 时直接复用，不再以 (docId, headingPath) 重复查询目录
+        String firstDocId = first.getKey();
+        List<ChunkSummary> firstDocChunks = hits.stream()
+                .filter(chunk -> firstDocId.equals(ChunkGraph.stringField(chunk.metadata(), "doc_id")))
+                .toList();
+        sectionChunks.putIfAbsent(ChunkGraph.sectionId(firstDocId, headingPath),
+                ChunkGraph.orderedChunks(firstDocChunks));
+        return ChunkGraph.sectionNode(ChunkGraph.sectionId(firstDocId, headingPath), firstDocId,
                 headingPath, first.getValue().metadata());
     }
 
@@ -180,11 +193,13 @@ final class OnDemandGraphExpander {
     private static List<Neighbor> neighbors(ChunkGraph.GraphNode node, ChunkCatalog catalog,
             Map<String, ChunkSummary> summaries, Map<String, List<ChunkSummary>> docChunks,
             Map<String, List<ChunkSummary>> sectionChunks,
-            Supplier<Map<String, String>> docIdByPath, List<String> warnings) {
+            Supplier<Map<String, String>> docIdByPath, List<String> warnings,
+            Set<String> linksResolvedChunks) {
         return switch (node.type()) {
             case "document" -> documentNeighbors(node, catalog, summaries, docChunks);
             case "section" -> sectionNeighbors(node, catalog, summaries, sectionChunks);
-            case "chunk" -> chunkNeighbors(node, catalog, summaries, docIdByPath, warnings);
+            case "chunk" -> chunkNeighbors(node, catalog, summaries, docChunks, docIdByPath,
+                    warnings, linksResolvedChunks);
             default -> List.of();
         };
     }
@@ -227,8 +242,9 @@ final class OnDemandGraphExpander {
     }
 
     private static List<Neighbor> chunkNeighbors(ChunkGraph.GraphNode node, ChunkCatalog catalog,
-            Map<String, ChunkSummary> summaries, Supplier<Map<String, String>> docIdByPath,
-            List<String> warnings) {
+            Map<String, ChunkSummary> summaries, Map<String, List<ChunkSummary>> docChunks,
+            Supplier<Map<String, String>> docIdByPath, List<String> warnings,
+            Set<String> linksResolvedChunks) {
         List<Neighbor> neighbors = new ArrayList<>();
         ChunkSummary chunk = summaries.get(node.id());
         if (chunk == null) {
@@ -277,11 +293,21 @@ final class OnDemandGraphExpander {
         }
         List<String> links = ChunkGraph.linksMeta(metadata);
         if (!links.isEmpty()) {
+            // F-5-11(b)：记录已解析集合，前沿补齐时跳过这些 chunk 的重复解析
+            linksResolvedChunks.add(node.id());
             String currentSource = ChunkGraph.stringField(metadata, "source_path");
             for (ChunkGraph.ResolvedLink link : ChunkGraph.resolveLinks(node.id(), currentSource, links,
                     docIdByPath.get(), warnings)) {
-                ChunkGraph.GraphNode document = ChunkGraph.chunkDocumentNode(link.docId(),
-                        Map.of("doc_id", link.docId()));
+                // F-5-11(a)：目标文档节点与全量图一致——用目标文档任一 chunk 的 metadata
+                // 构造（带 source），而不是只有 doc_id 的最小节点；目录查询走 docChunks 缓存
+                List<ChunkSummary> targetChunks = docChunks.computeIfAbsent(link.docId(), id -> {
+                    List<ChunkSummary> found = catalog.listChunks(id);
+                    return ChunkGraph.orderedChunks(found == null ? List.of() : found);
+                });
+                Map<String, Object> targetMetadata = targetChunks.isEmpty()
+                        ? Map.of("doc_id", link.docId())
+                        : targetChunks.get(0).metadata();
+                ChunkGraph.GraphNode document = ChunkGraph.chunkDocumentNode(link.docId(), targetMetadata);
                 neighbors.add(new Neighbor(document, link.edge()));
             }
         }
@@ -294,7 +320,8 @@ final class OnDemandGraphExpander {
      */
     private static void addFrontierEdges(Set<ChunkGraph.GraphEdge> edges,
             Map<String, ChunkGraph.GraphNode> nodes, Map<String, ChunkSummary> summaries,
-            Supplier<Map<String, String>> docIdByPath, List<String> warnings) {
+            Supplier<Map<String, String>> docIdByPath, List<String> warnings,
+            Set<String> linksResolvedChunks) {
         for (Map.Entry<String, ChunkSummary> entry : summaries.entrySet()) {
             String pointId = entry.getKey();
             ChunkGraph.GraphNode node = nodes.get(pointId);
@@ -321,9 +348,10 @@ final class OnDemandGraphExpander {
                     edges.add(new ChunkGraph.GraphEdge(parentPointId, pointId, "parent_of"));
                 }
             }
-            // links_to 前沿边：两端都已访问、但源 chunk 因 maxNodes/深度未展开时补齐
+            // links_to 前沿边：两端都已访问、但源 chunk 因 maxNodes/深度未展开时补齐；
+            // BFS 已解析过的 chunk 跳过（边已在 BFS 中加入），避免重复解析与告警重复产生
             List<String> links = ChunkGraph.linksMeta(metadata);
-            if (!links.isEmpty()) {
+            if (!links.isEmpty() && !linksResolvedChunks.contains(pointId)) {
                 String currentSource = ChunkGraph.stringField(metadata, "source_path");
                 for (ChunkGraph.ResolvedLink link : ChunkGraph.resolveLinks(pointId, currentSource, links,
                         docIdByPath.get(), warnings)) {

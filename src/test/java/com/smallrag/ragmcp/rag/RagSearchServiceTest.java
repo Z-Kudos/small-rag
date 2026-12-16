@@ -505,6 +505,62 @@ class RagSearchServiceTest {
     }
 
     @Test
+    void parentFetchFailureFallsBackToChildText() {
+        // F-3-2：fetchParents 本身抛异常（瞬时故障）须与父块缺失同路回退子块原文，
+        // 而不是让已成功的向量检索整体失败（Javadoc 承诺的“取回失败”回退）
+        VectorStore vectorStore = mock(VectorStore.class);
+        FakeDocumentPointsPort pointsPort = new FakeDocumentPointsPort();
+        pointsPort.fetchParentsFailure = new IllegalStateException("qdrant down");
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(
+                childHit("doc-1#p0", "命中的子块", 0.9)));
+        RagSearchService service = searchService(vectorStore, parentChildProperties(), pointsPort,
+                mock(EmbeddingModel.class));
+
+        List<Document> results = service.search("问题", 2, true, null, null);
+
+        assertThat(results).extracting(Document::getText).containsExactly("命中的子块");
+    }
+
+    @Test
+    void mmrSkipsNaNScoredCandidatesInsteadOfSelectingNull() {
+        // F-3-10：NaN 分数候选恒不大于 bestValue，旧实现会选出 null 并 NPE；
+        // 修正后非有限分数候选被跳过，只返回有限分数的候选
+        VectorStore vectorStore = mock(VectorStore.class);
+        EmbeddingModel embeddingModel = mock(EmbeddingModel.class);
+        RagProperties properties = fixedProperties();
+        properties.setMmrLambda(0.5);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(
+                plainHit("坏分数甲", Double.NaN),
+                plainHit("坏分数乙", Double.NaN),
+                plainHit("正常分数", 0.9)));
+        when(embeddingModel.embed(anyList())).thenReturn(List.of(
+                new float[] {1f, 0f}, new float[] {0f, 1f}, new float[] {1f, 1f}));
+        RagSearchService service = searchService(vectorStore, properties,
+                new FakeDocumentPointsPort(), embeddingModel);
+
+        List<Document> results = service.search("问题", 2, true, null, null);
+
+        assertThat(results).extracting(Document::getText).containsExactly("正常分数");
+    }
+
+    @Test
+    void defaultTopKOfZeroIsClampedToOne() {
+        // F-3-10：defaultTopK 配成 0 时 resolveTopK 旧实现返回 0（MMR 路径却仍选一条）；
+        // 修正后请求量至少钳到 1，非 MMR 路径的 fetchTopK 可见
+        VectorStore vectorStore = mock(VectorStore.class);
+        RagProperties properties = fixedProperties();
+        properties.setMmrLambda(1d);
+        properties.setDefaultTopK(0);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
+        RagSearchService service = searchService(vectorStore, properties,
+                new FakeDocumentPointsPort(), mock(EmbeddingModel.class));
+
+        service.search("问题", null, false, null, null);
+
+        assertThat(captorRequest(vectorStore).getTopK()).isEqualTo(1);
+    }
+
+    @Test
     void blankQueryShortCircuitsBeforeVectorSearch() {
         VectorStore vectorStore = mock(VectorStore.class);
         RagSearchService service = searchService(vectorStore, new RagProperties(),

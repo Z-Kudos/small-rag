@@ -50,7 +50,11 @@ public final class ChunkGraph {
     public record BuildResult(List<GraphNode> nodes, List<GraphEdge> edges, List<String> warnings) {
     }
 
-    private static final int MAX_LABEL = 80;
+    /**
+     * 节点 label 的统一截断长度（F-5-10）：全量图、按需扩展与检索命中图共用同一常量，
+     * 同一 chunk 在不同入口的 label 不得不一致。包级可见供 {@link ChunkGraphBuilder} 使用。
+     */
+    static final int MAX_LABEL = 80;
 
     /** 子图最大扩展步数：MCP 层钳制与内部展开共用同一来源。 */
     public static final int MAX_DEPTH = 2;
@@ -64,6 +68,36 @@ public final class ChunkGraph {
             "links_ambiguous: chunk=%s target=%s candidates=%s";
 
     private ChunkGraph() {
+    }
+
+    /** 种子语法种类：显式前缀优先，无前缀时为裸值待目录探测。 */
+    enum SeedKind {
+        CHUNK, DOCUMENT, SECTION, BARE
+    }
+
+    /**
+     * 解析后的种子：{@code value} 对 CHUNK/DOCUMENT 是去前缀并 strip 后的裸值，
+     * 对 SECTION 是原始整串（调用方再按 {@code |} 拆分），对 BARE 是 strip 后的整串。
+     */
+    record ParsedSeed(SeedKind kind, String value) {
+    }
+
+    /**
+     * 种子语法解析的单一来源（F-5-9）：按需路径与测试 oracle 共用，前缀后空白统一 strip，
+     * 避免同一 seed 字符串在两条路径上解析不一致（如 {@code "doc: docA"}）。
+     */
+    static ParsedSeed parseSeed(String seed) {
+        String trimmed = seed == null ? "" : seed.strip();
+        if (trimmed.startsWith("chunk:")) {
+            return new ParsedSeed(SeedKind.CHUNK, trimmed.substring("chunk:".length()).strip());
+        }
+        if (trimmed.startsWith("doc:")) {
+            return new ParsedSeed(SeedKind.DOCUMENT, trimmed.substring("doc:".length()).strip());
+        }
+        if (trimmed.startsWith(SECTION_PREFIX)) {
+            return new ParsedSeed(SeedKind.SECTION, trimmed);
+        }
+        return new ParsedSeed(SeedKind.BARE, trimmed);
     }
 
     /**
@@ -282,7 +316,7 @@ public final class ChunkGraph {
         }).toList();
     }
 
-    private static String snippet(String text) {
+    static String snippet(String text) {
         return snippet(text, MAX_LABEL);
     }
 

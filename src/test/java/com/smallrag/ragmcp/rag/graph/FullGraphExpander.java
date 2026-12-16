@@ -78,15 +78,17 @@ final class FullGraphExpander {
         if (seed == null || seed.isBlank()) {
             return null;
         }
-        String trimmed = seed.strip();
+        // F-5-9：前缀语法与按需路径共用 ChunkGraph.parseSeed 的单一来源
+        ChunkGraph.ParsedSeed parsed = ChunkGraph.parseSeed(seed);
+        String trimmed = parsed.value();
         // doc:<uuid> | chunk:<pointId> | section|<...>
-        if (trimmed.startsWith("doc:")) {
-            return ChunkGraph.DOCUMENT_PREFIX + trimmed.substring("doc:".length());
+        if (parsed.kind() == ChunkGraph.SeedKind.DOCUMENT) {
+            return ChunkGraph.DOCUMENT_PREFIX + trimmed;
         }
-        if (trimmed.startsWith("chunk:")) {
-            return trimmed.substring("chunk:".length());
+        if (parsed.kind() == ChunkGraph.SeedKind.CHUNK) {
+            return trimmed;
         }
-        if (trimmed.startsWith(ChunkGraph.SECTION_PREFIX)) {
+        if (parsed.kind() == ChunkGraph.SeedKind.SECTION) {
             return trimmed;
         }
         // 先看是否为已知 chunk id / document id

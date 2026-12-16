@@ -25,6 +25,8 @@ class FullGraphExpanderTest {
 
         assertThat(FullGraphExpander.resolveSeed(result, "docA")).isEqualTo("document:docA");
         assertThat(FullGraphExpander.resolveSeed(result, "doc:docA")).isEqualTo("document:docA");
+        // F-5-9：前缀后的空白与按需路径同一口径（strip 后再拼接），不得产生 "document: docA"
+        assertThat(FullGraphExpander.resolveSeed(result, "doc: docA")).isEqualTo("document:docA");
         assertThat(FullGraphExpander.resolveSeed(result, "指南 > 使用"))
                 .isEqualTo("section|docA|指南 > 使用");
         // docA/docB 均有“指南 > 安装”：多文档同名标题不猜，返回 null（与 catalog 路径告警一致）

@@ -153,9 +153,11 @@ class RagRebuildRunner {
     /**
      * 清空前的写栅栏、可读性预检与取消检查。
      *
-     * <p>清空不可逆：先逐篇确认归档全文仍可读，损坏文档的向量被清掉后无法重建。
-     * 摘要索引会静默跳过损坏文件，因此先直接扫描文件校验，再核对摘要条目。
-     * 预检通过后调用方才可失效签名并清空。
+     * <p>清空不可逆：先确认归档全文仍可读，损坏文档的向量被清掉后无法重建。
+     * {@link DocumentArchive#verifyAllReadable()} 已逐文件全读全文并核对
+     * “摘要索引 ↔ 文件集合”一致性（还会报告卷不可见/目录为空时的全部已知 id），
+     * 其结果即权威结论（F-3-6）：此处不再逐篇 {@code find} 第二遍全读，
+     * 只保留基于内存摘要的取消检查。预检通过后调用方才可失效签名并清空。
      *
      * @param progress 进度回调
      * @return false 表示预检期间收到取消；true 表示可以进入不可逆步骤
@@ -166,10 +168,6 @@ class RagRebuildRunner {
         for (ArchivedDocumentSummary summary : documentArchive.listSummaries()) {
             if (progress.isCancelled()) {
                 return false;
-            }
-            if (!unreadable.contains(summary.documentId())
-                    && documentArchive.find(summary.documentId()).isEmpty()) {
-                unreadable.add(summary.documentId());
             }
         }
         if (!unreadable.isEmpty()) {
@@ -255,14 +253,14 @@ class RagRebuildRunner {
                 // 写权限已被撤销：立即停止，不能把后续文档算作失败；但当前文档可能已删旧片段
                 // 或只写了一半，与普通失败一样复位签名，重启后由启动自愈重切
                 log.warn("重建任务写权限已撤销，停止重建: docId={}", documentId);
-                resetSignatureQuietly(documentId, document);
+                documentArchive.resetSignatureQuietly(document);
                 throw e;
             } catch (Exception e) {
                 failed++;
                 consecutiveFailures++;
                 progress.onDocumentFinished(documentId, false);
                 log.warn("重建失败: docId={}, 原因={}", documentId, e.toString());
-                resetSignatureQuietly(documentId, document);
+                documentArchive.resetSignatureQuietly(document);
                 if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
                     log.error("连续 {} 篇重建失败，中止本次任务", consecutiveFailures);
                     progress.onProgress(new ReindexProgress(ReindexProgress.Stage.ABORTED,
@@ -284,24 +282,4 @@ class RagRebuildRunner {
                 total, processed, succeeded, failed, null, false);
     }
 
-    /**
-     * 重建失败后把归档签名复位为 {@code null}，让启动自动重切按原文重建。
-     *
-     * <p>失败路径可能已经删除了旧向量（无法枚举 point id 时的先删后写回退）或留下重复片段：
-     * 若归档仍保留当前签名，启动自愈会误判文档已是最新而永久跳过。复位本身失败只告警，
-     * 不能覆盖正在传播的原始重建失败。
-     *
-     * @param documentId 文档 id
-     * @param document   已读取的归档文档；归档不可读时为 {@code null}，此时无需复位
-     */
-    private void resetSignatureQuietly(String documentId, ArchivedDocument document) {
-        if (document == null) {
-            return;
-        }
-        try {
-            documentArchive.save(documentId, document.text(), document.metadata(), null);
-        } catch (RuntimeException e) {
-            log.warn("重建失败后复位归档签名失败，需手动重建: docId={}, 原因={}", documentId, e.toString());
-        }
-    }
 }

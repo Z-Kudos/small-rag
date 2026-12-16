@@ -42,6 +42,9 @@ public final class FakeDocumentPointsPort implements DocumentPointsPort {
     /** 非 null 时 cleanupOrphans 抛出该异常。 */
     public IllegalStateException cleanupFailure;
 
+    /** 非 null 时 fetchParents 抛出该异常（F-3-2：取回异常路径）。 */
+    public RuntimeException fetchParentsFailure;
+
     public final List<Set<String>> deletedBatches = new ArrayList<>();
 
     /** fetchParents 收到的 parentIds 调用顺序（null 原样记录，空集合记录为空集合）。 */
@@ -90,6 +93,9 @@ public final class FakeDocumentPointsPort implements DocumentPointsPort {
     @Override
     public Map<String, ParentPoint> fetchParents(Set<String> parentIds) {
         fetchParentsCalls.add(parentIds == null ? null : new LinkedHashSet<>(parentIds));
+        if (fetchParentsFailure != null) {
+            throw fetchParentsFailure;
+        }
         // 契约：null / 空集合返回空 map；否则只返回被请求的父块
         if (parentIds == null || parentIds.isEmpty() || parents == null) {
             return Map.of();
