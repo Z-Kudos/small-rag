@@ -111,6 +111,12 @@ final class OpenAiEndpoint {
      * 脱敏展示 URL：把 authority 中的 userinfo（{@code user:pass@}）替换为 {@code ***@}，
      * 供日志与异常消息使用；无 userinfo 时原样返回，路径中的 {@code @} 不受影响。
      *
+     * <p>无 {@code //} 的畸形形态（如 {@code user:pass@host/v1}、
+     * {@code http:user:pass@host/v1}）没有 authority 起点：其首段（第一个 {@code /}、
+     * {@code ?}、{@code #} 之前）含 {@code @} 时同样把 {@code @} 前内容整体替换为
+     * {@code ***}，输出与正常形态一致的 {@code ***@host...}（保留 host 与路径便于排障，
+     * 且不回显原文口令）；首段无 {@code @} 时原样返回，路径中的 {@code @} 不受影响。
+     *
      * @param baseUrl 配置值，可为 null
      * @return 脱敏后的值；null 输入返回 null
      */
@@ -120,23 +126,21 @@ final class OpenAiEndpoint {
         }
         String value = baseUrl.strip();
         int authorityStart = value.indexOf("//");
-        if (authorityStart < 0) {
-            return value;
-        }
-        authorityStart += 2;
-        int authorityEnd = value.length();
-        for (int i = authorityStart; i < value.length(); i++) {
+        int segmentStart = authorityStart < 0 ? 0 : authorityStart + 2;
+        int segmentEnd = value.length();
+        for (int i = segmentStart; i < value.length(); i++) {
             char c = value.charAt(i);
             if (c == '/' || c == '?' || c == '#') {
-                authorityEnd = i;
+                segmentEnd = i;
                 break;
             }
         }
-        int at = value.lastIndexOf('@', authorityEnd - 1);
-        if (at < authorityStart) {
+        int at = segmentEnd == 0 ? -1 : value.lastIndexOf('@', segmentEnd - 1);
+        if (at < segmentStart) {
             return value;
         }
-        return value.substring(0, authorityStart) + "***" + value.substring(at);
+        String prefix = (authorityStart < 0 ? "" : value.substring(0, segmentStart)) + "***";
+        return prefix + value.substring(at);
     }
 
     /**

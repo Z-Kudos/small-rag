@@ -81,6 +81,23 @@ class OpenAiEndpointTest {
     }
 
     @Test
+    void redactedStripsUserinfoOnMalformedUrlsWithoutDoubleSlash() {
+        // 无 "//" 的畸形形态：首段（第一个 /,?,# 之前）含 "@" 时，其前内容同样不得回显口令；
+        // 输出与正常形态一致的 "***@host..." 形状，保留 host/路径便于排障
+        assertThat(OpenAiEndpoint.redacted("user:s3cr3t@host/v1"))
+                .isEqualTo("***@host/v1")
+                .doesNotContain("s3cr3t");
+        assertThat(OpenAiEndpoint.redacted("http:user:s3cr3t@host/v1"))
+                .isEqualTo("***@host/v1")
+                .doesNotContain("s3cr3t");
+        // 路径中的 "@" 不在首段，不受影响
+        assertThat(OpenAiEndpoint.redacted("host/v1/@me"))
+                .isEqualTo("host/v1/@me");
+        assertThat(OpenAiEndpoint.redacted("/v1/@me"))
+                .isEqualTo("/v1/@me");
+    }
+
+    @Test
     void problemDoesNotLeakUserinfoForUnparseableUrl() {
         // 空格让 URI 解析失败：异常消息不得回显含口令的原始输入
         assertThat(OpenAiEndpoint.problem("http://user:s3cr3t@ho st/v1"))

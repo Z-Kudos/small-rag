@@ -3,6 +3,7 @@ package com.smallrag.ragmcp.mcp;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.sources.SourceSyncService;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.mcp.annotation.McpTool;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
@@ -82,6 +83,19 @@ class RagSourceToolsTest {
         // 数值断言走 JSON 字段：contains("\"parentCount\":1") 对 10 也成立
         assertThat(MAPPER.readTree(json).path("chunkCount").intValue()).isEqualTo(2);
         assertThat(MAPPER.readTree(json).path("parentCount").intValue()).isEqualTo(1);
+    }
+
+    @Test
+    void ragDeleteDescriptionExplainsTombstoneCleanedSemantics() throws Exception {
+        // MCP 客户端只看得到工具描述：必须说明 tombstoneCleaned=true 是墓碑已记录而非已清除
+        McpTool annotation = RagSourceTools.class
+                .getMethod("ragDelete", String.class)
+                .getAnnotation(McpTool.class);
+
+        assertThat(annotation).isNotNull();
+        assertThat(annotation.description())
+                .contains("tombstoneCleaned=true 表示墓碑已记录")
+                .contains("并非墓碑已清除");
     }
 
     @Test

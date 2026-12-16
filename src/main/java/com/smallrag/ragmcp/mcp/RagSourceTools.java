@@ -83,7 +83,7 @@ public class RagSourceTools {
      * @param documentId 文档 id（UUID）
      * @return 删除回执：documentId、deleted、documentExisted、archiveStatus、tombstoneCleaned
      */
-    @McpTool(name = "rag_delete", description = "按 documentId 删除文档的全部向量和原文归档")
+    @McpTool(name = "rag_delete", description = "按 documentId 删除文档的全部向量和原文归档；tombstoneCleaned=true 表示墓碑已记录（后续目录同步不会自动复活该文档），并非墓碑已清除")
     public String ragDelete(
             @McpToolParam(description = "文档 id（UUID）", required = true) String documentId) {
         log.debug("MCP rag_delete 调用，documentId={}", documentId);
