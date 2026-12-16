@@ -25,11 +25,14 @@ public final class Exceptions {
      *
      * <p>URL 模式的 scheme 总长限 32 并要求前置非 scheme 字符边界（负向后顾）：无界 scheme +
      * 逐位置回退在长无空格字母数字段上是 O(n²)（80k 段 REDoS 实测）；限长后每处尝试至多回退
-     * 32 步、且段内位置被边界排除，整体线性。secret 赋值的前缀同样限长 32 并要求键首边界，
-     * 复合键（{@code access_token}、{@code mysecret}）整体命中，长段内不逐位重试。
+     * 32 步、且段内位置被边界排除，整体线性。userinfo 段一直匹配到 authority 的最后一个
+     * {@code @}（口令本身含 {@code @} 时也整体遮盖，与 {@code OpenAiEndpoint.redacted} 口径一致），
+     * 段内不含空白与 {@code /}，失败回退仍被单个 authority 段长度约束。secret 赋值的前缀同样
+     * 限长 32 并要求键首边界，复合键（{@code access_token}、{@code mysecret}）整体命中，
+     * 长段内不逐位重试。
      */
     private static final Pattern URL_USERINFO = Pattern.compile(
-            "(?<![A-Za-z0-9+.\\-])([a-zA-Z][a-zA-Z0-9+.\\-]{0,31}://)[^\\s/@]+@");
+            "(?<![A-Za-z0-9+.\\-])([a-zA-Z][a-zA-Z0-9+.\\-]{0,31}://)[^\\s/]+@");
 
     private static final Pattern BEARER_TOKEN =
             Pattern.compile("(?i)(Bearer\\s+)[A-Za-z0-9._~+/=\\-]{8,}");

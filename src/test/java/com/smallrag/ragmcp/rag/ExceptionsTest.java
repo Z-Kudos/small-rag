@@ -45,4 +45,12 @@ class ExceptionsTest {
 
         assertThat(message).isEqualTo("second");
     }
+
+    @Test
+    void redactsMultiAtUserinfoUpToLastAtSign() {
+        // 口令本身含 @：userinfo 必须遮盖到 authority 的最后一个 @，
+        // 与 OpenAiEndpoint.redacted 的 lastIndexOf('@') 口径一致
+        assertThat(Exceptions.redactSecrets("https://user:p@ss@host/v1"))
+                .isEqualTo("https://***@host/v1");
+    }
 }
