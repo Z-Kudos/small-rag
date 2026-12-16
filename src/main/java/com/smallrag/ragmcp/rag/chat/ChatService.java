@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
@@ -31,7 +32,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedDeque;
 
 /**
  * 基于 RAG 的可选对话服务：先检索知识库拼装上下文，再调用独立的 Chat 模型生成回答。
@@ -43,6 +43,12 @@ import java.util.concurrent.ConcurrentLinkedDeque;
  * 下次启动加载并套用与运行时相同的截断规则；归档禁用或不可写时只保留内存，重启即丢失。
  * 对话模型调用经 {@link ChatCallBreaker} 熔断保护。
  * 不取索引活动锁：检索与 {@code rag_search} 同级，只读。
+ *
+ * <p>持久化边界（F-10-3，评估后有意不扩展）：写入是“临时文件 + 原子 rename”，
+ * 没有文件/目录 fsync——进程崩溃不会丢历史，掉电可能丢最近若干轮（非关键数据）；
+ * 每轮重写全部会话，成本随总历史线性增长；启动加载整文件读入，文件大小不设上限
+ * （解析后再按会话/消息/字符上限裁剪，畸形超大文件在解析阶段的内存峰值不受控）。
+ * 需要更强耐久性或上限时再复用项目的状态文件原子写工具。
  *
  * @author zjk
  */
@@ -100,7 +106,9 @@ public class ChatService {
      * 会话历史：access-order 的 LinkedHashMap，读取即刷新访问顺序；超过上限时
      * 从最久未用端淘汰，但跳过正在模型调用中的会话（见 {@link #evictExcess()}）。
      *
-     * <p>每个会话的 deque 只在它自己的 history 锁下写入；持久化不读取 deque，
+     * <p>每个会话的 deque 只在它自己的 history 锁下访问（F-10-4：全部读写都在
+     * {@code synchronized (history)} 内，故用非并发的 {@link ArrayDeque}；
+     * 并发容器只会制造“存在无锁访问”的错觉）；持久化不读取 deque，
      * 而是读取追加时在锁内整体替换的不可变快照 {@link #latestSnapshots}。
      */
     private final Map<String, Deque<Message>> sessions = new LinkedHashMap<>(16, 0.75f, true);
@@ -212,7 +220,7 @@ public class ChatService {
             // access-order：get 会把该会话移到队尾，淘汰时先丢最久未用者
             Deque<Message> history = sessions.get(sessionId);
             if (history == null) {
-                history = new ConcurrentLinkedDeque<>();
+                history = new ArrayDeque<>();
                 sessions.put(sessionId, history);
             }
             activeSessions.merge(sessionId, 1, Integer::sum);
@@ -412,7 +420,7 @@ public class ChatService {
         int maxChars = properties.getChat().getMaxHistoryChars();
         for (Map.Entry<String, List<StoredMessage>> entry
                 : entries.subList(Math.max(0, entries.size() - MAX_SESSIONS), entries.size())) {
-            Deque<Message> history = new ConcurrentLinkedDeque<>();
+            Deque<Message> history = new ArrayDeque<>();
             for (StoredMessage message : entry.getValue()) {
                 Message restored = restore(message);
                 if (restored != null) {
