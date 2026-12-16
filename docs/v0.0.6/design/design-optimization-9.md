@@ -1,6 +1,6 @@
 ---
 title: v0.0.6 设计优化第九轮：精简、安全与逻辑收口
-status: draft
+status: done
 version: 0.0.6
 updated: 2026-12-16
 owners: [zjk]
@@ -41,6 +41,8 @@ WP1 正确性与安全（5 Important）→ WP2 精简与卫生（死代码/重�
 | 4 | G9 `shutdown()` 终态分支提前释放活动锁，worker 可能仍在 `cleanupOrphans` 写索引 | 修复：释放租约前统一等待 worker 退出（join 有界）；未退出走宽限期，不在存活 worker 上 `takeLease`。补测试 |
 | 5 | G10 TTL 清理（`deleteArchive=true`）先删向量后删归档且不复位签名 | 修复：`deleteArchive=true` 时改为调用 `ragService.delete(documentId)`（已崩溃安全：预复位→删向量→删归档），再做墓碑清理；`deleteArchive=false` 分支保持“标记”设计并文档化其语义。补测试：归档删除抛异常后签名为 null |
 
+**结果**：5 项全部落地（T1–T3，2026-12-16）；验证与残余见 `.superpowers/sdd/plan-design-optimization-9/task-*-report.md`。
+
 ### 3.3 WP2 精简与卫生
 
 - **死代码/未用成员**：按各组报告删除（如 `SqliteFilters.toNumber` 不可达分支、未用 import/字段、死 API：`RagService.search` 重载/`reindexAll`/`rebuild`/`parentPointUuid` 若无生产调用方则降可见性或删除，测试保留必要时改包内）。
@@ -77,6 +79,15 @@ WP1 正确性与安全（5 Important）→ WP2 精简与卫生（死代码/重�
 6. 删除死 API（若无可达调用方）。
 7. 日志脱敏（userinfo 端点）与 SQLite 模式下不再因无关 QDRANT_* 配置阻断启动。
 8. 文档精简：README/DEV-MEMORY 去重后内容等价或更准确。
+9. `rag_chunks` 空结果回执新增 `note` 字段（区分拼错 / 不存在与成功非空；与真实空文档在本层仍同形）。
+10. `rag_delete` 重复删除同一文档时 `tombstoneCleaned` 回执由 `false` 变为 `true`（与字段语义一致）。
+11. SQLite 写路径拒绝非 UUID point id 并将大写 UUID 规范为小写入库（F-8-1；生产路径恒由 `PointIds` 生成规范 id）。
+12. base-url 为编码形态（`/v1%2F`、`/v%31` 等）由运行期 404 改为启动期拒绝（F-1-5）。
+13. SQLite 内存库路径（`file::memory:` 系）由静默空库改为构造期拒绝（F-8-8）。
+14. 所有 MCP 错误回执统一脱敏（F-2-4：userinfo / Bearer / secret 赋值 / `sk-` / JWT / 长 token → `***`）；服务层失败字符串与持久化任务状态字段同源脱敏。
+15. `rag_sync_sources(force=true)` 不再复活已删除（墓碑）文档（F-10-2 裁决：改行为，与 README 的删除承诺一致）。
+16. `SEMANTIC_BATCH_SIZE<=0`（及 `batchSize<1`）由静默钳制改为 `IllegalArgumentException`（F-6-5）。
+17. snippet 截断把全角空格等 Unicode 空白折叠为单个空格（F-6-2；不影响切分签名）。
 
 ## 4. 影响面
 
@@ -96,7 +107,7 @@ WP1 正确性与安全（5 Important）→ WP2 精简与卫生（死代码/重�
 ## 6. 验证
 
 - 每任务 TDD + 全量 `mvn test`；独立任务复核；主代理逐行复核。
-- 最终：`mvn clean package`、container-it 3/3、JVM 双轮冒烟。
+- 截至 T8（2026-12-16）：`mvn test` **1101** 全绿、独立复核已过；T9 负责签名 `v0.0.6-r10` 代码落地与 `mvn clean package`、container-it、JVM 双轮冒烟终验。
 - 文档自检：当前值一致性 grep。
 
 ## 7. 回滚

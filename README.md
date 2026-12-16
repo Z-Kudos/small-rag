@@ -6,7 +6,7 @@
 
 **v0.0.6 是单机轻量 + 可编辑知识库 + 分类标签/有效期版**：在 v0.0.5（AGENT 可浏览、编辑、删除 chunk）基础上，补齐双平台 CI/CD、文档分类标签与过滤检索、向量数据有效期（TTL）与内存优化。
 
-> **从 v0.0.5 升级**：`ChunkingSignature` 升 `v0.0.6-r9`（在 r8 之上：frontmatter 仅当块内含已知键时才按 frontmatter 解析、末尾标题-only 分节保留、Markdown overlap 尾部按 maxChars 上限收敛、Markdown 解析边界收紧（围栏行尾空白、未闭合数学块、缩进代码）、semantic 合并空白规范化），升级后归档按当前签名触发一次全量重切（归档原文兜底，语料量越大重切越久）。切 Embedding 模型 / 端点请分别走 `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` 单一来源（两者均入签名）。
+> **从 v0.0.5 升级**：`ChunkingSignature` 升 `v0.0.6-r10`（在 r9 之上：Markdown 结构解析边界修正（Setext 下划线缩进、多行段落+下划线、引用/列表惰性续行、单列表格、CRLF 围栏、缩进引用/列表优先级）、recursive 默认分隔符单一来源、宽度表与句首引号回挂等），升级后归档按当前签名触发一次全量重切（归档原文兜底，语料量越大重切越久）。切 Embedding 模型 / 端点请分别走 `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` 单一来源（两者均入签名）。
 
 
 ![Java](https://img.shields.io/badge/Java-25-orange)
@@ -25,7 +25,9 @@
 - [挂载宿主机 Markdown 目录](#挂载宿主机-markdown-目录)
 - [配置](#配置)
 - [MCP 工具](#mcp-工具)
+- [分类、标签与有效期](#分类标签与有效期)
 - [可选 Chat 对话](#可选-chat-对话rag_chat)
+- [CI/CD 与镜像标签](#cicd-与镜像标签)
 - [客户端接入](#客户端接入)
 - [切分策略](#切分策略)
 - [目录自动导入](#目录自动导入多目录-markdown)
@@ -157,7 +159,7 @@ docker run -d --name small-rag -p 18080:18080 -v small_rag_data:/data \
   small-rag:0.0.6
 ```
 
-SQLite 注意事项：片段、任务状态（`reindex_state` 表）、维度元数据都落在 `SQLITE_PATH`（默认 `/data/smallrag.sqlite`，WAL 模式）；**不要让多个容器实例共享同一文件**；换 Embedding 模型时需同步改 `EMBEDDING_DIMENSION`，维度不一致会阻断启动，重建需删除该文件后重新导入。
+SQLite 注意事项：文件内保存的内容见[配置](#配置)的 `SQLITE_PATH`；**不要让多个容器实例共享同一文件**；换 Embedding 模型时需同步改 `EMBEDDING_DIMENSION`，维度不一致会阻断启动，重建需删除该文件后重新导入。
 
 ## 挂载宿主机 Markdown 目录
 
@@ -231,13 +233,6 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `RAG_RETENTION_STARTUP_DELAY_SECONDS` | `120` | 启动后首次清理的延迟，避开重切 / 导入 |
 | `RAG_RETENTION_MAX_DOCUMENTS_PER_RUN` | `200` | 单轮最多清理文档数；`0` 不限制 |
 | `RAG_RETENTION_DELETE_ARCHIVE` | `true` | 清理时是否同时删除原文归档；`false` 只删向量 |
-| `CHAT_ENABLED` | `false` | 是否启用可选 `rag_chat` 与独立 Chat 模型 |
-| `CHAT_BASE_URL` | 空 | OpenAI 兼容 Chat 端点（路径必须以 `/v1` 结尾）；启用时必填 |
-| `CHAT_API_KEY` | 空 | Chat 密钥，仅经环境变量注入；启用时必填 |
-| `CHAT_MODEL` | 空 | 对话模型名；启用时必填 |
-| `CHAT_TEMPERATURE` | `0.3` | Chat 采样温度 |
-| `CHAT_CONNECT_TIMEOUT_MS` | `10000` | Chat HTTP 建连超时（独立于 Embedding） |
-| `CHAT_READ_TIMEOUT_MS` | `120000` | Chat 单次请求 read/write/总超时（独立于 Embedding） |
 | `MEM_LIMIT` | `4g` | compose 容器内存上限；remote-only 部署可降到 `1536m` |
 | `JAVA_OPTS` | `-Xmx1024m -XX:MaxMetaspaceSize=256m -XX:MaxDirectMemorySize=256m -Xss512k -XX:+ExitOnOutOfMemoryError` | JVM 内存池上限 |
 | `EMBEDDING_CTX_SIZE` | `4096` | llama.cpp 上下文大小；减小可显著降低 KV Cache 占用 |
@@ -245,7 +240,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `EMBEDDING_CACHE_TYPE_K` / `EMBEDDING_CACHE_TYPE_V` | `q8_0` | KV Cache 量化类型（相比 f16 减半内存） |
 | `QDRANT_MAX_RESIDENT_MEMORY_PERCENT` | `60` | Qdrant 常驻内存占比上限 |
 
-> Chat 会话与熔断另有 `CHAT_MAX_HISTORY_CHARS`（默认 `20000`）及 `CHAT_BREAKER_ENABLED` / `CHAT_BREAKER_WINDOW` / `CHAT_BREAKER_MIN_CALLS` / `CHAT_BREAKER_FAILURE_RATE` / `CHAT_BREAKER_OPEN_WAIT` / `CHAT_BREAKER_HALF_OPEN_CALLS` / `CHAT_BREAKER_SLOW_CALL` / `CHAT_BREAKER_SLOW_RATE`，默认值见 `application.yml`（与检索熔断同值）。
+> Chat 端点 / 模型 / 超时变量见[可选 Chat 对话](#可选-chat-对话rag_chat)；会话与熔断另有 `CHAT_MAX_HISTORY_CHARS`（默认 `20000`）及 `CHAT_BREAKER_ENABLED` / `CHAT_BREAKER_WINDOW` / `CHAT_BREAKER_MIN_CALLS` / `CHAT_BREAKER_FAILURE_RATE` / `CHAT_BREAKER_OPEN_WAIT` / `CHAT_BREAKER_HALF_OPEN_CALLS` / `CHAT_BREAKER_SLOW_CALL` / `CHAT_BREAKER_SLOW_RATE`，默认值见 `application.yml`（与检索熔断同值）。
 
 > 切分尺寸单位是**全宽字符当量**：CJK 计 1，拉丁 / 半角计 0.25；英文硬切回退单词边界。
 
@@ -264,7 +259,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `rag_task_status` | 查询重建任务进度；无任务返回 `IDLE` |
 | `rag_task_resume` | 续接重启时中断的任务 |
 | `rag_task_cancel` | 取消/放弃重建任务 |
-| `rag_sync_sources` | 异步扫描源目录（`force=true` 忽略指纹并绕过单轮文件数上限） |
+| `rag_sync_sources` | 异步扫描源目录（`force=true` 忽略指纹并绕过单轮文件数上限，但不复活已删除的墓碑文档） |
 | `rag_sync_status` | 查询目录导入状态 |
 | `rag_search` | 相似度检索，返回命中分块 |
 | `rag_query` | 返回带来源与相似度的增强上下文 |
@@ -279,6 +274,8 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `rag_cleanup_expired` | 清理过期向量；默认预演，真删需 `dryRun=false` 且 `confirm=true` |
 | `rag_retention_status` | 查询 TTL 配置与最近一次清理结果 |
 | `rag_chat` | 可选（`CHAT_ENABLED=true`）：基于知识库的多轮对话，返回 answer / sessionId / sources |
+
+> 默认注册 23 个工具；`rag_chat` 仅在 `CHAT_ENABLED=true` 时注册（共 24 个）。
 
 > `rag_search` / `rag_query` 支持可选参数 `tags`（命中任一）与 `category` 做服务端过滤；`rag_chat` 同样支持。
 
@@ -344,7 +341,7 @@ npx @modelcontextprotocol/inspector
 - 文档 id = 稳定 label + 相对路径，目录移动时 label 不变即可续用 id。
 - 增量判断：`mtime + size` → SHA-256，只有内容变化才重新切分。
 - 触发：启动扫描、定时扫描、文件 watcher、MCP `rag_sync_sources`（异步）。
-- `force=true` 忽略文件指纹并绕过 `max-files-per-scan`（该上限只约束自动/增量扫描）。
+- `force=true` 忽略文件指纹并绕过 `max-files-per-scan`（该上限只约束自动/增量扫描）；不复活已删除（墓碑）文档，墓碑只由内容变化或状态清理解除。
 - `delete-missing` 只删除“当前仍配置且本轮成功扫描”的根目录下消失文件。
 - 手动 `rag_delete` 会留下墓碑，源文件内容不变时不会再次导入。
 
@@ -354,7 +351,7 @@ npx @modelcontextprotocol/inspector
 mvn test
 ```
 
-单测不依赖 Qdrant / 模型密钥；当前 993 个测试。
+单测不依赖 Qdrant / 模型密钥；当前 1101 个测试。
 
 - 容器 E2E（需要 Docker / Podman）：`mvn verify -Pcontainer-it`。Testcontainers 启动真实 Qdrant，覆盖入库、检索、幂等 upsert 与孤儿清理。
 - E2E 默认镜像按 digest 钉版（见 `RagQdrantContainerIT`），可用 `-Dsmallrag.qdrant.image=...` 或 `SMALL_RAG_QDRANT_IMAGE` 覆盖（例如本地缓存的 `qdrant/qdrant:latest`）。

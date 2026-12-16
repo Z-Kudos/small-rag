@@ -6,7 +6,7 @@ A **pure-text RAG retrieval** MCP service built on Spring AI: by default it only
 
 **v0.0.6 is the single-node lightweight, agent-editable, tag-aware edition**: on top of v0.0.5 (agents can browse, edit, and delete chunks), it adds dual-platform CI/CD, document tags with filtered retrieval, vector-data retention (TTL), and memory optimization.
 
-> **Upgrading from v0.0.5**: the chunking signature bumps to `v0.0.6-r9` (on top of r8: frontmatter is only parsed as frontmatter when the block contains a known key, trailing heading-only sections are kept, Markdown overlap tails are capped at maxChars, Markdown parsing boundaries are tightened (trailing whitespace on fence lines, unclosed math blocks, indented code), and semantic merging normalizes whitespace); on first start archives under the current signature trigger a one-time full reindex (originals archived safely; longer for bigger corpora). Change embedding models / endpoints via the single `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` sources (both are part of the signature).
+> **Upgrading from v0.0.5**: the chunking signature bumps to `v0.0.6-r10` (on top of r9: Markdown structure parsing boundaries corrected (Setext underline indentation, multi-line paragraphs plus underline, lazy continuation in quotes/lists, single-column tables, CRLF fences, indented quote/list priority), a single source for recursive default separators, width-table and leading-quote reattachment fixes); on first start archives under the current signature trigger a one-time full reindex (originals archived safely; longer for bigger corpora). Change embedding models / endpoints via the single `EMBEDDING_MODEL` / `EMBEDDING_BASE_URL` sources (both are part of the signature).
 
 
 ![Java](https://img.shields.io/badge/Java-25-orange)
@@ -25,7 +25,9 @@ A **pure-text RAG retrieval** MCP service built on Spring AI: by default it only
 - [Mount host Markdown directories](#mount-host-markdown-directories)
 - [Configuration](#configuration)
 - [MCP tools](#mcp-tools)
+- [Classification, tags and retention](#classification-tags-and-retention)
 - [Optional chat](#optional-chat-rag_chat)
+- [CI/CD and image tags](#cicd-and-image-tags)
 - [Client access](#client-access)
 - [Chunking strategies](#chunking-strategies)
 - [Directory import](#directory-import-multiple-markdown-roots)
@@ -157,7 +159,7 @@ docker run -d --name small-rag -p 18080:18080 -v small_rag_data:/data \
   small-rag:0.0.6
 ```
 
-SQLite notes: chunks, reindex task state (the `reindex_state` table), and the dimension marker all live in `SQLITE_PATH` (default `/data/smallrag.sqlite`, WAL mode); **never share this file across multiple container instances**; when changing embedding models, update `EMBEDDING_DIMENSION` to match — a mismatch blocks startup, and switching models requires deleting the file and re-ingesting.
+SQLite notes: what the file holds is described under `SQLITE_PATH` in [Configuration](#configuration); **never share this file across multiple container instances**; when changing embedding models, update `EMBEDDING_DIMENSION` to match — a mismatch blocks startup, and switching models requires deleting the file and re-ingesting.
 
 ## Mount host Markdown directories
 
@@ -231,13 +233,6 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `RAG_RETENTION_STARTUP_DELAY_SECONDS` | `120` | Delay before the first cleanup, avoiding re-chunk/import |
 | `RAG_RETENTION_MAX_DOCUMENTS_PER_RUN` | `200` | Max documents cleaned per run; `0` unbounded |
 | `RAG_RETENTION_DELETE_ARCHIVE` | `true` | Delete the original archive too; `false` deletes vectors only |
-| `CHAT_ENABLED` | `false` | Enable the optional `rag_chat` tool and the independent chat model |
-| `CHAT_BASE_URL` | empty | OpenAI-compatible chat endpoint (the path must end with `/v1`); required when enabled |
-| `CHAT_API_KEY` | empty | Chat key, injected via environment only; required when enabled |
-| `CHAT_MODEL` | empty | Chat model name; required when enabled |
-| `CHAT_TEMPERATURE` | `0.3` | Chat sampling temperature |
-| `CHAT_CONNECT_TIMEOUT_MS` | `10000` | Chat HTTP connect timeout (independent of Embedding) |
-| `CHAT_READ_TIMEOUT_MS` | `120000` | Chat read/write/total timeout per request (independent of Embedding) |
 | `MEM_LIMIT` | `4g` | Compose container memory limit; remote-only deployments can use `1536m` |
 | `JAVA_OPTS` | `-Xmx1024m -XX:MaxMetaspaceSize=256m -XX:MaxDirectMemorySize=256m -Xss512k -XX:+ExitOnOutOfMemoryError` | JVM memory pool limits |
 | `EMBEDDING_CTX_SIZE` | `4096` | llama.cpp context size; lowering it greatly reduces KV-cache memory |
@@ -245,7 +240,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `EMBEDDING_CACHE_TYPE_K` / `EMBEDDING_CACHE_TYPE_V` | `q8_0` | KV-cache quantization (half the memory of f16) |
 | `QDRANT_MAX_RESIDENT_MEMORY_PERCENT` | `60` | Qdrant resident-memory cap |
 
-> Chat history and breaker knobs are also available: `CHAT_MAX_HISTORY_CHARS` (default `20000`) plus `CHAT_BREAKER_ENABLED` / `CHAT_BREAKER_WINDOW` / `CHAT_BREAKER_MIN_CALLS` / `CHAT_BREAKER_FAILURE_RATE` / `CHAT_BREAKER_OPEN_WAIT` / `CHAT_BREAKER_HALF_OPEN_CALLS` / `CHAT_BREAKER_SLOW_CALL` / `CHAT_BREAKER_SLOW_RATE`; defaults live in `application.yml` (same as the retrieval breaker).
+> Chat endpoint / model / timeout variables are listed under [Optional chat](#optional-chat-rag_chat); history and breaker knobs are also available: `CHAT_MAX_HISTORY_CHARS` (default `20000`) plus `CHAT_BREAKER_ENABLED` / `CHAT_BREAKER_WINDOW` / `CHAT_BREAKER_MIN_CALLS` / `CHAT_BREAKER_FAILURE_RATE` / `CHAT_BREAKER_OPEN_WAIT` / `CHAT_BREAKER_HALF_OPEN_CALLS` / `CHAT_BREAKER_SLOW_CALL` / `CHAT_BREAKER_SLOW_RATE`; defaults live in `application.yml` (same as the retrieval breaker).
 
 > Chunk sizes use **full-width character equivalents**: CJK counts as 1 and Latin / half-width as 0.25; English hard splits fall back to word boundaries.
 
@@ -264,7 +259,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `rag_task_status` | Query reindex task progress; returns `IDLE` when none |
 | `rag_task_resume` | Resume a task interrupted by restart |
 | `rag_task_cancel` | Cancel / abandon a reindex task |
-| `rag_sync_sources` | Asynchronously scan source directories (`force=true` ignores fingerprints and bypasses the per-run file limit) |
+| `rag_sync_sources` | Asynchronously scan source directories (`force=true` ignores fingerprints and bypasses the per-run file limit, but does not revive tombstoned documents) |
 | `rag_sync_status` | Query directory-import status |
 | `rag_search` | Similarity search returning matching fragments |
 | `rag_query` | Return augmented context with sources and scores |
@@ -279,6 +274,8 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `rag_cleanup_expired` | Clean expired vectors; dry-run by default, real deletion needs `dryRun=false` + `confirm=true` |
 | `rag_retention_status` | Query TTL configuration and the last cleanup result |
 | `rag_chat` | Optional (`CHAT_ENABLED=true`): multi-turn chat grounded in the knowledge base, returns answer / sessionId / sources |
+
+> 23 tools are registered by default; `rag_chat` is registered only when `CHAT_ENABLED=true` (24 in total).
 
 > `rag_search` / `rag_query` accept optional `tags` (match any) and `category` parameters for server-side filtering; `rag_chat` supports them too.
 
@@ -344,7 +341,7 @@ Changing strategy or sizes changes `ChunkingSignature`, so archived documents ar
 - Document id = stable label + relative path; moving a directory is safe as long as the label is unchanged.
 - Incremental check: `mtime + size` → SHA-256; content must change to trigger re-chunking.
 - Triggers: startup scan, scheduled scan, filesystem watcher, MCP `rag_sync_sources` (async).
-- `force=true` ignores fingerprints and bypasses `max-files-per-scan` (the limit only applies to automatic/incremental scans).
+- `force=true` ignores fingerprints and bypasses `max-files-per-scan` (the limit only applies to automatic/incremental scans); it does not revive deleted (tombstoned) documents, which are cleared only by content changes or state cleanup.
 - `delete-missing` only removes files that disappeared under roots still configured and successfully scanned.
 - Manual `rag_delete` leaves a tombstone; unchanged source content is not re-imported.
 
@@ -354,7 +351,7 @@ Changing strategy or sizes changes `ChunkingSignature`, so archived documents ar
 mvn test
 ```
 
-Unit tests do not require Qdrant or model credentials; there are currently 993 tests.
+Unit tests do not require Qdrant or model credentials; there are currently 1101 tests.
 
 - Container E2E (requires Docker / Podman): `mvn verify -Pcontainer-it`. Testcontainers starts a real Qdrant and covers ingestion, retrieval, idempotent upserts, and orphan cleanup.
 - The E2E image is digest-pinned by default (see `RagQdrantContainerIT`); override with `-Dsmallrag.qdrant.image=...` or `SMALL_RAG_QDRANT_IMAGE` (for example a locally cached `qdrant/qdrant:latest`).
