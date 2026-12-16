@@ -46,8 +46,8 @@ class ContextAssemblerTest {
 
         // 完整锚点匹配失败（anchor 的 Z 尾部不在原文中），退化用锚点头部 64 字符定位：
         // 命中的 64 个 H 位于文本尾部，窗口必须围绕命中处而不是围绕整个 anchor。
-        // located 的匹配长度必然落在原文内，ContextAssembler 里的 Math.min(text.length(), ...)
-        // 是不可达的纯防御，本用例无法（也不需要）区分它。
+        // located 的匹配长度必然落在原文内，窗口终点不会越过 text.length()
+        // （生产侧已删除不可达的 Math.min(text.length(), ...) 防御，F-4-9）。
         String anchor = "H".repeat(64) + "Z".repeat(100);
         String text = "a".repeat(300) + "H".repeat(64);
 
@@ -168,7 +168,15 @@ class ContextAssemblerTest {
 
             assertThat(context.lines()).as("maxChunkChars=%s", maxChunkChars).isNotEmpty()
                     .allSatisfy(line -> {
-                        String body = line.substring(line.indexOf("] ") + 2);
+                        int headerEnd = line.indexOf("] ");
+                        assertThat(headerEnd)
+                                .as("maxChunkChars=%s, line=%s", maxChunkChars, line)
+                                .isGreaterThanOrEqualTo(0);
+                        String body = line.substring(headerEnd + 2);
+                        // 下界：极小上限下正文也不能被截成空串（只有上界时空正文实现同样通过）
+                        assertThat(body)
+                                .as("maxChunkChars=%s, line=%s", maxChunkChars, line)
+                                .isNotBlank();
                         // 省略号同样计权：极小上限下也不能同时塞入两个省略号与超量正文
                         assertThat(TextWeights.weight(body))
                                 .as("maxChunkChars=%s, body=%s", maxChunkChars, body)

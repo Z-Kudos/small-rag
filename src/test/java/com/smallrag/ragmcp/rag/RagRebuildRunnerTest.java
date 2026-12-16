@@ -35,6 +35,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -47,7 +48,8 @@ import static org.mockito.Mockito.when;
 /**
  * 全量重建循环：清空、续接跳过、逐篇重建与进度上报。
  *
- * <p>重建用例从 {@link RagServiceTest} 迁移，断言不变。
+ * <p>全量重建循环在接缝层锁定；门面层活动锁门控由
+ * {@link RagServiceTest#manualRebuildEntriesRespectIndexActivityLock()} 覆盖（F-4-1）。
  *
  * @author zjk
  */
@@ -129,7 +131,9 @@ class RagRebuildRunnerTest {
         assertThat(result.failed()).isZero();
         assertThat(result.aborted()).isFalse();
         verify(vectorStore, times(2)).add(anyList());
-        verify(archive, times(2)).markIndexed(anyString(), anyString());
+        // 逐篇锁定签名恢复：每篇文档各写一次当前签名，而不是 anyString 只证明“调了两次”
+        verify(archive).markIndexed(eq(first.documentId()), eq("test-signature"));
+        verify(archive).markIndexed(eq(second.documentId()), eq("test-signature"));
     }
 
     @Test
@@ -304,7 +308,8 @@ class RagRebuildRunnerTest {
         assertThat(result.succeeded()).isEqualTo(2);
         assertThat(result.failed()).isZero();
         verify(vectorStore, times(2)).add(anyList());
-        verify(archive, times(2)).markIndexed(anyString(), anyString());
+        verify(archive).markIndexed(eq(first.documentId()), eq("test-signature"));
+        verify(archive).markIndexed(eq(second.documentId()), eq("test-signature"));
     }
 
     @Test
@@ -441,7 +446,7 @@ class RagRebuildRunnerTest {
         String firstId = UUID.randomUUID().toString();
         String secondId = UUID.randomUUID().toString();
         when(archive.listSummaries()).thenReturn(List.of(summary(firstId), summary(secondId)));
-        when(archive.find(anyString())).thenReturn(Optional.empty());
+        // 注：不在此处 stub archive.find —— 取消发生在预检循环的 find() 之前（F-4-7 死 stub）
         List<ReindexProgress> events = new ArrayList<>();
         AtomicInteger calls = new AtomicInteger();
         ReindexListener listener = new ReindexListener() {
@@ -661,7 +666,7 @@ class RagRebuildRunnerTest {
 
     @Test
     void reindexArchivedIsRejectedWhenAnotherThreadHoldsActivityLock() throws Exception {
-        when(archive.listSummaries()).thenReturn(List.of());
+        // 注：拒绝发生在获取租约处、从不读取归档，故不 stub listSummaries（F-4-7 死 stub）
         IndexActivityGuard.Lease lease = guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
         AtomicReference<Throwable> failure = new AtomicReference<>();
         try {
@@ -757,7 +762,8 @@ class RagRebuildRunnerTest {
                 });
 
         assertThat(result.succeeded()).isEqualTo(2);
-        assertThat(realArchive.listAll())
+        // hasSize 前置：allSatisfy 在空集合上真空通过，空库回归须先被大小断言拦下（F-4-6）
+        assertThat(realArchive.listAll()).hasSize(2)
                 .allSatisfy(document -> assertThat(document.chunkSignature()).isEqualTo("test-signature"));
     }
 

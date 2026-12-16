@@ -217,6 +217,9 @@ class RagServiceTest {
                 .hasMessageContaining("不能为空");
     }
 
+    // 门面层仅保留本条端到端冒烟（query → 展开 → 上下文渲染）；同父去重、锚点截断、
+    // 回退锚点与父块缺失回退的精确断言由 RagSearchServiceTest / ContextAssemblerTest
+    // 接缝用例覆盖（F-4-1 跨层重复清理，保留侧见任务 5 处置表）。
     @Test
     void parentChildSearchFiltersChildrenAndExpandsParentText() {
         VectorStore vectorStore = mock(VectorStore.class);
@@ -254,78 +257,6 @@ class RagServiceTest {
     }
 
     @Test
-    void parentChildSearchDeduplicatesHitsFromSameParent() {
-        VectorStore vectorStore = mock(VectorStore.class);
-        FakeDocumentPointsPort pointsPort = new FakeDocumentPointsPort();
-        RagProperties properties = new RagProperties();
-        properties.getChunking().setStrategy(ChunkingStrategy.PARENT_CHILD);
-
-        Document first = childHit("doc-1#p0", "子块一", 0.9);
-        Document second = childHit("doc-1#p0", "子块二", 0.85);
-        Document third = childHit("doc-1#p1", "子块三", 0.7);
-        when(vectorStore.similaritySearch(any(SearchRequest.class)))
-                .thenReturn(List.of(first, second, third));
-        pointsPort.parents = Map.ofEntries(
-                parent("doc-1#p0", "第一个父块的正文"),
-                parent("doc-1#p1", "第二个父块的正文"));
-
-        RagService service = newService(vectorStore, properties).pointsPort(pointsPort).build();
-
-        String context = service.query("问题", 2, null, null);
-
-        // 同一父块的两次命中只保留一条，topK=2 返回两个不同父块
-        assertThat(context).contains("第一个父块的正文").contains("第二个父块的正文");
-        assertThat(context.indexOf("第一个父块的正文")).isEqualTo(context.lastIndexOf("第一个父块的正文"));
-    }
-
-    @Test
-    void contextTruncatesAroundMatchedChildInsteadOfHead() {
-        VectorStore vectorStore = mock(VectorStore.class);
-        FakeDocumentPointsPort pointsPort = new FakeDocumentPointsPort();
-        RagProperties properties = new RagProperties();
-        properties.getChunking().setStrategy(ChunkingStrategy.PARENT_CHILD);
-        properties.setMaxChunkChars(50);
-
-        String parentText = "前导内容。".repeat(20) + "命中的关键内容。" + "后续内容。".repeat(20);
-        when(vectorStore.similaritySearch(any(SearchRequest.class)))
-                .thenReturn(List.of(childHit("doc-1#p0", "命中的关键内容。", 0.9)));
-        pointsPort.parents = Map.ofEntries(parent("doc-1#p0", parentText));
-
-        RagService service = newService(vectorStore, properties).pointsPort(pointsPort).build();
-
-        String context = service.query("问题", 1, null, null);
-
-        // 窗口截断以命中子块为中心，命中内容不被截掉
-        assertThat(context).contains("命中的关键内容").contains("…");
-    }
-
-    @Test
-    void truncateAroundAnchorClampsFallbackEnd() {
-        VectorStore vectorStore = mock(VectorStore.class);
-        RagProperties properties = new RagProperties();
-        properties.getChunking().setStrategy(ChunkingStrategy.FIXED);
-        properties.setMaxChunkChars(70);
-
-        // 锚点只有头部 64 字符能匹配，且匹配位置在文本尾部：
-        // 旧实现用完整锚点长度计算 anchorEnd，会越过 text.length() 抛越界
-        String anchor = "H".repeat(64) + "Z".repeat(100);
-        String text = "a".repeat(300) + "H".repeat(64);
-        Document document = Document.builder()
-                .id(UUID.randomUUID().toString())
-                .text(text)
-                .metadata(Map.of("source", "unit-test", "matched_text", anchor))
-                .score(0.9)
-                .build();
-        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(document));
-
-        RagService service = newService(vectorStore, properties).build();
-
-        String context = service.query("问题", 1, null, null);
-
-        assertThat(context).contains("H".repeat(10)).doesNotContain("ZZ");
-    }
-
-    @Test
     void parentChildIngestStoresParentsAsIndependentPoints() {
         VectorStore vectorStore = mock(VectorStore.class);
         RagProperties properties = new RagProperties();
@@ -360,25 +291,6 @@ class RagServiceTest {
             assertThat(d.getText()).isNotBlank();
         });
         assertThat(result.chunkCount()).isEqualTo(children.size());
-    }
-
-    @Test
-    void parentFetchFailureFallsBackToChildHits() {
-        VectorStore vectorStore = mock(VectorStore.class);
-        FakeDocumentPointsPort pointsPort = new FakeDocumentPointsPort();
-        RagProperties properties = new RagProperties();
-        properties.getChunking().setStrategy(ChunkingStrategy.PARENT_CHILD);
-
-        when(vectorStore.similaritySearch(any(SearchRequest.class)))
-                .thenReturn(List.of(childHit("doc-1#p0", "命中的子块", 0.9)));
-        // 默认 parents 为空 map，即取回失败后的回退路径
-
-        RagService service = newService(vectorStore, properties).pointsPort(pointsPort).build();
-
-        String context = service.query("问题", 2, null, null);
-
-        // 父块取回失败不中断检索：回退为子块原文
-        assertThat(context).contains("命中的子块");
     }
 
     private static Document plainHit(String text, double score) {

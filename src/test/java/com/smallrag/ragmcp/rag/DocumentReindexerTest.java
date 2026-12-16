@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -31,11 +32,13 @@ class DocumentReindexerTest {
     @Test
     void reindexIsRejectedWhenAnotherThreadHoldsActivityLock() throws Exception {
         IndexActivityGuard.Lease lease = guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
+        VectorStore vectorStore = mock(VectorStore.class);
+        FakeDocumentPointsPort pointsPort = new FakeDocumentPointsPort();
         AtomicReference<Throwable> failure = new AtomicReference<>();
         try {
             Thread other = new Thread(() -> {
                 try {
-                    reindexer(mock(VectorStore.class))
+                    reindexer(vectorStore, pointsPort)
                             .reindex(DOC_ID, "正文", Map.of(), ReindexListener.NOOP);
                 } catch (Throwable e) {
                     failure.set(e);
@@ -51,6 +54,12 @@ class DocumentReindexerTest {
         assertThat(failure.get())
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("索引活动进行中");
+        // 门控拒绝必须没有任何写入副作用：先写入再检查租约的回归不能只靠异常断言放行
+        verifyNoInteractions(vectorStore);
+        assertThat(pointsPort.findPointIdsCalls).isEmpty();
+        assertThat(pointsPort.deletedBatches).isEmpty();
+        assertThat(pointsPort.fetchParentsCalls).isEmpty();
+        assertThat(pointsPort.cleanupCalls).isZero();
     }
 
     @Test
@@ -70,12 +79,16 @@ class DocumentReindexerTest {
     }
 
     private DocumentReindexer reindexer(VectorStore vectorStore) {
+        return reindexer(vectorStore, new FakeDocumentPointsPort());
+    }
+
+    private DocumentReindexer reindexer(VectorStore vectorStore, FakeDocumentPointsPort pointsPort) {
         ChunkingService chunking = mock(ChunkingService.class);
         when(chunking.chunk(anyString(), anyString())).thenReturn(
                 new ChunkingService.ChunkingResult(
                         List.of(new TextChunk("正文", Map.of())), List.of()));
         when(chunking.strategy()).thenReturn(ChunkingStrategy.RECURSIVE);
-        return new DocumentReindexer(vectorStore, chunking, new FakeDocumentPointsPort(),
+        return new DocumentReindexer(vectorStore, chunking, pointsPort,
                 () -> "sig", guard);
     }
 }

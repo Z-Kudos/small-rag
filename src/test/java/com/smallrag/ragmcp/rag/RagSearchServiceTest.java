@@ -33,7 +33,10 @@ import static org.mockito.Mockito.when;
 /**
  * 检索接缝：向量检索、Parent-Child 父块展开与 MMR 多样性选择。
  *
- * <p>检索 / MMR 用例从 {@link RagServiceTest} 迁移，断言不变。
+ * <p>检索 / MMR 行为在本类接缝层精确锁定；门面层只保留
+ * {@link RagServiceTest#parentChildSearchFiltersChildrenAndExpandsParentText()}
+ * 一条端到端冒烟（f-4-1：跨层重复用例已删除，保留侧须覆盖等价，
+ * 见任务 5 处置表）。
  *
  * @author zjk
  */
@@ -301,7 +304,7 @@ class RagSearchServiceTest {
                 .text("指南 > 安装\n命中的子块")
                 .metadata(Map.of("chunk_type", "child", "parent_id", "doc-1#p0",
                         "chunk_index", 0, "chunk_count", 1,
-                        "heading_path", "指南 > 安装"))
+                        "heading_path", "指南 > 安装", "source", "handbook"))
                 .score(0.9)
                 .build();
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(child));
@@ -319,6 +322,8 @@ class RagSearchServiceTest {
                 .containsEntry("matched_text", "命中的子块")
                 // 展开结果是父块：类型必须改写，子块专属计数字段不得残留
                 .containsEntry("chunk_type", "parent")
+                // 业务 metadata（source 等）须在展开后保留，供 header 渲染使用
+                .containsEntry("source", "handbook")
                 .doesNotContainKeys("chunk_index", "chunk_count");
         assertThat(pointsPort.fetchParentsCalls).containsExactly(Set.of("doc-1#p0"));
 
@@ -364,8 +369,34 @@ class RagSearchServiceTest {
         List<Document> results = service.search("问题", 2, true, null, null);
 
         // 同一父块只展开一次，且保留最高分子块的 matched_text
+        // （输入按相似度降序时，第一条即最高分；乱序语义见下邻用例）
         assertThat(results).extracting(Document::getText).containsExactly("父块一", "父块二");
         assertThat(results.getFirst().getMetadata()).containsEntry("matched_text", "较高分子块");
+    }
+
+    @Test
+    void parentChildSearchKeepsFirstHitPerParentWhenInputArrivesUnordered() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        FakeDocumentPointsPort pointsPort = new FakeDocumentPointsPort();
+        RagProperties properties = parentChildProperties();
+        // 故意乱序：低分在前、高分在后。生产实现用 putIfAbsent 保留每个父块的
+        // 第一条命中（依赖向量检索按相似度降序返回的输入契约），并不做分数比较：
+        // 本用例锁定该真实语义，防止“按分数取最大”的误读在重构时被静默改变。
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(
+                childHit("doc-1#p0", "先到的低分子块", 0.7),
+                childHit("doc-1#p0", "后到的较高分子块", 0.9),
+                childHit("doc-1#p1", "另一父块子块", 0.8)));
+        pointsPort.parents = Map.ofEntries(
+                parent("doc-1#p0", "父块一", null),
+                parent("doc-1#p1", "父块二", null));
+        RagSearchService service = searchService(vectorStore, properties, pointsPort, mock(EmbeddingModel.class));
+
+        List<Document> results = service.search("问题", 2, true, null, null);
+
+        assertThat(results).extracting(Document::getText).containsExactly("父块一", "父块二");
+        // 判别行：RagSearchService.expandToParents 的 bestByParent.putIfAbsent；
+        // 若改为按 score 比较替换，本断言会红（matched_text 变为较高分子块）
+        assertThat(results.getFirst().getMetadata()).containsEntry("matched_text", "先到的低分子块");
     }
 
     @Test
@@ -392,7 +423,7 @@ class RagSearchServiceTest {
     }
 
     @Test
-    void parentChildSearchWithoutParentIdFallsBackToChildTextAndFetchesNoParents() {
+    void parentChildSearchWithoutParentIdPassesOnlyRealParentIdsToFetchParents() {
         VectorStore vectorStore = mock(VectorStore.class);
         FakeDocumentPointsPort pointsPort = new FakeDocumentPointsPort();
         RagProperties properties = parentChildProperties();
@@ -407,9 +438,13 @@ class RagSearchServiceTest {
 
         List<Document> results = service.search("问题", 2, true, null, null);
 
-        // 兜底键 point:<id> 只用于去重，不得作为伪 parent id 传给 fetchParents
+        // 兜底键 point:<id> 只用于去重，不得作为伪 parent id 传给 fetchParents：
+        // 不变式是“每次调用传的都是真实父块 id 集合（此处为空）”；是否发生调用
+        // 本身（空集合优化）不锁定——旧断言 containsExactly(Set.of()) 把无害的
+        // 跳过空调用优化也判红，属于过度指定交互（F-4-3）。
         assertThat(results).extracting(Document::getText).containsExactly("缺少 parent_id 的子块");
-        assertThat(pointsPort.fetchParentsCalls).containsExactly(Set.of());
+        assertThat(pointsPort.fetchParentsCalls)
+                .allSatisfy(ids -> assertThat(ids).isEmpty());
     }
 
     @Test

@@ -111,20 +111,6 @@ class QueryCircuitBreakerTest {
                 .hasMessageContaining("熔断");
     }
 
-    @Test
-    void sharedBreakerParentClassTranslatesRejectionWithFactory() {
-        // 该用例验证父类 ResilientCallBreaker 的工厂翻译，不涉及 QueryCircuitBreaker 的状态机
-        ResilientCallBreaker breaker = new ResilientCallBreaker(config(true), "testShared",
-                cause -> new QueryUnavailableException("自定义熔断提示", cause), true);
-
-        assertThatThrownBy(() -> breaker.execute(failing())).isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> breaker.execute(failing())).isInstanceOf(IllegalStateException.class);
-
-        assertThatThrownBy(() -> breaker.execute(failing()))
-                .isInstanceOf(QueryUnavailableException.class)
-                .hasMessageContaining("自定义熔断提示");
-    }
-
     /** 轮询等待熔断进入目标状态：固定 sleep 在高负载 CI 上可能睡不够。 */
     private static void awaitState(QueryCircuitBreaker breaker, String expected) throws InterruptedException {
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
