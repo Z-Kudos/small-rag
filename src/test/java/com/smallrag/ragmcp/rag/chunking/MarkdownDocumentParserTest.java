@@ -644,6 +644,28 @@ class MarkdownDocumentParserTest {
     }
 
     @Test
+    void pipeHeaderWithDashOnlyUnderlineIsSetextHeadingNotTable() {
+        // GFM 表格要求分隔行也含单元格分隔（|）；纯 --- 不是一列分隔行。
+        // CommonMark/cmark 对 a | b + --- 的输出是 <h2>a | b</h2>。
+        ParsedDocument document = MarkdownDocumentParser.parse("a | b\n---\n", " > ", Map.of());
+
+        assertThat(document.blocks()).singleElement().satisfies(block -> {
+            assertThat(block.type()).isEqualTo(BlockType.HEADING);
+            assertThat(block.headingLevel()).isEqualTo(2);
+            assertThat(block.headingText()).isEqualTo("a | b");
+        });
+    }
+
+    @Test
+    void pipeHeaderWithPipeSeparatorRemainsTable() {
+        // 守卫只看分隔行是否含 |：| 列 | + | --- | 仍是合法单列表格
+        ParsedDocument document = MarkdownDocumentParser.parse("| 列 |\n| --- |\n", " > ", Map.of());
+
+        assertThat(document.blocks()).singleElement()
+                .satisfies(block -> assertThat(block.type()).isEqualTo(BlockType.TABLE));
+    }
+
+    @Test
     void blockScalarKeepsRelativeIndentation() {
         // F-7-19（行为变更）：| 字面块标量保留相对基准缩进的行内缩进，旧行为逐行 strip
         ParsedDocument document = MarkdownDocumentParser.parse(

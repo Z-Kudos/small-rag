@@ -13,6 +13,8 @@ import static com.smallrag.ragmcp.rag.graph.GraphTestSupport.chunk;
 import static com.smallrag.ragmcp.rag.graph.GraphTestSupport.graphSample;
 import static com.smallrag.ragmcp.rag.graph.GraphTestSupport.withHeading;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -180,6 +182,28 @@ class OnDemandGraphExpanderTest {
                 .contains("section|docA|指南 > 安装", "c1");
         verify(catalog, times(1)).findByHeadingPath(null, "指南 > 安装");
         verify(catalog, never()).findByHeadingPath("docA", "指南 > 安装");
+    }
+
+    @Test
+    void alreadyResolvedChunkLinksAreNotResolvedAgainAtFrontier() {
+        // F-5-11(b)：BFS 已解析 links 的 chunk，前沿补齐时不得再解析（重复工作 / 重复 ambiguous 告警）
+        ChunkSummary linked = chunk("c1", "docA", "chunk", null, null, "0",
+                "参见 [[b.md]]", "/data/notes/a.md", List.of("b.md"));
+        ChunkSummary target = chunk("c2", "docB", "chunk", null, null, "0",
+                "目标", "/data/notes/b.md", null);
+        ChunkCatalog catalog = catalogOf(List.of(linked, target));
+
+        try (org.mockito.MockedStatic<ChunkGraph> graph = org.mockito.Mockito.mockStatic(
+                ChunkGraph.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            ChunkGraph.BuildResult result = OnDemandGraphExpander.expandFromCatalog(
+                    catalog, "c1", 1, 100).orElseThrow();
+
+            assertThat(result.edges()).filteredOn(edge -> "links_to".equals(edge.type()))
+                    .containsExactly(new ChunkGraph.GraphEdge("c1", "document:docB", "links_to"));
+            // c1 在 BFS 展开时已解析；去掉 linksResolvedChunks 守卫后这里会变成 2
+            graph.verify(() -> ChunkGraph.resolveLinks(eq("c1"), any(), any(), any(), any()),
+                    times(1));
+        }
     }
 
     @Test

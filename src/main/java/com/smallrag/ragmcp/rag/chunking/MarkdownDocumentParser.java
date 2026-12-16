@@ -591,6 +591,9 @@ final class MarkdownDocumentParser {
     private static boolean isTableStart(String[] lines, int index) {
         return lines[index].contains("|")
                 && index + 1 < lines.length
+                // 分隔行也必须含 |：纯 --- 不是一列分隔行（否则 a | b + --- 会被吞成 TABLE+HR，
+                // 而 CommonMark 是 Setext 标题）
+                && lines[index + 1].contains("|")
                 && TABLE_SEPARATOR.matcher(lines[index + 1]).matches();
     }
 

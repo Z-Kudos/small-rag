@@ -768,18 +768,64 @@ class SourceSyncServiceTest {
     }
 
     @Test
-    void stateMissingAndNoMatchingSourceFileDoesNotSaveOrThrow() {
+    void stateMissingAndNoMatchingSourceFileReturnsTrueWithoutWarningOrSave() {
         SourceStateStore store = org.mockito.Mockito.spy(new SourceStateStore(objectMapper, properties));
         when(store.load()).thenReturn(
                 new SourceStateStore.Snapshot(SourceStateStore.State.empty(), false));
         SourceSyncService noStateService = new SourceSyncService(ragService,
                 new DocumentArchive(objectMapper, properties), properties, store, guard);
 
-        // 源目录无匹配文件：属于“非目录导入文档”，只记 debug，不写状态、不抛异常（手动删除仍成功）
-        org.assertj.core.api.Assertions.assertThatCode(() -> noStateService.removeFromState(
-                java.util.UUID.randomUUID().toString())).doesNotThrowAnyException();
+        // 源目录无匹配文件：属于“非目录导入文档”，无需墓碑 → true，只记 debug，不写状态
+        java.util.concurrent.atomic.AtomicBoolean tombstoned =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        List<String> warnings = captureWarnLog(() -> tombstoned.set(noStateService.removeFromState(
+                java.util.UUID.randomUUID().toString())));
 
+        assertThat(tombstoned).isTrue();
+        assertThat(warnings).isEmpty();
         verify(store, never()).save(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void documentNotInStateReturnsTrueWithoutWarning() {
+        // F-10-8：状态存在但没有该文档（常见于 rag_ingest 等非目录导入）→ 无需墓碑，不再误告警
+        SourceStateStore store = org.mockito.Mockito.spy(new SourceStateStore(objectMapper, properties));
+        SourceStateStore.FileState other = new SourceStateStore.FileState(
+                "other-doc", "notes", notes.toString(), "other.md", 1, 1, "sha", "now");
+        when(store.load()).thenReturn(new SourceStateStore.Snapshot(
+                new SourceStateStore.State(Map.of("notes::other.md", other), Map.of()), true));
+        SourceSyncService local = new SourceSyncService(ragService,
+                new DocumentArchive(objectMapper, properties), properties, store, guard);
+
+        java.util.concurrent.atomic.AtomicBoolean tombstoned =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        List<String> warnings = captureWarnLog(() -> tombstoned.set(
+                local.removeFromState(java.util.UUID.randomUUID().toString())));
+
+        assertThat(tombstoned).isTrue();
+        assertThat(warnings).isEmpty();
+        verify(store, never()).save(any());
+    }
+
+    /** 捕获 {@link SourceSyncService} 的 WARN 及以上日志文本；供“不得误告警”的判别用例共用。 */
+    private static List<String> captureWarnLog(Runnable action) {
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger)
+                org.slf4j.LoggerFactory.getLogger(SourceSyncService.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+                new ch.qos.logback.core.read.ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            action.run();
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+        return appender.list.stream()
+                .filter(event -> event.getLevel()
+                        .isGreaterOrEqual(ch.qos.logback.classic.Level.WARN))
+                .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                .toList();
     }
 
     @Test
@@ -932,6 +978,45 @@ class SourceSyncServiceTest {
             retry.getValue().run();
 
             verify(scheduler, times(1)).schedule(any(Runnable.class),
+                    org.mockito.ArgumentMatchers.anyLong(), eq(TimeUnit.SECONDS));
+        } finally {
+            guard.release(lease);
+            retrying.shutdown();
+        }
+    }
+
+    @Test
+    void newAcceptedTriggerGetsFreshRetryBudget() {
+        ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
+        SourceSyncService retrying = new SourceSyncService(ragService,
+                new DocumentArchive(objectMapper, properties), properties,
+                new SourceStateStore(objectMapper, properties), guard, scheduler);
+        IndexActivityGuard.Lease lease = guard.tryAcquire(IndexActivityGuard.SOURCES).orElseThrow();
+        try {
+            // 调度任务先入队不执行：与生产异步调度一致，让 syncAsync 的预算复位先于扫描发生
+            List<Runnable> queued = new java.util.ArrayList<>();
+            org.mockito.Mockito.doAnswer(invocation -> {
+                queued.add(invocation.getArgument(0));
+                return null;
+            }).when(scheduler).execute(any(Runnable.class));
+
+            // 第一次手动触发：扫描取不到锁 → 排一次 30s 重试
+            assertThat(retrying.syncAsync(false).accepted()).isTrue();
+            queued.removeFirst().run();
+            ArgumentCaptor<Runnable> retry = ArgumentCaptor.forClass(Runnable.class);
+            verify(scheduler, times(1)).schedule(retry.capture(),
+                    eq(SourceSyncService.RETRY_DELAY_SECONDS), eq(TimeUnit.SECONDS));
+
+            // 执行重试：仍取不到锁，预算用尽，不得再排第二次
+            retry.getValue().run();
+            queued.removeFirst().run();
+            verify(scheduler, times(1)).schedule(any(Runnable.class),
+                    org.mockito.ArgumentMatchers.anyLong(), eq(TimeUnit.SECONDS));
+
+            // 第二次手动触发是新受理，必须拥有新的重试预算：否则 accepted=true 却永远不会再执行
+            assertThat(retrying.syncAsync(false).accepted()).isTrue();
+            queued.removeFirst().run();
+            verify(scheduler, times(2)).schedule(any(Runnable.class),
                     org.mockito.ArgumentMatchers.anyLong(), eq(TimeUnit.SECONDS));
         } finally {
             guard.release(lease);

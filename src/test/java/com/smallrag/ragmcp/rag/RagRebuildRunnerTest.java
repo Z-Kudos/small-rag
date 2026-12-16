@@ -533,22 +533,6 @@ class RagRebuildRunnerTest {
     }
 
     @Test
-    void signatureResetFailureDoesNotMaskRebuildFailure() {
-        ArchivedDocument document = archived("归档正文", Map.of(), "test-signature");
-        stubArchive(archive, document);
-        doThrow(new IllegalStateException("write failed")).when(vectorStore).add(anyList());
-        // F-3-7 后契约在归档层：resetSignatureQuietly 内部吞掉 save 失败只告警（真实实现
-        // 由 DocumentArchiveTest 锁定）；mock 只记录调用、不应让 quietly 方法抛出新异常
-
-        // 复位签名自身失败只告警：原始重建失败必须照常计数并继续
-        RagService.RebuildResult result = runner().reindexArchived(false, progress -> {
-        });
-
-        assertThat(result.failed()).isEqualTo(1);
-        assertThat(result.aborted()).isFalse();
-    }
-
-    @Test
     void markIndexedFailureDoesNotCountDocumentAsFailed() {
         ArchivedDocument document = archived("归档正文");
         stubArchive(archive, document);
