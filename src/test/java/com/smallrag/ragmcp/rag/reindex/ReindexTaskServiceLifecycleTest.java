@@ -539,6 +539,9 @@ class ReindexTaskServiceLifecycleTest extends ReindexTaskServiceTestSupport {
         try {
             service.shutdown();
 
+            // worker 仍被阻塞（stopWorker 未放行）：关停不得释放活动租约，须保留至 worker 退出
+            assertThat(guard.owner()).contains(IndexActivityGuard.reindex(taskId));
+
             // 关停时仍未终态：落盘 interrupted 快照，且检查点里的已完成 id 不得被清空
             ReindexStateStore.PersistedTask persisted = persistedTask(stateBackend, taskId);
             assertThat(persisted.view().status()).isEqualTo("interrupted");

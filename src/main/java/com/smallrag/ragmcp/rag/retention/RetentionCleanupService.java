@@ -34,7 +34,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * 清理与重建 / 目录导入共用 {@link IndexActivityGuard} 串行化，避免并发写冲突。
  *
  * <p>{@code deleteArchive=true} 时走 {@link RagService#delete(String)} 的崩溃安全删除
- * （预复位切分签名 → 删向量 → 删归档）：任一步失败后签名已为 null，启动自愈可按原文重新入库；
+ * （预复位切分签名 → 删向量 → 删归档）：预复位成功后失败时签名已为 null，启动自愈可按原文重新入库；
+ * 预复位本身失败时原文与向量原样保留（未删向量、签名未复位），可直接重试。
  * 回执 {@code FAILED} 计为失败且不清理目录导入状态。{@code false} 时只删向量并写
  * {@link #VECTORS_DELETED_MARKER} 标记、归档原样保留：签名保持不变（启动自愈不会复活已过期向量），
  * 标记仅在归档 {@code updatedAt} 未被重新入库/重切刷新前跳过重复计数（防饿死），刷新后失效。
@@ -184,7 +185,7 @@ public class RetentionCleanupService {
                         RagService.DeleteResult result = ragService.delete(summary.documentId());
                         if (result.archiveStatus() == RagService.ArchiveStatus.FAILED) {
                             failed++;
-                            log.warn("清理过期文档失败（归档保留，签名已复位）: docId={}",
+                            log.warn("清理过期文档失败（归档保留）: docId={}",
                                     summary.documentId());
                             continue;
                         }

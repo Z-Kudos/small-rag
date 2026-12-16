@@ -782,9 +782,11 @@ public class ReindexTaskService {
                 }
                 return;
             }
-            task.suspendForRestart();
-            // 在等待前捕获线程引用：worker 终态落盘后引用会被释放，不能以引用消失代替退出判断
+            // 必须在 suspendForRestart 之前捕获（与 forceTimeout 同一纪律）：挂起后 worker
+            // 可能很快进入终态并在落盘后由 releaseTerminalMemory 清空引用；之后再读会把
+            // “引用已清空”误当成“线程已退出”，在 worker 仍可能于收尾中时提前释放租约
             Thread worker = task.workerThread();
+            task.suspendForRestart();
             if (worker != null) {
                 // 无 worker 的 interrupted 任务（重启恢复后尚未续接）等待终态必然超时
                 try {
