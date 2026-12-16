@@ -163,6 +163,7 @@ public class DocumentArchive {
      * 读取全部归档文档的轻量摘要；不加载原文。
      *
      * @return 按文档 id 升序排列的摘要
+     * @throws IllegalStateException 归档目录无法枚举，或原文读取发生 IO 失败（索引保持未加载，可重试）
      */
     public synchronized List<ArchivedDocumentSummary> listSummaries() {
         if (!enabled) {
@@ -196,14 +197,29 @@ public class DocumentArchive {
      * “文件存在但读不出来”的文档；清空向量库这类不可逆操作前必须直接扫描文件。
      * 校验前显式重载摘要索引，外部改动（恢复备份、手工清理）不会被旧快照掩盖。
      *
+     * <p>归档目录不存在、或目录为空但已知摘要非空时，返回全部已知摘要 id：
+     * 卷暂时不可见不能被当成“全部已删除且全部可读”，调用方据此必须拒绝清空。
+     *
      * @return 不可读或索引不一致的文档 id（升序）；空表示全部可读
-     * @throws IllegalStateException 归档不可用（无法完成校验，不能当作“全部可读”）
+     * @throws IllegalStateException 归档不可用（无法完成校验，不能当作“全部可读”），
+     *                               或归档目录无法枚举、原文读取发生 IO 失败
      */
     public synchronized List<String> verifyAllReadable() {
         if (!enabled) {
             // 空列表的契约是“全部可读”，归档禁用时实际是“没有检查”：
             // 在不可逆操作前必须显式失败，而不是给出虚假的安全结论
             throw new IllegalStateException("原始文档归档不可用，无法校验可读性: " + directory);
+        }
+        // reload 前先记录已知摘要：目录消失时 reload/重建都拿不到 id，必须以此为准
+        ensureIndex();
+        Set<String> knownIds = new LinkedHashSet<>();
+        for (ArchivedDocumentSummary summary : index.summariesSorted()) {
+            knownIds.add(summary.documentId());
+        }
+        if (!knownIds.isEmpty() && !Files.isDirectory(directory)) {
+            log.warn("原始文档归档目录不存在，{} 篇已知摘要全部视为不可读: {}",
+                    knownIds.size(), directory);
+            return knownIds.stream().sorted().toList();
         }
         index.reload();
         ensureIndex();
@@ -219,6 +235,10 @@ public class DocumentArchive {
         }
         // 摘要与文件集合不一致同样不可信：索引可能已经静默漏掉损坏文件
         unreadable.addAll(index.inconsistentIds(fileIds));
+        if (fileIds.isEmpty() && !knownIds.isEmpty()) {
+            // 空挂载点兜底：即便重载后摘要被换成空集，已知 id 仍必须全部报不可读
+            unreadable.addAll(knownIds);
+        }
         return unreadable.stream().sorted().toList();
     }
 

@@ -428,6 +428,111 @@ class ArchiveSummaryIndexTest {
                 .containsExactly(readableId);
     }
 
+    @Test
+    void persistDoesNotRecreateDeletedArchiveDirectory() throws Exception {
+        Path archiveDir = tempDir.resolve("vanished");
+        Files.createDirectories(archiveDir);
+        String documentId = "12121212-1212-4212-8212-121212121212";
+        Path file = archiveDir.resolve(documentId + ".json");
+        mapper.writeValue(file.toFile(), new ArchivedDocument(
+                documentId, "原文", Map.of(), "sig-1", "2026-12-12T00:00:00Z"));
+        CountingIndex index = new CountingIndex(archiveDir);
+        index.ensureLoaded(() -> {
+            try (var paths = Files.list(archiveDir)) {
+                return paths.filter(Files::isRegularFile)
+                        .filter(path -> path.getFileName().toString().endsWith(".json"))
+                        .sorted()
+                        .toList();
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }, this::readDocument);
+        index.put(new ArchivedDocument(
+                documentId, "原文", Map.of(), "sig-2", "2026-12-12T00:00:00Z"), file);
+
+        // 归档目录整体消失（卸载/误删）：落盘不得把目录复活出来
+        try (var paths = Files.walk(archiveDir)) {
+            for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
+        }
+
+        assertThat(index.persist()).isFalse();
+        assertThat(Files.exists(archiveDir)).isFalse();
+        assertThat(Files.exists(archiveDir.resolve(".archive"))).isFalse();
+    }
+
+    @Test
+    void ensureLoadedKeepsSummariesWhenFilesVanishAfterFailedRebuild() throws Exception {
+        String documentId = "23232323-2323-4232-8232-232323232323";
+        writeDocument(documentId, "原文", "sig-keep");
+        FlakyIndex index = new FlakyIndex(tempDir);
+        // 首次重建在摘要已装入内存后落盘失败：loaded=false 但内存摘要非空（真实可达状态）
+        assertThatThrownBy(() -> index.ensureLoaded(this::documentFiles, this::readDocument))
+                .isInstanceOf(IllegalStateException.class);
+        Path indexFile = tempDir.resolve(".archive").resolve("index.json");
+        assertThat(indexFile).doesNotExist();
+
+        // 卷暂时不可见：0 个文件而内存摘要非空，不得重建成空索引或落盘空索引
+        Files.delete(tempDir.resolve(documentId + ".json"));
+        index.ensureLoaded(this::documentFiles, this::readDocument);
+
+        assertThat(index.summariesSorted())
+                .extracting(ArchivedDocumentSummary::documentId)
+                .containsExactly(documentId);
+        assertThat(index.persistCount()).isEqualTo(1);
+        assertThat(indexFile).doesNotExist();
+    }
+
+    @Test
+    void reloadThenEnsureLoadedKeepsSummariesWhenVolumeIsInvisible() throws Exception {
+        String first = "34343434-3434-4434-8434-343434343434";
+        String second = "45454545-4545-4545-8545-454545454545";
+        writeDocument(first, "第一段原文", "sig-1");
+        writeDocument(second, "第二段原文", "sig-2");
+        CountingIndex index = new CountingIndex(tempDir);
+        index.ensureLoaded(this::documentFiles, this::readDocument);
+        assertThat(index.persistCount()).isEqualTo(1);
+        Path indexFile = tempDir.resolve(".archive").resolve("index.json");
+
+        // 空挂载点：文档与索引文件都不可见，只剩空目录
+        Files.delete(tempDir.resolve(first + ".json"));
+        Files.delete(tempDir.resolve(second + ".json"));
+        Files.delete(indexFile);
+        index.reload();
+        index.ensureLoaded(this::documentFiles, this::readDocument);
+
+        // reload 丢弃的是“已加载”标记而非最后一版摘要：不可见卷不能把摘要清成空集
+        assertThat(index.summariesSorted())
+                .extracting(ArchivedDocumentSummary::documentId)
+                .containsExactly(first, second);
+        assertThat(index.persistCount()).isEqualTo(1);
+        assertThat(indexFile).doesNotExist();
+
+        // 卷恢复后同一实例应能重新加载（守卫分支不得把索引误标为已加载）
+        writeDocument(first, "第一段原文", "sig-1");
+        writeDocument(second, "第二段原文", "sig-2");
+        index.ensureLoaded(this::documentFiles, this::readDocument);
+        assertThat(index.summariesSorted())
+                .extracting(ArchivedDocumentSummary::documentId)
+                .containsExactly(first, second);
+        assertThat(index.persistCount()).isEqualTo(2);
+    }
+
+    @Test
+    void freshEmptyArchiveStartsWithEmptyIndex() throws Exception {
+        CountingIndex index = new CountingIndex(tempDir);
+
+        index.ensureLoaded(this::documentFiles, this::readDocument);
+
+        // 新鲜安装没有内存摘要：空索引正常启动并落盘，不得被“不可见卷”守卫误拦
+        assertThat(index.summariesSorted()).isEmpty();
+        assertThat(index.persistCount()).isEqualTo(1);
+        assertThat(persistedIndex().get("documents")).isEqualTo(Map.of());
+        index.ensureLoaded(this::documentFiles, this::readDocument);
+        assertThat(index.persistCount()).isEqualTo(1);
+    }
+
     private void writeDocument(String documentId, String text, String signature) throws Exception {
         mapper.writeValue(tempDir.resolve(documentId + ".json").toFile(), new ArchivedDocument(
                 documentId, text, Map.of("source", "test"), signature, "2026-12-12T00:00:00Z"));

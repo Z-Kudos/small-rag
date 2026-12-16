@@ -53,6 +53,7 @@ class ArchiveSummaryIndex {
     static final int FLUSH_INTERVAL = 20;
 
     private final ObjectMapper objectMapper;
+    private final Path archiveDirectory;
     private final Path indexFile;
     private final BooleanSupplier persistAction;
     private final Map<String, ArchivedDocumentSummary> summaries = new LinkedHashMap<>();
@@ -80,6 +81,7 @@ class ArchiveSummaryIndex {
     ArchiveSummaryIndex(ObjectMapper objectMapper, Path archiveDirectory,
             BooleanSupplier persistAction) {
         this.objectMapper = objectMapper;
+        this.archiveDirectory = archiveDirectory;
         this.indexFile = archiveDirectory.resolve(INDEX_DIRECTORY).resolve(INDEX_FILE);
         this.persistAction = persistAction != null ? persistAction : this::persist;
     }
@@ -92,6 +94,8 @@ class ArchiveSummaryIndex {
      *
      * @param files  归档文档文件供应者（UUID 文件名 + {@code .json}）；仅在未加载时调用
      * @param reader 读取原文；损坏 / 不完整的文档返回 null（跳过）
+     * @throws IllegalStateException {@code files} 枚举失败，或 {@code reader} 读取原文发生 IO 失败；
+     *                               此时 {@code loaded} 保持 false，下一次调用重试
      */
     void ensureLoaded(Supplier<List<Path>> files, Function<Path, ArchivedDocument> reader) {
         if (loaded) {
@@ -109,6 +113,12 @@ class ArchiveSummaryIndex {
             // 指纹（size+mtime）不一致也必须重建：同 id 文件外部替换时 id 集合不变，
             // 仅靠 id 集合会沿用陈旧摘要（驱动 TTL 误判/漏重切）
             Map<String, String> actualFingerprints = fingerprintsOf(documentFiles);
+            if (documentFiles.isEmpty() && !summaries.isEmpty()) {
+                // 0 文件 + 内存摘要非空：归档卷暂时不可见（空挂载点）远比真实全删更可能。
+                // 不重建、不落盘空索引，保留最后一版摘要；loaded 保持 false，卷恢复后下次调用重试。
+                log.warn("归档目录无文件但内存摘要非空，保留现有摘要不重建: {} 篇", summaries.size());
+                return;
+            }
             if (persisted == null || !actualFingerprints.equals(persisted.fingerprints())) {
                 Map<String, ArchivedDocumentSummary> rebuilt = new LinkedHashMap<>();
                 for (Path path : documentFiles) {
@@ -146,10 +156,13 @@ class ArchiveSummaryIndex {
     }
 
     /**
-     * 丢弃内存快照，让下一次 {@link #ensureLoaded} 重新比对磁盘指纹。
+     * 让下一次 {@link #ensureLoaded} 重新比对磁盘指纹。
      *
-     * <p>索引加载一次后不再刷新（性能设计），外部新增/删除/替换的归档文件只能靠显式重载
-     * 进入摘要视图。先尝试落盘未写内容：落盘仍失败时保留内存状态，避免丢掉未持久化的更新。
+     * <p>只清 {@code loaded} 标记、不清摘要与指纹：内存快照作为最后一版已知状态保留，
+     * 供下一次加载的“不可见卷”守卫（0 文件而摘要非空时不重建为空）使用；文件非空时
+     * 下一次加载仍会按指纹整体替换快照。索引加载一次后不再刷新（性能设计），外部新增/
+     * 删除/替换只能靠显式重载进入摘要视图。先尝试落盘未写内容：落盘仍失败时保留内存
+     * 状态，避免丢掉未持久化的更新。
      */
     void reload() {
         if (dirty) {
@@ -159,8 +172,6 @@ class ArchiveSummaryIndex {
                 return;
             }
         }
-        summaries.clear();
-        fingerprints.clear();
         loaded = false;
     }
 
@@ -273,9 +284,17 @@ class ArchiveSummaryIndex {
      * <p>写失败只告警并返回 false：索引可从原文重建，不影响归档数据本身；
      * 调用方据此保留脏状态，下次 flush 立即重试。
      *
-     * @return true 表示已落盘；false 表示写失败
+     * <p>归档目录本身不存在时只告警并返回 false，绝不创建目录把已消失的归档
+     * 复活出来（否则随后的空目录枚举会被误当成“全部可读”）；目录存在时才允许
+     * 创建其下的 {@code .archive} 子目录。
+     *
+     * @return true 表示已落盘；false 表示写失败或归档目录不存在
      */
     boolean persist() {
+        if (!Files.isDirectory(archiveDirectory)) {
+            log.warn("归档目录不存在，跳过摘要索引落盘（不重建已消失的归档目录）: {}", archiveDirectory);
+            return false;
+        }
         Path temporary = null;
         try {
             Files.createDirectories(indexFile.getParent());

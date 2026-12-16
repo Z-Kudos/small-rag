@@ -669,6 +669,87 @@ class DocumentArchiveTest {
     }
 
     @Test
+    void flushDoesNotRecreateDeletedArchiveDirectory() throws Exception {
+        DocumentArchive archive = archive();
+        String documentId = "56565656-5656-4656-8656-565656565656";
+        archive.save(documentId, "原文", Map.of(), "sig-1");
+        Path documents = tempDir.resolve("documents");
+        try (var paths = Files.walk(documents)) {
+            for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
+        }
+
+        // 脏索引 flush 试图落盘：归档目录已消失时只能告警失败，不能把目录复活
+        archive.flush();
+
+        assertThat(Files.exists(documents)).isFalse();
+    }
+
+    @Test
+    void verifyAllReadableReportsAllIdsWhenArchiveDirectoryDeleted() throws Exception {
+        DocumentArchive archive = archive();
+        String firstId = "11111111-1111-1111-1111-111111111111";
+        String secondId = "22222222-2222-2222-2222-222222222222";
+        archive.save(firstId, "第一段原文", Map.of(), "sig-1");
+        archive.save(secondId, "第二段原文", Map.of(), "sig-1");
+        Path documents = tempDir.resolve("documents");
+        try (var paths = Files.walk(documents)) {
+            for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
+        }
+
+        // 目录消失但内存摘要非空：全部 id 必须报不可读（预检据此拒绝清空），
+        // 且校验过程不得把目录复活
+        assertThat(archive.verifyAllReadable()).containsExactly(firstId, secondId);
+        assertThat(Files.exists(documents)).isFalse();
+    }
+
+    @Test
+    void verifyAllReadableReportsAllIdsWhenArchiveDirectoryEmptyButSummariesExist() throws Exception {
+        DocumentArchive archive = archive();
+        String firstId = "33333333-3333-3333-3333-333333333333";
+        String secondId = "44444444-4444-4444-4444-444444444444";
+        archive.save(firstId, "第一段原文", Map.of(), "sig-1");
+        archive.save(secondId, "第二段原文", Map.of(), "sig-1");
+        archive.flush();
+        Path documents = tempDir.resolve("documents");
+
+        // 归档卷暂不可见（空挂载点）：目录还在但里面没有任何文件
+        try (var paths = Files.walk(documents)) {
+            for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                if (Files.isRegularFile(path)) {
+                    Files.delete(path);
+                }
+            }
+        }
+
+        // 空目录不得被 reload 当成“全部已删除”：全部 id 报不可读且不落盘空索引
+        assertThat(archive.verifyAllReadable()).containsExactly(firstId, secondId);
+        assertThat(archive.listSummaries())
+                .extracting(ArchivedDocumentSummary::documentId)
+                .containsExactly(firstId, secondId);
+        assertThat(documents.resolve(".archive").resolve("index.json")).doesNotExist();
+    }
+
+    @Test
+    void freshEmptyArchiveStartsEmptyAndAcceptsSaves() {
+        DocumentArchive archive = archive();
+
+        assertThat(archive.listSummaries()).isEmpty();
+        assertThat(archive.verifyAllReadable()).isEmpty();
+
+        String documentId = "55555555-5555-4555-8555-555555555555";
+        archive.save(documentId, "新鲜归档的原文", Map.of(), "sig-1");
+        assertThat(archive.listSummaries())
+                .singleElement()
+                .extracting(ArchivedDocumentSummary::documentId)
+                .isEqualTo(documentId);
+        assertThat(archive.verifyAllReadable()).isEmpty();
+    }
+
+    @Test
     void markOperationsValidateIdBeforeLoadingIndex() {
         CountingArchive archive = countingArchive();
 
