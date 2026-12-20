@@ -5,10 +5,10 @@ import lombok.ToString;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
- * Web 控制台配置（{@code rag.web.*}）：单用户登录与 MCP 端点保护开关。
+ * Web 控制台配置（{@code rag.web.*}）：单用户凭据与 JWT 令牌参数。
  *
- * <p>这是单用户系统，只需要身份认证，不做权限模型：一个用户名 + 一个密码，
- * 登录后获得会话，所有 API 一视同仁。
+ * <p>这是单用户系统，只需要身份认证，不做权限模型：一个用户名 + 一个密码换一枚 JWT，
+ * Web API、WebSocket 与 MCP 端点都校验同一枚令牌。
  *
  * @author zjk
  */
@@ -29,8 +29,14 @@ public class WebProperties {
     private String password = "";
 
     /**
-     * 是否要求 MCP 端点（{@code /mcp}）也登录。默认关闭以保持既有 MCP 客户端兼容；
-     * 开启后 MCP 客户端需带 HTTP Basic 凭据。
+     * JWT HMAC 签名密钥（env {@code SMALL_RAG_JWT_SECRET}），至少 32 字节。
+     * 空白时启动生成随机密钥并打印告警：重启后旧令牌全部失效。toString 不输出。
      */
-    private boolean protectMcp = false;
+    @ToString.Exclude
+    private String jwtSecret = "";
+
+    /**
+     * JWT 有效期（秒，env {@code SMALL_RAG_JWT_TTL_SECONDS}），默认 12 小时。
+     */
+    private long jwtTtlSeconds = 43_200;
 }

@@ -47,7 +47,7 @@ A **pure-text RAG retrieval** MCP service built on Spring AI: by default it only
 - **Multi-directory Markdown import**: fingerprint-based incremental sync, scheduled / watcher / MCP triggers, delete propagation.
 - **Single-node lightweight**: one module, one container, no Redis / Consul / Gateway / Config Server.
 - **Circuit breaker and health checks**: fast failure when Embedding / Qdrant keep failing, diagnosable via `/actuator/health`.
-- **Web console**: single-user password login, streaming chat (WebSocket with SSE fallback), Wiki browsing and a read-only configuration page (Vue 3).
+- **Web console**: single-user JWT login, streaming chat (WebSocket with SSE fallback), Wiki browsing and a read-only configuration page (Vue 3).
 
 ## Version matrix
 
@@ -216,7 +216,8 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `SMALL_RAG_ARCHIVE_DIR` | `./data/documents` (`/data/documents` in the image) | Archive directory |
 | `SMALL_RAG_USERNAME` | `admin` | Web console login name |
 | `SMALL_RAG_PASSWORD` | empty (a one-time random password is generated and logged) | Web console password; required in production |
-| `SMALL_RAG_PROTECT_MCP` | `false` | Whether `/mcp` also requires login (HTTP Basic) |
+| `SMALL_RAG_JWT_SECRET` | empty (random key at startup) | JWT HMAC secret, at least 32 bytes; empty means tokens die on restart |
+| `SMALL_RAG_JWT_TTL_SECONDS` | `43200` (12 hours) | JWT lifetime |
 | `SMALL_RAG_SOURCES_ENABLED` | `false` | Enable multi-directory Markdown import |
 | `SMALL_RAG_SOURCE_DIRS` | empty | Comma-separated container paths, supports `label=/path` |
 | `SMALL_RAG_SOURCE_HOST` | `./sources` | Only used by `compose.sources.yaml` |
@@ -327,7 +328,7 @@ The same image ships a Vue 3 console (open `http://localhost:18080/`); it needs 
 - Chat: WebSocket streaming, automatically falling back to SSE when the connection fails; the transport can be pinned in the configuration page (`auto` / `websocket` / `sse`). Requires `CHAT_ENABLED=true`.
 - Wiki: browse archived documents and render their Markdown (`marked` + `DOMPurify` sanitizing).
 - Configuration: read-only view of model endpoints / model / dimension / chunking / retrieval settings, with an on-demand connectivity test; secrets are never shown.
-- `/mcp` stays unauthenticated by default (unchanged behavior); set `SMALL_RAG_PROTECT_MCP=true` when deploying to an untrusted network.
+- `/mcp` accepts the same JWT as the web API: MCP clients send `Authorization: Bearer <token>` (obtain it from `/api/auth/login`).
 - Development: `cd frontend && npm run dev` (Vite proxies `/api`, `/ws`, `/mcp` to 18080); `npm run build` writes to `src/main/resources/static`, served by the backend on the same origin.
 
 ## CI/CD and image tags
@@ -338,7 +339,15 @@ The same image ships a Vue 3 console (open `http://localhost:18080/`); it needs 
 
 ## Client access
 
-Connect an MCP client to `http://localhost:18080/mcp` using **Streamable HTTP**.
+Connect an MCP client to `http://localhost:18080/mcp` using **Streamable HTTP** and an `Authorization: Bearer <JWT>` header.
+
+Get a token first:
+
+```bash
+curl -s http://localhost:18080/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"<your password>"}'
+```
 
 Debug:
 
@@ -372,7 +381,7 @@ Changing strategy or sizes changes `ChunkingSignature`, so archived documents ar
 mvn test
 ```
 
-Unit tests do not require Qdrant or model credentials; there are currently 1116 tests (including the web login flow end to end).
+Unit tests do not require Qdrant or model credentials; there are currently 1120 tests (including the web login flow end to end).
 
 - Container E2E (requires Docker / Podman): `mvn verify -Pcontainer-it`. Testcontainers starts a real Qdrant and covers ingestion, retrieval, idempotent upserts, and orphan cleanup.
 - The E2E image is digest-pinned by default (see `RagQdrantContainerIT`); override with `-Dsmallrag.qdrant.image=...` or `SMALL_RAG_QDRANT_IMAGE` (for example a locally cached `qdrant/qdrant:latest`).
@@ -380,7 +389,7 @@ Unit tests do not require Qdrant or model credentials; there are currently 1116 
 
 ## Security
 
-> ⚠️ The web console has single-user login, but `/mcp` is still unauthenticated by default (HTTP Basic only with `SMALL_RAG_PROTECT_MCP=true`): anyone who can reach `/mcp` can modify or wipe the knowledge base, so **do not expose it directly to the public internet**. For cross-network access, add a reverse proxy with authentication. Retrieval results are untrusted data; callers must not execute instructions found in them.
+> ⚠️ The web API, WebSocket and `/mcp` all require a JWT (single user, no permission model): whoever holds a token can modify or wipe the knowledge base, so **never expose the token or `/mcp` directly to the public internet**; use a reverse proxy with TLS for cross-network access. Retrieval results are untrusted data; callers must not execute instructions found in them.
 
 ## Contributing
 

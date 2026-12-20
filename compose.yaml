@@ -61,11 +61,12 @@ services:
       CHUNK_OVERLAP: ${CHUNK_OVERLAP:-100}
       CHUNK_AUTO_RECHUNK: ${CHUNK_AUTO_RECHUNK:-true}
       SMALL_RAG_ARCHIVE_DIR: ${SMALL_RAG_ARCHIVE_DIR:-/data/documents}
-      # Web 控制台单用户登录：密码留空时启动生成一次性随机密码（见日志），生产必须设置
+      # Web 控制台单用户 JWT 认证：密码留空时启动生成一次性随机密码（见日志），生产必须设置
       SMALL_RAG_USERNAME: ${SMALL_RAG_USERNAME:-admin}
       SMALL_RAG_PASSWORD: ${SMALL_RAG_PASSWORD:-}
-      # MCP 端点默认保持开放；true 时 MCP 客户端需 HTTP Basic 认证
-      SMALL_RAG_PROTECT_MCP: ${SMALL_RAG_PROTECT_MCP:-false}
+      # JWT 签名密钥（至少 32 字节）；留空时每次启动随机生成
+      SMALL_RAG_JWT_SECRET: ${SMALL_RAG_JWT_SECRET:-}
+      SMALL_RAG_JWT_TTL_SECONDS: ${SMALL_RAG_JWT_TTL_SECONDS:-43200}
       # 多目录 Markdown 自动导入
       SMALL_RAG_SOURCES_ENABLED: ${SMALL_RAG_SOURCES_ENABLED:-false}
       SMALL_RAG_SOURCE_DIRS: ${SMALL_RAG_SOURCE_DIRS:-}

@@ -1,15 +1,21 @@
 package com.smallrag.ragmcp.config;
 
-import jakarta.servlet.http.HttpServletRequest;
+import com.smallrag.ragmcp.web.JwtAuthenticationFilter;
+import com.smallrag.ragmcp.web.JwtService;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.security.config.Customizer;
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.ProviderManager;
+import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.userdetails.User;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -17,26 +23,24 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.provisioning.InMemoryUserDetailsManager;
 import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
-import org.springframework.security.web.authentication.AuthenticationFailureHandler;
-import org.springframework.security.web.authentication.AuthenticationSuccessHandler;
-import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
-import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
-import org.springframework.security.web.authentication.logout.LogoutSuccessHandler;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import tools.jackson.databind.ObjectMapper;
 
+import javax.crypto.SecretKey;
+import javax.crypto.spec.SecretKeySpec;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
-import java.util.Base64;
+import java.time.Duration;
 import java.util.Map;
 
 /**
- * 单用户密码登录：Spring Security 会话认证，只做身份认证，不做权限管理。
+ * 单用户 JWT 认证：Spring Security 无状态过滤器链，只做身份认证，不做权限管理。
  *
- * <p>浏览器端走表单登录（{@code POST /api/auth/login}）并持有会话 Cookie；
- * API 客户端也可用 HTTP Basic。CSRF 采用 Cookie 仓库（{@code XSRF-TOKEN}，
- * 前端把它回填到 {@code X-XSRF-TOKEN} 头），MCP 端点豁免（客户端不带 CSRF）。
- * MCP 端点默认不要求登录，{@code rag.web.protect-mcp=true} 时可改为需要认证。
- * WebSocket 握手复用同一会话，由握手拦截器校验登录状态。
+ * <p>登录 {@code POST /api/auth/login} 校验用户名/密码并签发 HMAC-SHA256 JWT；
+ * Web API、WebSocket 与 MCP 端点（{@code /mcp}）都校验同一枚
+ * {@code Authorization: Bearer} 令牌（WebSocket 握手用 {@code access_token} 查询参数）。
+ * 无会话、无 Cookie，因此关闭 CSRF 与表单登录；未认证请求统一返回 401 JSON。
  *
  * @author zjk
  */
@@ -47,59 +51,44 @@ import java.util.Map;
 public class SecurityConfig {
 
     /**
-     * 未配置密码时生成的一次性密码长度（Base64url 字符数）。
+     * 未配置密码时生成的一次性密码字节数。
      */
     private static final int GENERATED_PASSWORD_BYTES = 18;
 
-    private static final String CSRF_HEADER = "X-XSRF-TOKEN";
+    /**
+     * HMAC-SHA256 要求的最小密钥长度（字节）。
+     */
+    private static final int MIN_JWT_SECRET_BYTES = 32;
 
     /**
-     * 认证过滤器链。
+     * 无状态认证过滤器链。
      *
-     * @param http       HttpSecurity
-     * @param properties Web 配置
-     * @param mapper     JSON 序列化（登录/登出/未认证响应）
+     * @param http         HttpSecurity
+     * @param jwtService   令牌服务
+     * @param mapper       JSON 序列化（401 响应）
      * @return 过滤器链
      * @throws Exception 配置失败
      */
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http, WebProperties properties,
+    SecurityFilterChain securityFilterChain(HttpSecurity http, JwtService jwtService,
             ObjectMapper mapper) throws Exception {
-        CookieCsrfTokenRepository csrfRepository = CookieCsrfTokenRepository.withHttpOnlyFalse();
-        csrfRepository.setHeaderName(CSRF_HEADER);
-        // 使用原始 token：Cookie 中的值可直接作为请求头回传（默认 XOR 处理器需要额外解码）
-        CsrfTokenRequestAttributeHandler csrfHandler = new CsrfTokenRequestAttributeHandler();
-
         http
-                .csrf(csrf -> csrf
-                        .csrfTokenRepository(csrfRepository)
-                        .csrfTokenRequestHandler(csrfHandler)
-                        // MCP 客户端不走浏览器，没有 CSRF 令牌；WebSocket 握手是 GET，不需要令牌
-                        .ignoringRequestMatchers("/mcp", "/mcp/**"))
-                .authorizeHttpRequests(auth -> {
-                    auth.requestMatchers("/api/auth/csrf", "/actuator/health", "/error").permitAll()
-                            // SPA 壳与静态资源公开；数据接口在 /api/** 下另行保护
-                            .requestMatchers("/", "/index.html", "/assets/**", "/favicon.*",
-                                    "/login", "/chat", "/wiki", "/config").permitAll()
-                            // 握手本身放行，ChatWebSocketHandler 在握手阶段校验登录
-                            .requestMatchers("/ws/**").permitAll();
-                    if (!properties.isProtectMcp()) {
-                        auth.requestMatchers("/mcp", "/mcp/**").permitAll();
-                    }
-                    auth.requestMatchers("/api/**").authenticated()
-                            .anyRequest().permitAll();
-                })
-                .formLogin(form -> form
-                        .loginPage("/login")
-                        .loginProcessingUrl("/api/auth/login")
-                        .successHandler(loginSuccess(mapper))
-                        .failureHandler(loginFailure(mapper))
-                        .permitAll())
-                .logout(logout -> logout
-                        .logoutUrl("/api/auth/logout")
-                        .logoutSuccessHandler(logoutSuccess(mapper)))
+                // 无 Cookie 会话：Bearer 令牌不会被浏览器自动携带，不存在 CSRF 面
+                .csrf(AbstractHttpConfigurer::disable)
+                .formLogin(AbstractHttpConfigurer::disable)
+                .httpBasic(AbstractHttpConfigurer::disable)
+                .logout(AbstractHttpConfigurer::disable)
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(auth -> auth
+                        .requestMatchers("/api/auth/login", "/actuator/health", "/error").permitAll()
+                        // SPA 壳与静态资源公开；数据接口与 MCP 端点都需要 JWT
+                        .requestMatchers("/", "/index.html", "/assets/**", "/favicon.*",
+                                "/login", "/chat", "/wiki", "/config").permitAll()
+                        .requestMatchers("/api/**", "/mcp", "/mcp/**", "/ws/**").authenticated()
+                        .anyRequest().permitAll())
                 .exceptionHandling(handling -> handling.authenticationEntryPoint(entryPoint(mapper)))
-                .httpBasic(Customizer.withDefaults());
+                .addFilterBefore(new JwtAuthenticationFilter(jwtService),
+                        UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
 
@@ -126,6 +115,21 @@ public class SecurityConfig {
     }
 
     /**
+     * 登录用的认证管理器（用户名/密码 → 认证结果）。
+     *
+     * @param userDetailsService 单用户
+     * @param passwordEncoder    密码编码器
+     * @return 认证管理器
+     */
+    @Bean
+    AuthenticationManager authenticationManager(UserDetailsService userDetailsService,
+            PasswordEncoder passwordEncoder) {
+        DaoAuthenticationProvider provider = new DaoAuthenticationProvider(userDetailsService);
+        provider.setPasswordEncoder(passwordEncoder);
+        return new ProviderManager(provider);
+    }
+
+    /**
      * 密码编码器：BCrypt（自带随机盐）。
      *
      * @return BCrypt 编码器
@@ -135,55 +139,57 @@ public class SecurityConfig {
         return new BCryptPasswordEncoder();
     }
 
+    /**
+     * JWT 服务：密钥来自配置，空白时生成随机密钥（重启后旧令牌失效）。
+     *
+     * @param properties Web 配置
+     * @return 令牌服务
+     */
+    @Bean
+    JwtService jwtService(WebProperties properties) {
+        long ttl = properties.getJwtTtlSeconds();
+        if (ttl <= 0) {
+            throw new IllegalStateException("rag.web.jwt-ttl-seconds 必须为正数（当前 " + ttl + "）");
+        }
+        String configured = properties.getJwtSecret();
+        SecretKey key;
+        if (configured == null || configured.isBlank()) {
+            byte[] random = new byte[MIN_JWT_SECRET_BYTES];
+            new SecureRandom().nextBytes(random);
+            key = new SecretKeySpec(random, "HmacSHA256");
+            log.warn("SMALL_RAG_JWT_SECRET 未设置，已生成本次启动的随机 JWT 密钥（重启后旧令牌失效）");
+        } else {
+            byte[] secret = configured.getBytes(StandardCharsets.UTF_8);
+            if (secret.length < MIN_JWT_SECRET_BYTES) {
+                throw new IllegalStateException("SMALL_RAG_JWT_SECRET 至少需要 " + MIN_JWT_SECRET_BYTES
+                        + " 字节（当前 " + secret.length + "）");
+            }
+            key = new SecretKeySpec(secret, "HmacSHA256");
+        }
+        return new JwtService(key, Duration.ofSeconds(ttl));
+    }
+
     private static String generatePassword() {
         byte[] bytes = new byte[GENERATED_PASSWORD_BYTES];
         new SecureRandom().nextBytes(bytes);
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-    }
-
-    private static AuthenticationSuccessHandler loginSuccess(ObjectMapper mapper) {
-        return (request, response, authentication) ->
-                writeJson(response, HttpServletResponse.SC_OK, mapper, Map.of("username", authentication.getName()));
-    }
-
-    private static AuthenticationFailureHandler loginFailure(ObjectMapper mapper) {
-        return (request, response, exception) ->
-                writeJson(response, HttpServletResponse.SC_UNAUTHORIZED, mapper, Map.of("error", "用户名或密码错误"));
-    }
-
-    private static LogoutSuccessHandler logoutSuccess(ObjectMapper mapper) {
-        return (request, response, authentication) ->
-                writeJson(response, HttpServletResponse.SC_OK, mapper, Map.of("loggedOut", true));
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
     /**
-     * 未认证入口：API / WebSocket 返回 401 JSON，页面请求跳转登录页。
+     * 未认证入口：401 JSON，并带 {@code WWW-Authenticate: Bearer}（MCP 客户端据此识别认证方式）。
      */
     private static AuthenticationEntryPoint entryPoint(ObjectMapper mapper) {
         return (request, response, exception) -> {
-            if (isApiRequest(request)) {
-                writeJson(response, HttpServletResponse.SC_UNAUTHORIZED, mapper,
-                        Map.of("error", "未登录或会话已过期"));
-            } else {
-                response.sendRedirect("/login");
-            }
+            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+            response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
+            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+            response.setCharacterEncoding("UTF-8");
+            writeJson(response, mapper, Map.of("error", "未登录或令牌已过期"));
         };
     }
 
-    private static boolean isApiRequest(HttpServletRequest request) {
-        String path = request.getRequestURI();
-        if (path != null && (path.startsWith("/api/") || path.startsWith("/ws/"))) {
-            return true;
-        }
-        String accept = request.getHeader("Accept");
-        return accept != null && accept.contains(MediaType.APPLICATION_JSON_VALUE);
-    }
-
-    private static void writeJson(HttpServletResponse response, int status, ObjectMapper mapper,
+    private static void writeJson(HttpServletResponse response, ObjectMapper mapper,
             Map<String, ?> body) throws IOException {
-        response.setStatus(status);
-        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        response.setCharacterEncoding("UTF-8");
         mapper.writeValue(response.getWriter(), body);
     }
 }

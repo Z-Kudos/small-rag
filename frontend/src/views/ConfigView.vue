@@ -110,8 +110,10 @@ onMounted(load)
         <h3>访问与版本</h3>
         <dl class="kv">
           <dt>登录用户</dt><dd>{{ config.security.username }}</dd>
+          <dt>登录方式</dt>
+          <dd>JWT Bearer（有效期 {{ config.security.jwtTtlSeconds }} 秒）</dd>
           <dt>MCP 端点</dt>
-          <dd>{{ config.security.mcpProtected ? '需要登录（HTTP Basic）' : '无需登录' }}</dd>
+          <dd>需要同一枚 JWT</dd>
           <dt>版本</dt><dd>{{ config.version }}</dd>
         </dl>
       </section>

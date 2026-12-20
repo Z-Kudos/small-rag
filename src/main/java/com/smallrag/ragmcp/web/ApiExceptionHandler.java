@@ -4,6 +4,7 @@ import com.smallrag.ragmcp.rag.Exceptions;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
@@ -20,6 +21,18 @@ import java.util.Map;
 @Slf4j
 @RestControllerAdvice
 public class ApiExceptionHandler {
+
+    /**
+     * 登录失败：固定提示，不区分“用户不存在”与“密码错误”。
+     *
+     * @param exception 认证异常
+     * @return 401
+     */
+    @ExceptionHandler(AuthenticationException.class)
+    public ResponseEntity<Map<String, String>> unauthorized(AuthenticationException exception) {
+        log.debug("登录失败: {}", exception.getClass().getSimpleName());
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "用户名或密码错误"));
+    }
 
     /**
      * 非法参数：客户端可修正的输入错误。

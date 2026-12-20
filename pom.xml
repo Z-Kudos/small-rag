@@ -83,6 +83,11 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-websocket</artifactId>
         </dependency>
+        <!-- JWT 签发/校验（Nimbus JOSE，Spring Security 官方集成） -->
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-oauth2-jose</artifactId>
+        </dependency>
 
         <!-- 检索路径熔断：只依赖 Resilience4j，不引入 Spring Cloud -->
         <dependency>

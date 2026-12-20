@@ -79,7 +79,7 @@ public class ConfigController {
                         properties.getChunkSize(), properties.getChunkOverlap()),
                 new RetrievalView(properties.getDefaultTopK(), properties.getMaxTopK(),
                         properties.getMinScore(), properties.getMmrLambda()),
-                new SecurityView(webProperties.getUsername(), webProperties.isProtectMcp()));
+                new SecurityView(webProperties.getUsername(), webProperties.getJwtTtlSeconds()));
     }
 
     /**
@@ -160,8 +160,11 @@ public class ConfigController {
 
     /**
      * 登录配置。
+     *
+     * @param username     登录用户名
+     * @param jwtTtlSeconds JWT 有效期（秒）
      */
-    public record SecurityView(String username, boolean mcpProtected) {
+    public record SecurityView(String username, long jwtTtlSeconds) {
     }
 
     /**

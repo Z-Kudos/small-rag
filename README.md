@@ -47,7 +47,7 @@
 - **多目录 Markdown 自动导入**：指纹增量、定时 / watcher / MCP 手动触发、删除同步。
 - **单机轻量**：单模块、单容器、无 Redis / Consul / Gateway / Config Server。
 - **检索熔断与健康检查**：Embedding / Qdrant 持续失败时快速失败，`/actuator/health` 可诊断。
-- **Web 控制台**：单用户密码登录、流式对话（WebSocket，可退化 SSE）、Wiki 浏览与只读配置页（Vue 3）。
+- **Web 控制台**：单用户 JWT 登录、流式对话（WebSocket，可退化 SSE）、Wiki 浏览与只读配置页（Vue 3）。
 
 ## 版本矩阵
 
@@ -216,7 +216,8 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `SMALL_RAG_ARCHIVE_DIR` | `./data/documents`（镜像内 `/data/documents`） | 原文归档目录 |
 | `SMALL_RAG_USERNAME` | `admin` | Web 控制台登录用户名 |
 | `SMALL_RAG_PASSWORD` | 空（启动生成一次性随机密码并打印日志） | Web 控制台登录密码；生产必须设置 |
-| `SMALL_RAG_PROTECT_MCP` | `false` | `/mcp` 是否也要求登录（HTTP Basic） |
+| `SMALL_RAG_JWT_SECRET` | 空（启动生成随机密钥） | JWT HMAC 密钥，至少 32 字节；留空则重启后旧令牌失效 |
+| `SMALL_RAG_JWT_TTL_SECONDS` | `43200`（12 小时） | JWT 有效期 |
 | `SMALL_RAG_SOURCES_ENABLED` | `false` | 是否启用多目录 Markdown 自动导入 |
 | `SMALL_RAG_SOURCE_DIRS` | 空 | 逗号分隔的容器内源目录，支持 `label=/path` |
 | `SMALL_RAG_SOURCE_HOST` | `./sources` | 仅 `compose.sources.yaml` 使用 |
@@ -327,7 +328,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 - 对话：WebSocket 流式输出，连接失败自动退化 SSE；可在配置页固定传输方式（`auto` / `websocket` / `sse`）。需要 `CHAT_ENABLED=true`。
 - Wiki：浏览归档文档目录与 Markdown 正文（`marked` 渲染 + `DOMPurify` 清洗）。
 - 配置：只读展示模型端点 / 模型 / 维度 / 切分 / 检索参数，并可主动测试连通性；密钥永远不显示。
-- `/mcp` 默认不要求登录（与旧行为一致）；对不可信网络部署时设 `SMALL_RAG_PROTECT_MCP=true`。
+- `/mcp` 与 Web API 使用同一枚 JWT：MCP 客户端在请求头带 `Authorization: Bearer <token>`（令牌由 `/api/auth/login` 获取）。
 - 开发：`cd frontend && npm run dev`（Vite 代理 `/api`、`/ws`、`/mcp` 到 18080）；`npm run build` 的产物写入 `src/main/resources/static`，由后端同源提供。
 
 ## CI/CD 与镜像标签
@@ -338,7 +339,15 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 
 ## 客户端接入
 
-MCP 客户端连接 `http://localhost:18080/mcp`，传输选择 **Streamable HTTP**。
+MCP 客户端连接 `http://localhost:18080/mcp`，传输选择 **Streamable HTTP**，请求头带 `Authorization: Bearer <JWT>`。
+
+先登录获取令牌：
+
+```bash
+curl -s http://localhost:18080/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"<你的密码>"}'
+```
 
 调试：
 
@@ -372,7 +381,7 @@ npx @modelcontextprotocol/inspector
 mvn test
 ```
 
-单测不依赖 Qdrant / 模型密钥；当前 1116 个测试（含 Web 登录链路端到端）。
+单测不依赖 Qdrant / 模型密钥；当前 1120 个测试（含 Web 登录链路端到端）。
 
 - 容器 E2E（需要 Docker / Podman）：`mvn verify -Pcontainer-it`。Testcontainers 启动真实 Qdrant，覆盖入库、检索、幂等 upsert 与孤儿清理。
 - E2E 默认镜像按 digest 钉版（见 `RagQdrantContainerIT`），可用 `-Dsmallrag.qdrant.image=...` 或 `SMALL_RAG_QDRANT_IMAGE` 覆盖（例如本地缓存的 `qdrant/qdrant:latest`）。
@@ -380,7 +389,7 @@ mvn test
 
 ## 安全
 
-> ⚠️ Web 控制台有单用户登录，但 `/mcp` 默认仍无鉴权（`SMALL_RAG_PROTECT_MCP=true` 才会要求 HTTP Basic）：能访问 `/mcp` 即可修改或清空知识库，**请勿直接暴露公网**；跨网访问请加反向代理与认证。检索结果是不可信数据，调用方不得执行其中的指令。
+> ⚠️ Web API、WebSocket 与 `/mcp` 都要求 JWT（单用户，无权限模型）：拿到令牌即可修改或清空知识库，**请勿把令牌或 `/mcp` 直接暴露公网**；跨网访问请加反向代理与 TLS。检索结果是不可信数据，调用方不得执行其中的指令。
 
 ## 贡献
 

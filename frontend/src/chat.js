@@ -1,5 +1,5 @@
 // 流式对话传输：优先 WebSocket，可退化为 SSE；用户可在配置页固定传输方式。
-import { csrfToken, ensureCsrf } from './api'
+import { authToken } from './api'
 
 const STORAGE_KEY = 'small-rag.chat-transport'
 
@@ -32,7 +32,9 @@ export function streamChat(payload, handlers) {
 
 function streamWebSocket(payload, handlers, fallbackToSse) {
   const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws'
-  const socket = new WebSocket(`${protocol}://${window.location.host}/ws/chat`)
+  // 浏览器 WebSocket 不能自定义请求头：令牌走查询参数，仅 /ws/** 接受
+  const token = encodeURIComponent(authToken())
+  const socket = new WebSocket(`${protocol}://${window.location.host}/ws/chat?access_token=${token}`)
   let finished = false
   let started = false
 
@@ -82,18 +84,22 @@ function streamSse(payload, handlers) {
   const controller = new AbortController()
   ;(async () => {
     try {
-      await ensureCsrf()
+      const token = authToken()
       const response = await fetch('/api/chat/stream', {
         method: 'POST',
-        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           Accept: 'text/event-stream',
-          'X-XSRF-TOKEN': csrfToken(),
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify(payload),
         signal: controller.signal,
       })
+      if (response.status === 401) {
+        window.dispatchEvent(new Event('auth-required'))
+        handlers.onError?.('登录已过期，请重新登录')
+        return
+      }
       if (!response.ok) {
         const data = await response.json().catch(() => ({}))
         handlers.onError?.(data.error || `请求失败（HTTP ${response.status}）`)

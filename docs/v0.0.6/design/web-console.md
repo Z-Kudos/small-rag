@@ -10,7 +10,7 @@ related: [README.md, DEV-MEMORY.md, docs/v0.0.6/plan.md]
 
 # Web 控制台
 
-> 在既有 MCP 服务之上补一个同源 Vue 3 控制台：单用户密码登录、WebSocket/SSE 流式对话、
+> 在既有 MCP 服务之上补一个同源 Vue 3 控制台：单用户 JWT 登录、WebSocket/SSE 流式对话、
 > 归档 Wiki 浏览与只读配置页。
 
 ## 1. 背景与问题
@@ -28,17 +28,21 @@ related: [README.md, DEV-MEMORY.md, docs/v0.0.6/plan.md]
 
 ## 3. 方案与取舍
 
-### 3.1 安全（单用户登录）
+### 3.1 安全（单用户 JWT）
 
-- `spring-boot-starter-security`，`InMemoryUserDetailsManager` 单用户，密码 BCrypt。
+- `spring-boot-starter-security` + `spring-security-oauth2-jose`（Nimbus JOSE），无状态过滤器链：
+  `SessionCreationPolicy.STATELESS`，关闭 CSRF / 表单登录 / HTTP Basic / 登出过滤器。
 - 凭据：`SMALL_RAG_USERNAME`（默认 `admin`）/ `SMALL_RAG_PASSWORD`。密码留空时启动生成一次性随机密码并打印日志，
   重启失效；生产必须显式设置。
-- 浏览器：表单登录 `POST /api/auth/login`（`application/x-www-form-urlencoded`），会话 Cookie
-  （`SameSite=Lax`、`HttpOnly`）；`GET /api/auth/me`、`POST /api/auth/logout`。
-- CSRF：`CookieCsrfTokenRepository`（`XSRF-TOKEN` Cookie → `X-XSRF-TOKEN` 头），MCP 端点豁免；
-  登录成功后令牌轮换，前端必须重新获取。
-- `/mcp` 默认保持开放以兼容既有客户端；`SMALL_RAG_PROTECT_MCP=true` 时要求 HTTP Basic。
-- `/api/**` 需要认证；SPA 壳与静态资源公开；WebSocket 握手由拦截器校验已登录。
+- 令牌：`POST /api/auth/login`（JSON）校验 BCrypt 密码后签发 HMAC-SHA256 JWT（issuer `small-rag`，
+  含 `sub` / `iat` / `exp`），返回 `token` / `tokenType` / `expiresAt` / `username`。
+  `SMALL_RAG_JWT_SECRET` 至少 32 字节，留空时启动随机生成（重启后旧令牌失效）；
+  `SMALL_RAG_JWT_TTL_SECONDS` 默认 12 小时。
+- 校验：`JwtAuthenticationFilter` 读取 `Authorization: Bearer`，校验签名、issuer 与过期时间后写入 SecurityContext。
+  无 Cookie 会话，因此不存在 CSRF 面。
+- 覆盖面：`/api/**`、`/ws/**` 与 `/mcp` 都需要同一枚令牌；MCP 客户端在请求头带 Bearer。
+  浏览器 WebSocket 握手不能设请求头，仅 `/ws/**` 接受 `access_token` 查询参数。
+- SPA 壳与静态资源公开；未认证请求统一 401 JSON + `WWW-Authenticate: Bearer`。
 
 ### 3.2 流式对话
 
@@ -74,22 +78,22 @@ related: [README.md, DEV-MEMORY.md, docs/v0.0.6/plan.md]
 
 ## 4. 结论
 
-- 采用“同源 SPA + 会话认证 + 双传输流式对话 + 归档 Wiki + 只读配置”的最小方案。
+- 采用“同源 SPA + 单用户 JWT + 双传输流式对话 + 归档 Wiki + 只读配置”的最小方案。
 - 不做：权限/角色、运行期改模型配置、独立前端服务器、WebFlux。
 
 ## 5. 影响面
 
 - 接口：新增 `/api/auth/*`、`/api/chat`、`/api/chat/stream`、`/ws/chat`、`/api/wiki/*`、`/api/config`；
   MCP 工具与默认行为不变。
-- 构建：新增 `spring-boot-starter-security`、`spring-boot-starter-websocket`；
-  Dockerfile 增加 Node 阶段构建前端；本地需先 `npm run build` 才有 UI。
-- 运维：新增 `SMALL_RAG_USERNAME` / `SMALL_RAG_PASSWORD` / `SMALL_RAG_PROTECT_MCP`；
-  未设密码时每次启动密码都不同。
+- 构建：新增 `spring-boot-starter-security`、`spring-boot-starter-websocket`、
+  `spring-security-oauth2-jose`；Dockerfile 增加 Node 阶段构建前端；本地需先 `npm run build` 才有 UI。
+- 运维：新增 `SMALL_RAG_USERNAME` / `SMALL_RAG_PASSWORD` / `SMALL_RAG_JWT_SECRET` /
+  `SMALL_RAG_JWT_TTL_SECONDS`；未设密码或密钥时每次启动都会生成随机值。
 
 ## 6. 限制与风险
 
 - 单用户、无权限模型：登录后即可访问全部 API。密码强度与保管由部署者负责。
-- `/mcp` 默认不要求登录（与改造前一致）：它包含删除等高危工具；对不可信网络部署时应设 `SMALL_RAG_PROTECT_MCP=true`。
+- `/mcp` 与 Web API 共用 JWT：令牌一旦泄露即可调用删除等高危工具；令牌应短有效期并通过 TLS 传输。
 - 流式对话的熔断只覆盖流的创建，订阅阶段的错误不计入熔断统计。
 - 流进行中不持会话历史锁：同一会话的并发流可能交错写历史；浏览器 UI 每会话只发起一个流。
 - 配置页只读：改模型/端点必须改环境变量并重启，避免“页面改了但 Bean 没变”的假配置。

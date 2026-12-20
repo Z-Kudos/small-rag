@@ -1,6 +1,6 @@
-// 单用户登录状态：模块级单例，所有页面共享同一个 user。
+// 单用户登录状态：模块级单例，所有页面共享同一个 user 与 JWT。
 import { ref } from 'vue'
-import { api, ensureCsrf, csrfToken } from './api'
+import { api, authToken, setAuthToken } from './api'
 
 const user = ref(null)
 const checked = ref(false)
@@ -8,6 +8,10 @@ const checked = ref(false)
 export async function refreshUser() {
   if (checked.value) {
     return user.value
+  }
+  if (!authToken()) {
+    checked.value = true
+    return null
   }
   try {
     user.value = await api('/api/auth/me')
@@ -20,36 +24,25 @@ export async function refreshUser() {
 }
 
 export async function login(username, password) {
-  const token = await ensureCsrf()
-  const response = await fetch('/api/auth/login', {
+  const data = await api('/api/auth/login', {
     method: 'POST',
-    credentials: 'same-origin',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      'X-XSRF-TOKEN': token,
-    },
-    body: new URLSearchParams({ username, password }),
+    body: { username, password },
   })
-  const data = await response.json().catch(() => ({}))
-  if (!response.ok) {
-    throw new Error(data.error || '登录失败')
-  }
-  user.value = data
+  setAuthToken(data.token)
+  user.value = { username: data.username }
   checked.value = true
-  // 登录成功后 CSRF 令牌会轮换：重新获取，后续写请求才有效
-  await fetch('/api/auth/csrf', { credentials: 'same-origin' })
   return user.value
 }
 
 export async function logout() {
-  if (csrfToken()) {
-    await api('/api/auth/logout', { method: 'POST' }).catch(() => {})
-  }
+  // 无状态 JWT：服务端不保存令牌，客户端丢弃即可
+  setAuthToken('')
   user.value = null
   checked.value = true
 }
 
 export function resetAuth() {
+  setAuthToken('')
   user.value = null
   checked.value = false
 }
