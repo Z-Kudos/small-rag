@@ -77,6 +77,13 @@ related: [ROADMAP.md, DEV-MEMORY.md, docs/v0.0.6/adr/0001-ci-tagging-and-retenti
 - **验收**：全仓无遗留 0.0.5 的当前版本引用（历史说明除外）；`mvn clean package` 通过。
 - **风险**：`ChunkingSignature` 版本同步触发用户升级时一次全量重切，需在 README 迁移说明写明。
 
+### WP6 Web 控制台（2026-12-20）
+
+- **目标**：同源 Vue 3 控制台 + 单用户登录 + WebSocket/SSE 流式对话 + Wiki + 只读配置页。
+- **变更点**：`web/` 包、`config/SecurityConfig` + `WebProperties`、`rag/wiki/WikiService`、`ChatService.stream`、`frontend/`（Vue 3 + Vite + vue-router + marked + DOMPurify）、Dockerfile Node 构建阶段、`.gitignore` 静态产物。
+- **验收**：`mvn test` 1116 全绿（含 `WebConsoleSecurityTest` 登录链路）；`npm run build` 通过；Chromium 实测登录 / WS 对话 / SSE 对话 / Wiki / 配置页无运行期异常。
+- **风险**：`/mcp` 默认仍开放需部署者设 `SMALL_RAG_PROTECT_MCP=true`；流式对话熔断只覆盖流的创建。
+
 ## 4. 里程碑与排期
 
 > 本版本不排期，按工作包顺序推进；所有工作包均在本地完成。
@@ -87,13 +94,14 @@ related: [ROADMAP.md, DEV-MEMORY.md, docs/v0.0.6/adr/0001-ci-tagging-and-retenti
 | M2 | WP5 | 版本切换完成、文档同步、包构建通过 | 已完成 |
 | M3 | 全量审计与真实验证（`plan-audit-execution.md` Task 1–6） | 61+39 文件精读、268 单测全绿、container-it 3/3、JVM 双形态冒烟、tools/list 23 实测、校准实测 | 已完成（CI 平台实测除外） |
 | M4 | 设计优化第四至九轮（`plan-design-optimization-N.md`） | 每轮全量精读、Important 全修、Minor 逐项处置、签名 r5–r10 各一次重切 | 已完成（第九轮 2026-12-16，1107 单测绿） |
+| M5 | WP6 Web 控制台 | 登录、对话（WS/SSE）、Wiki、配置页可用；1116 单测绿 | 已完成（2026-12-20） |
 
 ## 5. 验证矩阵
 
 | 场景 | 单容器（qdrant + llama） | 远程 Qdrant / Embedding | SQLite |
 | --- | --- | --- | --- |
 | 构建 | `mvn clean package` 通过 | 同左 | 同左 |
-| 单测 | 1107 全绿，无外部依赖（2026-12-16 实测） | 同左 | 同左 |
+| 单测 | 1116 全绿，无外部依赖（2026-12-20 实测） | 同左 | 同左 |
 | 标签过滤 | 已验证：container-it 3/3 + JVM 双形态冒烟（tags 排除、category 混合大小写 OPS 命中、set_tags 重切后新旧标签切换） | 待验证 | 已验证（JVM 冒烟 + 单测覆盖 SQLite 数组过滤） |
 | TTL 清理 | 已验证：JVM 双形态冒烟（ttl=1 dryRun 不删、无 confirm 拒绝、confirm=true 真删） | 待验证 | 已验证（同上；定时默认关闭未开启实测） |
 | 内存 | `MEM_LIMIT` / JVM / llama / Qdrant 参数生效 | 可下调至 1536m | 同默认 |

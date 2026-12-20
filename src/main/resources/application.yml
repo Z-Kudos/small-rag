@@ -1,5 +1,11 @@
 server:
   port: 18080
+  servlet:
+    session:
+      cookie:
+        # 会话 Cookie 只随同站请求发送，降低跨站请求伪造面
+        same-site: lax
+        http-only: true
 
 # 只暴露健康检查
 management:
@@ -56,6 +62,13 @@ spring:
           向量数据有效期：RAG_RETENTION_* 配置定时清理（默认关闭）；rag_cleanup_expired 默认预演，真删需 dryRun=false 且 confirm=true；rag_retention_status 查询配置与上次清理结果。
 
 rag:
+  # Web 控制台：单用户登录（Spring Security 会话认证，无权限模型）
+  web:
+    username: ${SMALL_RAG_USERNAME:admin}
+    # 空白时启动生成本次运行的一次性随机密码并打印日志；生产必须显式设置
+    password: ${SMALL_RAG_PASSWORD:}
+    # MCP 端点默认保持开放以兼容既有客户端；true 时需 HTTP Basic 认证
+    protect-mcp: ${SMALL_RAG_PROTECT_MCP:false}
   # 原始文档归档目录：自动重切的原文来源；目录不可写时降级为只入库
   archive-dir: ${SMALL_RAG_ARCHIVE_DIR:./data/documents}
   # 多目录 Markdown 自动导入：逗号分隔，支持 label=/path；enabled=true 才生效

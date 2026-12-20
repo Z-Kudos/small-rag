@@ -12,6 +12,8 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.document.Document;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.SignalType;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
@@ -32,6 +34,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 基于 RAG 的可选对话服务：先检索知识库拼装上下文，再调用独立的 Chat 模型生成回答。
@@ -165,13 +168,7 @@ public class ChatService {
         }
 
         String context = ragService.buildContext(documents);
-        List<String> sources = documents.stream()
-                .map(document -> document.getMetadata().get("doc_id"))
-                .filter(Objects::nonNull)
-                .map(String::valueOf)
-                .filter(source -> !source.isBlank())
-                .distinct()
-                .toList();
+        List<String> sources = sources(documents);
 
         List<Message> messages = new ArrayList<>();
         messages.add(new SystemMessage(SYSTEM_PROMPT));
@@ -192,6 +189,103 @@ public class ChatService {
         // 成功轮结束后落盘：此时淘汰已补偿完成，文件与内存状态一致；失败只告警
         persistSessions();
         return new ChatResult(answer, effectiveSessionId, sources);
+    }
+
+    /**
+     * 流式一轮对话：与 {@link #chat} 相同的检索、上下文与会话历史，但回答以增量文本返回。
+     *
+     * <p>返回的 {@link ChatStream#deltas()} 是冷流，调用方必须订阅；订阅结束（完成/出错/取消）时
+     * 释放会话占用，只有正常完成才把整轮问答写入历史并落盘。流进行中不持 history 锁，
+     * 因此同一会话的并发流式请求可能交错写历史（浏览器 UI 每会话一次只发起一个流）。
+     * 熔断只包住流的创建，订阅期错误不计入熔断统计。
+     *
+     * @param sessionId 会话 id；为空时服务端生成
+     * @param question  用户问题
+     * @param topK      检索片段数量，null 或非正数时使用默认值
+     * @param tags      标签过滤（命中任一），可为空
+     * @param category  分类过滤（单值），可为空
+     * @return 会话 id、命中文档 id 与增量文本流
+     */
+    public ChatStream stream(String sessionId, String question, Integer topK, List<String> tags, String category) {
+        String effectiveSessionId = (sessionId == null || sessionId.isBlank())
+                ? UUID.randomUUID().toString()
+                : sessionId;
+
+        List<Document> documents = ragService.search(question, topK, true, tags, category);
+        if (documents.isEmpty()) {
+            log.debug("流式对话检索未命中，questionLength={}", question == null ? 0 : question.length());
+            return new ChatStream(effectiveSessionId, List.of(), Flux.just(properties.getEmptyContextAnswer()));
+        }
+
+        String context = ragService.buildContext(documents);
+        List<String> sources = sources(documents);
+
+        List<Message> messages = new ArrayList<>();
+        messages.add(new SystemMessage(SYSTEM_PROMPT));
+        Deque<Message> history = acquireHistory(effectiveSessionId);
+        synchronized (history) {
+            messages.addAll(history);
+        }
+        messages.add(new UserMessage("参考资料：\n" + context + "\n问题：" + question));
+
+        StringBuilder answer = new StringBuilder();
+        AtomicBoolean finished = new AtomicBoolean();
+        Flux<ChatResponse> modelStream;
+        try {
+            modelStream = callBreaker.execute(() -> chatModel.stream(new Prompt(messages)));
+        } catch (RuntimeException e) {
+            // 熔断打开等同步失败：流不会订阅，必须在此释放会话占用
+            releaseHistory(effectiveSessionId);
+            throw e;
+        }
+        Flux<String> deltas = modelStream
+                .filter(response -> response != null && response.getResult() != null
+                        && response.getResult().getOutput() != null)
+                .map(response -> response.getResult().getOutput().getText())
+                .filter(text -> text != null && !text.isEmpty())
+                .doOnNext(answer::append)
+                .doFinally(signal -> finishStream(effectiveSessionId, history, question, answer, signal, finished));
+        return new ChatStream(effectiveSessionId, sources, deltas);
+    }
+
+    /**
+     * 流结束的统一收尾：只在首次回调生效，正常完成才写历史；无论成败都释放会话占用。
+     */
+    private void finishStream(String sessionId, Deque<Message> history, String question,
+            StringBuilder answer, SignalType signal, AtomicBoolean finished) {
+        if (!finished.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            if (signal == SignalType.ON_COMPLETE) {
+                synchronized (history) {
+                    appendToHistory(sessionId, history, question, answer.toString());
+                }
+                persistSessions();
+            }
+        } finally {
+            releaseHistory(sessionId);
+        }
+    }
+
+    private static List<String> sources(List<Document> documents) {
+        return documents.stream()
+                .map(document -> document.getMetadata().get("doc_id"))
+                .filter(Objects::nonNull)
+                .map(String::valueOf)
+                .filter(source -> !source.isBlank())
+                .distinct()
+                .toList();
+    }
+
+    /**
+     * 流式对话句柄。
+     *
+     * @param sessionId 会话 id（缺省时由服务端生成）
+     * @param sources   命中文档 id 去重列表
+     * @param deltas    增量回答文本（冷流，需订阅）
+     */
+    public record ChatStream(String sessionId, List<String> sources, Flux<String> deltas) {
     }
 
     /**

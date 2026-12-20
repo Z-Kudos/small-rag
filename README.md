@@ -27,6 +27,7 @@
 - [MCP 工具](#mcp-工具)
 - [分类、标签与有效期](#分类标签与有效期)
 - [可选 Chat 对话](#可选-chat-对话rag_chat)
+- [Web 控制台](#web-控制台)
 - [CI/CD 与镜像标签](#cicd-与镜像标签)
 - [客户端接入](#客户端接入)
 - [切分策略](#切分策略)
@@ -46,6 +47,7 @@
 - **多目录 Markdown 自动导入**：指纹增量、定时 / watcher / MCP 手动触发、删除同步。
 - **单机轻量**：单模块、单容器、无 Redis / Consul / Gateway / Config Server。
 - **检索熔断与健康检查**：Embedding / Qdrant 持续失败时快速失败，`/actuator/health` 可诊断。
+- **Web 控制台**：单用户密码登录、流式对话（WebSocket，可退化 SSE）、Wiki 浏览与只读配置页（Vue 3）。
 
 ## 版本矩阵
 
@@ -57,6 +59,7 @@
 | Qdrant | 1.x | gRPC 端口 6334 |
 | MCP | Streamable HTTP | 端点 `/mcp` |
 | Resilience4j | 2.4.0 | 检索熔断 |
+| 前端 | Vue 3 + Vite | 构建产物由后端同源提供 |
 
 > Spring Boot RC 从 `https://repo.spring.io/milestone` 解析，已在 `pom.xml` 配置。
 
@@ -71,6 +74,7 @@
 | [docs/v0.0.6/design/architecture.md](docs/v0.0.6/design/architecture.md) | 架构、包结构、关键数据流 |
 | [docs/v0.0.6/design/limitations.md](docs/v0.0.6/design/limitations.md) | 已知限制与风险 |
 | [docs/v0.0.6/adr/0001-ci-tagging-and-retention.md](docs/v0.0.6/adr/0001-ci-tagging-and-retention.md) | CI/CD 分类打标签与 TTL 决策 |
+| [docs/v0.0.6/design/web-console.md](docs/v0.0.6/design/web-console.md) | Web 控制台：登录、流式对话、Wiki、配置 |
 | [DEV-MEMORY.md](DEV-MEMORY.md) | 当前开发状态与已知坑 |
 | [AGENTS.md](AGENTS.md) | 版本基线、构建命令、代码与文档规范 |
 
@@ -83,12 +87,15 @@ docker run -d --name qdrant -p 6333:6333 -p 6334:6334 qdrant/qdrant:latest
 # 2. 启动一个 OpenAI 兼容的 Embedding 服务，或使用外部 API
 #    默认读取 EMBEDDING_BASE_URL / EMBEDDING_MODEL / EMBEDDING_DIMENSION
 
-# 3. 构建并运行
+# 3. 构建前端（首次或前端改动后；产物进入 src/main/resources/static）
+cd frontend && npm ci && npm run build && cd ..
+
+# 4. 构建并运行
 mvn clean package -DskipTests
-java -jar target/small-rag-0.0.6.jar
+SMALL_RAG_PASSWORD=change-me java -jar target/small-rag-0.0.6.jar
 ```
 
-MCP 端点：`http://localhost:18080/mcp`。
+MCP 端点：`http://localhost:18080/mcp`；Web 控制台：`http://localhost:18080/`（用 `SMALL_RAG_USERNAME` / `SMALL_RAG_PASSWORD` 登录）。
 
 > `EMBEDDING_DIMENSION` 必须与 Qdrant 集合维度一致。切换模型后请使用新的 `QDRANT_COLLECTION` 或删除旧集合。
 
@@ -207,6 +214,9 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `CHILD_CHUNK_SIZE` | `400` | 子块大小 |
 | `CHUNK_AUTO_RECHUNK` | `true` | 启动时检测切分配置变化并自动重切 |
 | `SMALL_RAG_ARCHIVE_DIR` | `./data/documents`（镜像内 `/data/documents`） | 原文归档目录 |
+| `SMALL_RAG_USERNAME` | `admin` | Web 控制台登录用户名 |
+| `SMALL_RAG_PASSWORD` | 空（启动生成一次性随机密码并打印日志） | Web 控制台登录密码；生产必须设置 |
+| `SMALL_RAG_PROTECT_MCP` | `false` | `/mcp` 是否也要求登录（HTTP Basic） |
 | `SMALL_RAG_SOURCES_ENABLED` | `false` | 是否启用多目录 Markdown 自动导入 |
 | `SMALL_RAG_SOURCE_DIRS` | 空 | 逗号分隔的容器内源目录，支持 `label=/path` |
 | `SMALL_RAG_SOURCE_HOST` | `./sources` | 仅 `compose.sources.yaml` 使用 |
@@ -309,6 +319,17 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 
 会话历史每会话保留最近 10 轮、最多 100 个会话（LRU 淘汰）；归档目录可用时会话持久化到 `<archive-dir>/.chat/sessions.json`（每轮问答后原子写、启动时加载），归档禁用 / 不可写时仅保存在内存、**进程重启即丢失**；`sources` 是本轮命中的文档 id（去重），便于溯源。知识库为空或检索无命中时直接返回提示，不调用 Chat 模型。
 
+## Web 控制台
+
+同一镜像自带一个 Vue 3 控制台（浏览器访问 `http://localhost:18080/`），只需要一个登录账号，无权限模型：
+
+- 登录：`SMALL_RAG_USERNAME` / `SMALL_RAG_PASSWORD`；密码留空时每次启动生成随机密码并打印在日志中，生产必须显式设置。
+- 对话：WebSocket 流式输出，连接失败自动退化 SSE；可在配置页固定传输方式（`auto` / `websocket` / `sse`）。需要 `CHAT_ENABLED=true`。
+- Wiki：浏览归档文档目录与 Markdown 正文（`marked` 渲染 + `DOMPurify` 清洗）。
+- 配置：只读展示模型端点 / 模型 / 维度 / 切分 / 检索参数，并可主动测试连通性；密钥永远不显示。
+- `/mcp` 默认不要求登录（与旧行为一致）；对不可信网络部署时设 `SMALL_RAG_PROTECT_MCP=true`。
+- 开发：`cd frontend && npm run dev`（Vite 代理 `/api`、`/ws`、`/mcp` 到 18080）；`npm run build` 的产物写入 `src/main/resources/static`，由后端同源提供。
+
 ## CI/CD 与镜像标签
 
 - GitHub Actions：`.github/workflows/ci.yml`（分类 + 单测 + Testcontainers E2E）、`publish-image.yml`（构建并推送 GHCR 镜像）、`release.yml`（tag 与 pom 版本一致性校验 + Release）、`auto-label.yml`（PR/Issue 自动打标签，规则见 `.github/labeler.yml`）。
@@ -351,7 +372,7 @@ npx @modelcontextprotocol/inspector
 mvn test
 ```
 
-单测不依赖 Qdrant / 模型密钥；当前 1107 个测试。
+单测不依赖 Qdrant / 模型密钥；当前 1116 个测试（含 Web 登录链路端到端）。
 
 - 容器 E2E（需要 Docker / Podman）：`mvn verify -Pcontainer-it`。Testcontainers 启动真实 Qdrant，覆盖入库、检索、幂等 upsert 与孤儿清理。
 - E2E 默认镜像按 digest 钉版（见 `RagQdrantContainerIT`），可用 `-Dsmallrag.qdrant.image=...` 或 `SMALL_RAG_QDRANT_IMAGE` 覆盖（例如本地缓存的 `qdrant/qdrant:latest`）。
@@ -359,7 +380,7 @@ mvn test
 
 ## 安全
 
-> ⚠️ MCP 工具没有鉴权，能访问 `/mcp` 即可修改或清空知识库，**请勿直接暴露公网**；跨网访问请加反向代理与认证。检索结果是不可信数据，调用方不得执行其中的指令。
+> ⚠️ Web 控制台有单用户登录，但 `/mcp` 默认仍无鉴权（`SMALL_RAG_PROTECT_MCP=true` 才会要求 HTTP Basic）：能访问 `/mcp` 即可修改或清空知识库，**请勿直接暴露公网**；跨网访问请加反向代理与认证。检索结果是不可信数据，调用方不得执行其中的指令。
 
 ## 贡献
 

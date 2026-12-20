@@ -14,4 +14,11 @@ public class ChatUnavailableException extends RuntimeException {
     public ChatUnavailableException(String message, Throwable cause) {
         super(message, cause);
     }
+
+    /**
+     * @param message 提示信息
+     */
+    public ChatUnavailableException(String message) {
+        super(message);
+    }
 }

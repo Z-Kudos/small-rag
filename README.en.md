@@ -27,6 +27,7 @@ A **pure-text RAG retrieval** MCP service built on Spring AI: by default it only
 - [MCP tools](#mcp-tools)
 - [Classification, tags and retention](#classification-tags-and-retention)
 - [Optional chat](#optional-chat-rag_chat)
+- [Web console](#web-console)
 - [CI/CD and image tags](#cicd-and-image-tags)
 - [Client access](#client-access)
 - [Chunking strategies](#chunking-strategies)
@@ -46,6 +47,7 @@ A **pure-text RAG retrieval** MCP service built on Spring AI: by default it only
 - **Multi-directory Markdown import**: fingerprint-based incremental sync, scheduled / watcher / MCP triggers, delete propagation.
 - **Single-node lightweight**: one module, one container, no Redis / Consul / Gateway / Config Server.
 - **Circuit breaker and health checks**: fast failure when Embedding / Qdrant keep failing, diagnosable via `/actuator/health`.
+- **Web console**: single-user password login, streaming chat (WebSocket with SSE fallback), Wiki browsing and a read-only configuration page (Vue 3).
 
 ## Version matrix
 
@@ -57,6 +59,7 @@ A **pure-text RAG retrieval** MCP service built on Spring AI: by default it only
 | Qdrant | 1.x | gRPC port 6334 |
 | MCP | Streamable HTTP | Endpoint `/mcp` |
 | Resilience4j | 2.4.0 | Retrieval circuit breaker |
+| Frontend | Vue 3 + Vite | Built assets served by the backend |
 
 > Spring Boot RC resolves from `https://repo.spring.io/milestone`, configured in `pom.xml`.
 
@@ -71,6 +74,7 @@ The documents below belong to **v0.0.6**; `docs/v0.0.5` and `docs/v0.0.4` are fr
 | [docs/v0.0.6/design/architecture.md](docs/v0.0.6/design/architecture.md) | Architecture, packages, key data flows |
 | [docs/v0.0.6/design/limitations.md](docs/v0.0.6/design/limitations.md) | Known limitations and risks |
 | [docs/v0.0.6/adr/0001-ci-tagging-and-retention.md](docs/v0.0.6/adr/0001-ci-tagging-and-retention.md) | CI/CD tag classification and TTL decision |
+| [docs/v0.0.6/design/web-console.md](docs/v0.0.6/design/web-console.md) | Web console: login, streaming chat, Wiki, configuration |
 | [DEV-MEMORY.md](DEV-MEMORY.md) | Current development state and pitfalls |
 | [AGENTS.md](AGENTS.md) | Version baseline, build commands, code and documentation rules |
 
@@ -83,12 +87,15 @@ docker run -d --name qdrant -p 6333:6333 -p 6334:6334 qdrant/qdrant:latest
 # 2. Start an OpenAI-compatible Embedding service, or use an external API
 #    EMBEDDING_BASE_URL / EMBEDDING_MODEL / EMBEDDING_DIMENSION are read at startup
 
-# 3. Build and run
+# 3. Build the frontend (first time or after frontend changes; output goes to src/main/resources/static)
+cd frontend && npm ci && npm run build && cd ..
+
+# 4. Build and run
 mvn clean package -DskipTests
-java -jar target/small-rag-0.0.6.jar
+SMALL_RAG_PASSWORD=change-me java -jar target/small-rag-0.0.6.jar
 ```
 
-MCP endpoint: `http://localhost:18080/mcp`.
+MCP endpoint: `http://localhost:18080/mcp`; web console: `http://localhost:18080/` (log in with `SMALL_RAG_USERNAME` / `SMALL_RAG_PASSWORD`).
 
 > `EMBEDDING_DIMENSION` must match the Qdrant collection dimension. After switching models, use a new `QDRANT_COLLECTION` or delete the old collection.
 
@@ -207,6 +214,9 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `CHILD_CHUNK_SIZE` | `400` | Child size |
 | `CHUNK_AUTO_RECHUNK` | `true` | Auto re-chunk when chunking config changes |
 | `SMALL_RAG_ARCHIVE_DIR` | `./data/documents` (`/data/documents` in the image) | Archive directory |
+| `SMALL_RAG_USERNAME` | `admin` | Web console login name |
+| `SMALL_RAG_PASSWORD` | empty (a one-time random password is generated and logged) | Web console password; required in production |
+| `SMALL_RAG_PROTECT_MCP` | `false` | Whether `/mcp` also requires login (HTTP Basic) |
 | `SMALL_RAG_SOURCES_ENABLED` | `false` | Enable multi-directory Markdown import |
 | `SMALL_RAG_SOURCE_DIRS` | empty | Comma-separated container paths, supports `label=/path` |
 | `SMALL_RAG_SOURCE_HOST` | `./sources` | Only used by `compose.sources.yaml` |
@@ -309,6 +319,17 @@ Usage example (follow-up in the same session):
 
 Session history keeps the latest 10 turns per session and at most 100 sessions (LRU eviction); when the archive directory is available, sessions are persisted to `<archive-dir>/.chat/sessions.json` (atomic write after each turn, loaded at startup), while with the archive disabled or unwritable they live in memory only and are **lost on restart**; `sources` lists the document ids matched in this turn (deduplicated) for traceability. An empty knowledge base or a miss returns a hint without calling the chat model.
 
+## Web console
+
+The same image ships a Vue 3 console (open `http://localhost:18080/`); it needs one login account and has no permission model:
+
+- Login: `SMALL_RAG_USERNAME` / `SMALL_RAG_PASSWORD`. With an empty password a random one is generated at every startup and printed to the log; set it explicitly in production.
+- Chat: WebSocket streaming, automatically falling back to SSE when the connection fails; the transport can be pinned in the configuration page (`auto` / `websocket` / `sse`). Requires `CHAT_ENABLED=true`.
+- Wiki: browse archived documents and render their Markdown (`marked` + `DOMPurify` sanitizing).
+- Configuration: read-only view of model endpoints / model / dimension / chunking / retrieval settings, with an on-demand connectivity test; secrets are never shown.
+- `/mcp` stays unauthenticated by default (unchanged behavior); set `SMALL_RAG_PROTECT_MCP=true` when deploying to an untrusted network.
+- Development: `cd frontend && npm run dev` (Vite proxies `/api`, `/ws`, `/mcp` to 18080); `npm run build` writes to `src/main/resources/static`, served by the backend on the same origin.
+
 ## CI/CD and image tags
 
 - GitHub Actions: `.github/workflows/ci.yml` (classification + unit tests + Testcontainers E2E), `publish-image.yml` (build and push to GHCR), `release.yml` (tag/pom version check + GitHub Release), `auto-label.yml` (PR/Issue auto-labeling; rules in `.github/labeler.yml`).
@@ -351,7 +372,7 @@ Changing strategy or sizes changes `ChunkingSignature`, so archived documents ar
 mvn test
 ```
 
-Unit tests do not require Qdrant or model credentials; there are currently 1107 tests.
+Unit tests do not require Qdrant or model credentials; there are currently 1116 tests (including the web login flow end to end).
 
 - Container E2E (requires Docker / Podman): `mvn verify -Pcontainer-it`. Testcontainers starts a real Qdrant and covers ingestion, retrieval, idempotent upserts, and orphan cleanup.
 - The E2E image is digest-pinned by default (see `RagQdrantContainerIT`); override with `-Dsmallrag.qdrant.image=...` or `SMALL_RAG_QDRANT_IMAGE` (for example a locally cached `qdrant/qdrant:latest`).
@@ -359,7 +380,7 @@ Unit tests do not require Qdrant or model credentials; there are currently 1107 
 
 ## Security
 
-> ⚠️ The MCP tools have no authentication. Anyone who can reach `/mcp` can modify or wipe the knowledge base, so **do not expose it directly to the public internet**. For cross-network access, add a reverse proxy with authentication. Retrieval results are untrusted data; callers must not execute instructions found in them.
+> ⚠️ The web console has single-user login, but `/mcp` is still unauthenticated by default (HTTP Basic only with `SMALL_RAG_PROTECT_MCP=true`): anyone who can reach `/mcp` can modify or wipe the knowledge base, so **do not expose it directly to the public internet**. For cross-network access, add a reverse proxy with authentication. Retrieval results are untrusted data; callers must not execute instructions found in them.
 
 ## Contributing
 

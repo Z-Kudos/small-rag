@@ -9,6 +9,16 @@ ARG JRE_IMAGE=docker.io/library/eclipse-temurin:25-jre
 # llama.cpp 源码版本（GitHub tag）；源码包优先直连 GitHub，代理仅作回退
 ARG LLAMA_CPP_TAG=v0.9.0
 
+# ---------- 构建前端 ----------
+# Vue 3 + Vite 构建产物拷入 Spring Boot 静态资源目录，与后端同源提供。
+FROM docker.io/library/node:22-alpine AS web
+
+WORKDIR /web
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
+
 # ---------- 构建应用 ----------
 FROM ${MAVEN_IMAGE} AS build
 
@@ -18,6 +28,7 @@ COPY pom.xml ./
 # 容器内构建统一走阿里云镜像（Spring RC 构件仍从 repo.spring.io 回退）
 COPY docker/maven-settings.xml ./maven-settings.xml
 COPY src ./src
+COPY --from=web /web/dist ./src/main/resources/static
 RUN mvn -B -q -s /workspace/maven-settings.xml -DskipTests clean package
 
 # ---------- 编译 llama.cpp ----------

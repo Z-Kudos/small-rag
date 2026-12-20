@@ -11,3 +11,5 @@ data/
 compose*.yaml
 README.md
 AGENTS.md
+frontend/node_modules/
+src/main/resources/static/
