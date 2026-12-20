@@ -1,6 +1,6 @@
 // 单用户登录状态：模块级单例，所有页面共享同一个 user 与 JWT。
 import { ref } from 'vue'
-import { api, authToken, setAuthToken } from './api'
+import { api, clearTokens, saveTokenPair, tokenState } from './api'
 
 const user = ref(null)
 const checked = ref(false)
@@ -9,7 +9,7 @@ export async function refreshUser() {
   if (checked.value) {
     return user.value
   }
-  if (!authToken()) {
+  if (!tokenState().accessToken) {
     checked.value = true
     return null
   }
@@ -28,21 +28,25 @@ export async function login(username, password) {
     method: 'POST',
     body: { username, password },
   })
-  setAuthToken(data.token)
+  saveTokenPair(data)
   user.value = { username: data.username }
   checked.value = true
   return user.value
 }
 
 export async function logout() {
-  // 无状态 JWT：服务端不保存令牌，客户端丢弃即可
-  setAuthToken('')
+  const { refreshToken } = tokenState()
+  if (refreshToken) {
+    // 撤销刷新令牌；失败也不阻止本地登出
+    await api('/api/auth/logout', { method: 'POST', body: { refreshToken } }).catch(() => {})
+  }
+  clearTokens()
   user.value = null
   checked.value = true
 }
 
 export function resetAuth() {
-  setAuthToken('')
+  clearTokens()
   user.value = null
   checked.value = false
 }

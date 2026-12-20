@@ -2,6 +2,7 @@ package com.smallrag.ragmcp.config;
 
 import com.smallrag.ragmcp.web.JwtAuthenticationFilter;
 import com.smallrag.ragmcp.web.JwtService;
+import com.smallrag.ragmcp.web.TokenRegistry;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -30,6 +31,7 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Map;
@@ -71,7 +73,7 @@ public class SecurityConfig {
      */
     @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http, JwtService jwtService,
-            ObjectMapper mapper) throws Exception {
+            TokenRegistry tokenRegistry, ObjectMapper mapper) throws Exception {
         http
                 // 无 Cookie 会话：Bearer 令牌不会被浏览器自动携带，不存在 CSRF 面
                 .csrf(AbstractHttpConfigurer::disable)
@@ -80,14 +82,14 @@ public class SecurityConfig {
                 .logout(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/auth/login", "/actuator/health", "/error").permitAll()
+                        .requestMatchers("/api/auth/login", "/api/auth/refresh", "/actuator/health", "/error").permitAll()
                         // SPA 壳与静态资源公开；数据接口与 MCP 端点都需要 JWT
                         .requestMatchers("/", "/index.html", "/assets/**", "/favicon.*",
                                 "/login", "/chat", "/wiki", "/config").permitAll()
                         .requestMatchers("/api/**", "/mcp", "/mcp/**", "/ws/**").authenticated()
                         .anyRequest().permitAll())
                 .exceptionHandling(handling -> handling.authenticationEntryPoint(entryPoint(mapper)))
-                .addFilterBefore(new JwtAuthenticationFilter(jwtService),
+                .addFilterBefore(new JwtAuthenticationFilter(jwtService, tokenRegistry),
                         UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
@@ -147,10 +149,6 @@ public class SecurityConfig {
      */
     @Bean
     JwtService jwtService(WebProperties properties) {
-        long ttl = properties.getJwtTtlSeconds();
-        if (ttl <= 0) {
-            throw new IllegalStateException("rag.web.jwt-ttl-seconds 必须为正数（当前 " + ttl + "）");
-        }
         String configured = properties.getJwtSecret();
         SecretKey key;
         if (configured == null || configured.isBlank()) {
@@ -166,7 +164,19 @@ public class SecurityConfig {
             }
             key = new SecretKeySpec(secret, "HmacSHA256");
         }
-        return new JwtService(key, Duration.ofSeconds(ttl));
+        return new JwtService(key, Duration.ofSeconds(properties.getAccessTtlSeconds()));
+    }
+
+    /**
+     * 刷新令牌与永久令牌登记表：持久化到单个 JSON 文件，重启后仍有效。
+     *
+     * @param properties   Web 配置
+     * @param objectMapper JSON 序列化
+     * @return 登记表
+     */
+    @Bean
+    TokenRegistry tokenRegistry(WebProperties properties, ObjectMapper objectMapper) {
+        return new TokenRegistry(Path.of(properties.getTokenStoreFile()), objectMapper);
     }
 
     private static String generatePassword() {

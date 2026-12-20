@@ -34,13 +34,19 @@ related: [README.md, DEV-MEMORY.md, docs/v0.0.6/plan.md]
   `SessionCreationPolicy.STATELESS`，关闭 CSRF / 表单登录 / HTTP Basic / 登出过滤器。
 - 凭据：`SMALL_RAG_USERNAME`（默认 `admin`）/ `SMALL_RAG_PASSWORD`。密码留空时启动生成一次性随机密码并打印日志，
   重启失效；生产必须显式设置。
-- 令牌：`POST /api/auth/login`（JSON）校验 BCrypt 密码后签发 HMAC-SHA256 JWT（issuer `small-rag`，
-  含 `sub` / `iat` / `exp`），返回 `token` / `tokenType` / `expiresAt` / `username`。
-  `SMALL_RAG_JWT_SECRET` 至少 32 字节，留空时启动随机生成（重启后旧令牌失效）；
-  `SMALL_RAG_JWT_TTL_SECONDS` 默认 12 小时。
+- 令牌：`POST /api/auth/login`（JSON）校验 BCrypt 密码后签发一对 HMAC-SHA256 JWT（issuer `small-rag`）：
+  - `access`（`typ=access`）：默认 15 分钟，无状态校验，用于日常 API / WebSocket / MCP。
+  - `refresh`（`typ=refresh` + `jti`）：默认 30 天，登记在 `TokenRegistry`；`POST /api/auth/refresh`
+    校验后立即撤销旧记录并签发新的一对（一次性轮换），旧令牌不可重放。
+  - `permanent`（`typ=permanent` + `jti`）：不过期，由配置页创建 / 列出 / 撤销，供 MCP 等长期客户端；
+    令牌原文只在创建时返回一次。
+  `TokenRegistry` 持久化到 `SMALL_RAG_TOKEN_STORE_FILE`（默认 `./data/auth-tokens.json`），
+  只存 jti 与元数据，不存令牌原文；permanent 每次请求都查登记表，撤销即时生效。
+  `SMALL_RAG_JWT_SECRET` 至少 32 字节，留空时启动随机生成（重启后旧令牌失效）。
 - 校验：`JwtAuthenticationFilter` 读取 `Authorization: Bearer`，校验签名、issuer 与过期时间后写入 SecurityContext。
   无 Cookie 会话，因此不存在 CSRF 面。
-- 覆盖面：`/api/**`、`/ws/**` 与 `/mcp` 都需要同一枚令牌；MCP 客户端在请求头带 Bearer。
+- 覆盖面：`/api/**`、`/ws/**` 与 `/mcp` 都需要同一枚令牌（access 或 permanent；refresh 只能刷新）；
+  MCP 客户端在请求头带 Bearer。
   浏览器 WebSocket 握手不能设请求头，仅 `/ws/**` 接受 `access_token` 查询参数。
 - SPA 壳与静态资源公开；未认证请求统一 401 JSON + `WWW-Authenticate: Bearer`。
 
@@ -88,7 +94,8 @@ related: [README.md, DEV-MEMORY.md, docs/v0.0.6/plan.md]
 - 构建：新增 `spring-boot-starter-security`、`spring-boot-starter-websocket`、
   `spring-security-oauth2-jose`；Dockerfile 增加 Node 阶段构建前端；本地需先 `npm run build` 才有 UI。
 - 运维：新增 `SMALL_RAG_USERNAME` / `SMALL_RAG_PASSWORD` / `SMALL_RAG_JWT_SECRET` /
-  `SMALL_RAG_JWT_TTL_SECONDS`；未设密码或密钥时每次启动都会生成随机值。
+  `SMALL_RAG_ACCESS_TTL_SECONDS` / `SMALL_RAG_REFRESH_TTL_SECONDS` / `SMALL_RAG_TOKEN_STORE_FILE`；
+  未设密码或密钥时每次启动都会生成随机值，登记表需要放在持久卷上。
 
 ## 6. 限制与风险
 

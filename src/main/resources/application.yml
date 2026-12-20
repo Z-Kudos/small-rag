@@ -63,8 +63,12 @@ rag:
     password: ${SMALL_RAG_PASSWORD:}
     # JWT HMAC 密钥（至少 32 字节）；空白时启动生成随机密钥，重启后旧令牌失效
     jwt-secret: ${SMALL_RAG_JWT_SECRET:}
-    # 令牌有效期（秒），默认 12 小时
-    jwt-ttl-seconds: ${SMALL_RAG_JWT_TTL_SECONDS:43200}
+    # 访问令牌有效期（秒），默认 15 分钟；过期后用刷新令牌续期
+    access-ttl-seconds: ${SMALL_RAG_ACCESS_TTL_SECONDS:900}
+    # 刷新令牌有效期（秒），默认 30 天；一次一换，可撤销
+    refresh-ttl-seconds: ${SMALL_RAG_REFRESH_TTL_SECONDS:2592000}
+    # 刷新令牌 / 永久令牌登记表（只存 jti 与元数据，不存令牌原文）
+    token-store-file: ${SMALL_RAG_TOKEN_STORE_FILE:./data/auth-tokens.json}
   # 原始文档归档目录：自动重切的原文来源；目录不可写时降级为只入库
   archive-dir: ${SMALL_RAG_ARCHIVE_DIR:./data/documents}
   # 多目录 Markdown 自动导入：逗号分隔，支持 label=/path；enabled=true 才生效

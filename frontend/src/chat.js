@@ -1,5 +1,5 @@
 // 流式对话传输：优先 WebSocket，可退化为 SSE；用户可在配置页固定传输方式。
-import { authToken } from './api'
+import { ensureFreshToken } from './api'
 
 const STORAGE_KEY = 'small-rag.chat-transport'
 
@@ -18,23 +18,32 @@ export function setChatTransport(value) {
 }
 
 /**
- * 发起流式对话。
+ * 发起流式对话（访问令牌临近过期时先续期）。
  * handlers: { onSources(sources), onDelta(text), onDone(sessionId), onError(message) }
  * 返回 { close() }，用于停止生成。
  */
-export function streamChat(payload, handlers) {
-  const transport = chatTransport()
-  if (transport === 'sse') {
-    return streamSse(payload, handlers)
+export async function streamChat(payload, handlers) {
+  let token = ''
+  try {
+    token = await ensureFreshToken()
+  } catch {
+    token = ''
   }
-  return streamWebSocket(payload, handlers, transport === 'auto')
+  if (!token) {
+    window.dispatchEvent(new Event('auth-required'))
+    handlers.onError?.('登录已过期，请重新登录')
+    return { close() {} }
+  }
+  const transport = chatTransport()
+  return transport === 'sse'
+    ? streamSse(payload, handlers, token)
+    : streamWebSocket(payload, handlers, transport === 'auto', token)
 }
 
-function streamWebSocket(payload, handlers, fallbackToSse) {
+function streamWebSocket(payload, handlers, fallbackToSse, token) {
   const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws'
   // 浏览器 WebSocket 不能自定义请求头：令牌走查询参数，仅 /ws/** 接受
-  const token = encodeURIComponent(authToken())
-  const socket = new WebSocket(`${protocol}://${window.location.host}/ws/chat?access_token=${token}`)
+  const socket = new WebSocket(`${protocol}://${window.location.host}/ws/chat?access_token=${encodeURIComponent(token)}`)
   let finished = false
   let started = false
 
@@ -45,7 +54,7 @@ function streamWebSocket(payload, handlers, fallbackToSse) {
     finished = true
     socket.close()
     if (fallbackToSse && !started) {
-      streamSse(payload, handlers)
+      streamSse(payload, handlers, token)
     } else {
       handlers.onError?.(message)
     }
@@ -80,17 +89,16 @@ function streamWebSocket(payload, handlers, fallbackToSse) {
   return { close: () => { finished = true; socket.close() } }
 }
 
-function streamSse(payload, handlers) {
+function streamSse(payload, handlers, token) {
   const controller = new AbortController()
   ;(async () => {
     try {
-      const token = authToken()
       const response = await fetch('/api/chat/stream', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Accept: 'text/event-stream',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify(payload),
         signal: controller.signal,

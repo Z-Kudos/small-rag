@@ -121,6 +121,7 @@ ENV JAVA_HOME=/opt/java/openjdk \
     CHUNK_OVERLAP="100" \
     CHUNK_AUTO_RECHUNK="true" \
     SMALL_RAG_ARCHIVE_DIR="/data/documents" \
+    SMALL_RAG_TOKEN_STORE_FILE="/data/auth-tokens.json" \
     SMALL_RAG_SOURCES_ENABLED="false" \
     SEMANTIC_SIMILARITY_THRESHOLD="0.75" \
     PARENT_CHUNK_SIZE="2000" \

@@ -9,6 +9,12 @@ const testing = ref(false)
 const error = ref('')
 const transport = ref(chatTransport())
 
+const tokens = ref([])
+const tokenName = ref('')
+const createdToken = ref(null)
+const tokenError = ref('')
+const copied = ref(false)
+
 function changeTransport(value) {
   transport.value = value
   setChatTransport(value)
@@ -37,7 +43,66 @@ async function testConnections() {
   }
 }
 
-onMounted(load)
+async function loadTokens() {
+  tokenError.value = ''
+  try {
+    tokens.value = await api('/api/auth/tokens')
+  } catch (e) {
+    tokenError.value = e.message
+  }
+}
+
+async function createToken() {
+  tokenError.value = ''
+  createdToken.value = null
+  copied.value = false
+  try {
+    createdToken.value = await api('/api/auth/tokens', {
+      method: 'POST',
+      body: { name: tokenName.value || undefined },
+    })
+    tokenName.value = ''
+    await loadTokens()
+  } catch (e) {
+    tokenError.value = e.message
+  }
+}
+
+async function revokeToken(token) {
+  const label = token.kind === 'PERMANENT' ? `永久令牌“${token.name}”` : '这个登录会话'
+  if (!window.confirm(`撤销${label}后立即失效，确定？`)) {
+    return
+  }
+  tokenError.value = ''
+  try {
+    await api(`/api/auth/tokens/${token.id}`, { method: 'DELETE' })
+    await loadTokens()
+  } catch (e) {
+    tokenError.value = e.message
+  }
+}
+
+async function copyToken() {
+  try {
+    await navigator.clipboard.writeText(createdToken.value.token)
+    copied.value = true
+  } catch {
+    copied.value = false
+  }
+}
+
+function kindLabel(kind) {
+  return kind === 'PERMANENT' ? '永久' : '登录会话'
+}
+
+function formatDate(value) {
+  return value ? new Date(value).toLocaleString() : '—'
+}
+
+onMounted(() => {
+  load()
+  loadTokens()
+})
 </script>
 
 <template>
@@ -95,6 +160,38 @@ onMounted(load)
       </section>
 
       <section class="card">
+        <h3>访问令牌</h3>
+        <p class="muted">
+          访问令牌短效自动续期；永久令牌用于 MCP 等长期客户端，不过期，可随时撤销。
+          令牌原文只在创建时显示一次，服务端只保存 id。
+        </p>
+        <div class="token-create">
+          <input v-model="tokenName" placeholder="名称，例如 MCP 客户端" @keydown.enter.prevent="createToken" />
+          <button class="primary" type="button" @click="createToken">创建永久令牌</button>
+        </div>
+        <p v-if="tokenError" class="error" role="alert">{{ tokenError }}</p>
+        <div v-if="createdToken" class="token-created">
+          <p><strong>新令牌（只显示一次）</strong>：{{ createdToken.name }}</p>
+          <code class="token-value">{{ createdToken.token }}</code>
+          <button class="ghost" type="button" @click="copyToken">
+            {{ copied ? '已复制' : '复制' }}
+          </button>
+        </div>
+        <ul class="token-list">
+          <li v-for="token in tokens" :key="token.id">
+            <span class="chip">{{ kindLabel(token.kind) }}</span>
+            <span class="token-name">{{ token.name }}</span>
+            <span class="muted small">
+              创建 {{ formatDate(token.createdAt) }} · 最近使用 {{ formatDate(token.lastUsedAt) }} ·
+              {{ token.expiresAt ? `过期 ${formatDate(token.expiresAt)}` : '不过期' }}
+            </span>
+            <button class="ghost" type="button" @click="revokeToken(token)">撤销</button>
+          </li>
+        </ul>
+        <p v-if="!tokens.length" class="muted small">暂无令牌记录。</p>
+      </section>
+
+      <section class="card">
         <h3>检索与切分</h3>
         <dl class="kv">
           <dt>向量库</dt><dd>{{ config.vectorStoreType }}</dd>
@@ -110,10 +207,9 @@ onMounted(load)
         <h3>访问与版本</h3>
         <dl class="kv">
           <dt>登录用户</dt><dd>{{ config.security.username }}</dd>
-          <dt>登录方式</dt>
-          <dd>JWT Bearer（有效期 {{ config.security.jwtTtlSeconds }} 秒）</dd>
-          <dt>MCP 端点</dt>
-          <dd>需要同一枚 JWT</dd>
+          <dt>访问令牌有效期</dt><dd>{{ config.security.accessTtlSeconds }} 秒</dd>
+          <dt>刷新令牌有效期</dt><dd>{{ config.security.refreshTtlSeconds }} 秒</dd>
+          <dt>MCP 端点</dt><dd>需要同一枚 JWT</dd>
           <dt>版本</dt><dd>{{ config.version }}</dd>
         </dl>
       </section>

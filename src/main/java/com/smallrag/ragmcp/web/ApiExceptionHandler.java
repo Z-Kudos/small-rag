@@ -5,6 +5,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
@@ -32,6 +33,18 @@ public class ApiExceptionHandler {
     public ResponseEntity<Map<String, String>> unauthorized(AuthenticationException exception) {
         log.debug("登录失败: {}", exception.getClass().getSimpleName());
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "用户名或密码错误"));
+    }
+
+    /**
+     * 令牌无效或过期：与未认证入口保持同一语义。
+     *
+     * @param exception JWT 校验异常
+     * @return 401
+     */
+    @ExceptionHandler(JwtException.class)
+    public ResponseEntity<Map<String, String>> invalidToken(JwtException exception) {
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                .body(Map.of("error", "令牌无效或已过期"));
     }
 
     /**

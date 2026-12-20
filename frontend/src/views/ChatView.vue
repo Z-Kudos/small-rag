@@ -20,7 +20,7 @@ function scrollToBottom() {
   })
 }
 
-function send() {
+async function send() {
   const text = input.value.trim()
   if (!text || busy.value) {
     return
@@ -33,7 +33,7 @@ function send() {
   messages.value.push(assistant)
   scrollToBottom()
 
-  active = streamChat(
+  const controller = await streamChat(
     { message: text, sessionId: sessionId.value || undefined },
     {
       onSources: (sources) => { assistant.sources = sources },
@@ -48,6 +48,10 @@ function send() {
       onError: (message) => { error.value = message; finish() },
     },
   )
+  // 流可能在 await 期间就已结束（如错误）：只在仍进行中时保留控制器
+  if (busy.value) {
+    active = controller
+  }
 }
 
 function finish() {

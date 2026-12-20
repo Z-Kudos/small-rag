@@ -1,6 +1,7 @@
 package com.smallrag.ragmcp.web;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtException;
 
 import javax.crypto.SecretKey;
@@ -15,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * JWT 签发与校验：subject、过期、篡改与错误密钥。
+ * JWT 签发与校验：令牌类型、subject、过期、篡改与错误密钥。
  *
  * @author zjk
  */
@@ -28,20 +29,54 @@ class JwtServiceTest {
         return new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
     }
 
+    private static JwtService service(Duration accessTtl) {
+        return new JwtService(KEY, accessTtl);
+    }
+
     @Test
-    void issuesAndDecodesSubject() {
-        JwtService service = new JwtService(KEY, Duration.ofMinutes(5));
+    void issuesAccessTokenWithTypeAndExpiry() {
+        JwtService service = service(Duration.ofMinutes(15));
 
-        JwtService.IssuedToken issued = service.issue("alice");
+        JwtService.IssuedToken issued = service.issueAccess("alice");
+        Jwt jwt = service.decode(issued.token());
 
-        assertThat(service.decode(issued.token()).getSubject()).isEqualTo("alice");
-        assertThat(issued.expiresAt()).isAfter(java.time.Instant.now());
+        assertThat(jwt.getSubject()).isEqualTo("alice");
+        assertThat(JwtService.type(jwt)).isEqualTo(JwtService.TYPE_ACCESS);
+        assertThat(jwt.getExpiresAt()).isNotNull();
+        assertThat(JwtService.isApiToken(jwt)).isTrue();
+        assertThat(issued.expiresAt()).isAfter(Instant.now());
+    }
+
+    @Test
+    void issuesRefreshTokenWithId() {
+        JwtService service = service(Duration.ofMinutes(15));
+
+        String token = service.issueRefresh("alice", "token-id", Duration.ofDays(30)).token();
+        Jwt jwt = service.decode(token);
+
+        assertThat(JwtService.type(jwt)).isEqualTo(JwtService.TYPE_REFRESH);
+        assertThat(jwt.getId()).isEqualTo("token-id");
+        // 刷新令牌不能直接访问业务端点
+        assertThat(JwtService.isApiToken(jwt)).isFalse();
+    }
+
+    @Test
+    void issuesPermanentTokenWithoutExpiry() {
+        JwtService service = service(Duration.ofMinutes(15));
+
+        String token = service.issuePermanent("alice", "permanent-id");
+        Jwt jwt = service.decode(token);
+
+        assertThat(JwtService.type(jwt)).isEqualTo(JwtService.TYPE_PERMANENT);
+        assertThat(jwt.getId()).isEqualTo("permanent-id");
+        assertThat(jwt.getExpiresAt()).isNull();
+        assertThat(JwtService.isApiToken(jwt)).isTrue();
     }
 
     @Test
     void rejectsTamperedToken() {
-        JwtService service = new JwtService(KEY, Duration.ofMinutes(5));
-        String token = service.issue("alice").token();
+        JwtService service = service(Duration.ofMinutes(5));
+        String token = service.issueAccess("alice").token();
         char last = token.charAt(token.length() - 1);
         String tampered = token.substring(0, token.length() - 1) + (last == 'A' ? 'B' : 'A');
 
@@ -51,20 +86,20 @@ class JwtServiceTest {
     @Test
     void rejectsTokenSignedWithAnotherKey() {
         JwtService issuer = new JwtService(OTHER_KEY, Duration.ofMinutes(5));
-        JwtService verifier = new JwtService(KEY, Duration.ofMinutes(5));
+        JwtService verifier = service(Duration.ofMinutes(5));
 
-        String token = issuer.issue("alice").token();
+        String token = issuer.issueAccess("alice").token();
 
         assertThatThrownBy(() -> verifier.decode(token)).isInstanceOf(JwtException.class);
     }
 
     @Test
-    void rejectsExpiredToken() {
+    void rejectsExpiredAccessToken() {
         // 两小时前签发、有效期 5 分钟：已过期（远超默认 60s 时钟容差）
         Clock past = Clock.fixed(Instant.now().minus(Duration.ofHours(2)), ZoneOffset.UTC);
         JwtService service = new JwtService(KEY, Duration.ofMinutes(5), past);
 
-        String token = service.issue("alice").token();
+        String token = service.issueAccess("alice").token();
 
         assertThatThrownBy(() -> service.decode(token)).isInstanceOf(JwtException.class);
     }

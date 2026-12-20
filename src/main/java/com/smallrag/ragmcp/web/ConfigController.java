@@ -79,7 +79,8 @@ public class ConfigController {
                         properties.getChunkSize(), properties.getChunkOverlap()),
                 new RetrievalView(properties.getDefaultTopK(), properties.getMaxTopK(),
                         properties.getMinScore(), properties.getMmrLambda()),
-                new SecurityView(webProperties.getUsername(), webProperties.getJwtTtlSeconds()));
+                new SecurityView(webProperties.getUsername(),
+                        webProperties.getAccessTtlSeconds(), webProperties.getRefreshTtlSeconds()));
     }
 
     /**
@@ -161,10 +162,11 @@ public class ConfigController {
     /**
      * 登录配置。
      *
-     * @param username     登录用户名
-     * @param jwtTtlSeconds JWT 有效期（秒）
+     * @param username          登录用户名
+     * @param accessTtlSeconds  访问令牌有效期（秒）
+     * @param refreshTtlSeconds 刷新令牌有效期（秒）
      */
-    public record SecurityView(String username, long jwtTtlSeconds) {
+    public record SecurityView(String username, long accessTtlSeconds, long refreshTtlSeconds) {
     }
 
     /**
