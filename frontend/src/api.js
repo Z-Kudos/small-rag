@@ -1,9 +1,10 @@
-// 统一的 API 客户端：JWT Bearer 认证 + 访问令牌自动续期，401 时清除令牌并回到登录页。
-const ACCESS_KEY = 'small-rag.access-token'
-const REFRESH_KEY = 'small-rag.refresh-token'
-const EXPIRES_KEY = 'small-rag.access-expires'
-// 提前 30 秒续期，避免请求在途中过期
+// 统一的 API 客户端：JWT Bearer + 访问令牌自动续期。
+// access 令牌只保存在内存（刷新页面后用 HttpOnly Cookie 换新），XSS 拿不到长期凭据。
 const REFRESH_MARGIN_MS = 30_000
+
+let accessToken = ''
+let accessExpiresAt = ''
+let refreshing = null
 
 export class ApiError extends Error {
   constructor(status, message) {
@@ -14,49 +15,50 @@ export class ApiError extends Error {
 }
 
 export function tokenState() {
-  return {
-    accessToken: localStorage.getItem(ACCESS_KEY) || '',
-    refreshToken: localStorage.getItem(REFRESH_KEY) || '',
-    expiresAt: localStorage.getItem(EXPIRES_KEY) || '',
-  }
+  return { accessToken, expiresAt: accessExpiresAt }
 }
 
 export function saveTokenPair(data) {
-  localStorage.setItem(ACCESS_KEY, data.accessToken)
-  localStorage.setItem(REFRESH_KEY, data.refreshToken || '')
-  localStorage.setItem(EXPIRES_KEY, data.accessExpiresAt || '')
+  accessToken = data.accessToken || ''
+  accessExpiresAt = data.accessExpiresAt || ''
 }
 
 export function clearTokens() {
-  for (const key of [ACCESS_KEY, REFRESH_KEY, EXPIRES_KEY]) {
-    localStorage.removeItem(key)
+  accessToken = ''
+  accessExpiresAt = ''
+}
+
+async function refreshOnce() {
+  const response = await fetch('/api/auth/refresh', {
+    method: 'POST',
+    credentials: 'same-origin',
+  })
+  if (!response.ok) {
+    throw new ApiError(response.status, '登录已过期')
   }
+  const data = await response.json()
+  saveTokenPair(data)
+  return data.accessToken
 }
 
 // 单飞：并发请求同时过期时只发一次刷新请求
-let refreshing = null
-
 export async function refreshAccessToken() {
   if (refreshing) {
     return refreshing
   }
-  const { refreshToken } = tokenState()
-  if (!refreshToken) {
-    throw new Error('没有刷新令牌')
-  }
   refreshing = (async () => {
-    const response = await fetch('/api/auth/refresh', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken }),
-    })
-    if (!response.ok) {
-      clearTokens()
-      throw new Error('登录已过期')
+    try {
+      return await refreshOnce()
+    } catch (error) {
+      // 多个标签页共享同一枚一次性刷新 Cookie：另一个标签页可能刚完成轮换，稍后重试一次
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      try {
+        return await refreshOnce()
+      } catch {
+        clearTokens()
+        throw error
+      }
     }
-    const data = await response.json()
-    saveTokenPair(data)
-    return data.accessToken
   })().finally(() => {
     refreshing = null
   })
@@ -64,11 +66,10 @@ export async function refreshAccessToken() {
 }
 
 export async function ensureFreshToken() {
-  const { accessToken, expiresAt } = tokenState()
   if (!accessToken) {
     return ''
   }
-  if (!expiresAt || Date.parse(expiresAt) - Date.now() > REFRESH_MARGIN_MS) {
+  if (!accessExpiresAt || Date.parse(accessExpiresAt) - Date.now() > REFRESH_MARGIN_MS) {
     return accessToken
   }
   try {
@@ -93,6 +94,7 @@ function send(path, method, body, token) {
   return fetch(path, {
     method,
     headers,
+    credentials: 'same-origin',
     body: body === undefined ? undefined : JSON.stringify(body),
   })
 }

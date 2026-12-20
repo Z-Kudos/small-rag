@@ -217,9 +217,12 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `SMALL_RAG_USERNAME` | `admin` | Web 控制台登录用户名 |
 | `SMALL_RAG_PASSWORD` | 空（启动生成一次性随机密码并打印日志） | Web 控制台登录密码；生产必须设置 |
 | `SMALL_RAG_JWT_SECRET` | 空（启动生成随机密钥） | JWT HMAC 密钥，至少 32 字节；留空则重启后旧令牌失效 |
+| `SMALL_RAG_JWT_PREVIOUS_SECRETS` | 空 | 轮换期间仍接受校验的旧密钥（逗号分隔）；最长令牌有效期过后移除 |
 | `SMALL_RAG_ACCESS_TTL_SECONDS` | `900`（15 分钟） | 访问令牌有效期，过期自动用刷新令牌续期 |
 | `SMALL_RAG_REFRESH_TTL_SECONDS` | `2592000`（30 天） | 刷新令牌有效期（一次一换、可撤销） |
 | `SMALL_RAG_TOKEN_STORE_FILE` | `./data/auth-tokens.json`（镜像内 `/data/auth-tokens.json`） | 刷新 / 永久令牌登记表（只存 jti 与元数据） |
+| `SMALL_RAG_LOGIN_MAX_FAILURES` | `5` | 登录失败限速阈值；`<= 0` 关闭 |
+| `SMALL_RAG_LOGIN_WINDOW_SECONDS` | `900` | 登录失败限速滑动窗口 |
 | `SMALL_RAG_SOURCES_ENABLED` | `false` | 是否启用多目录 Markdown 自动导入 |
 | `SMALL_RAG_SOURCE_DIRS` | 空 | 逗号分隔的容器内源目录，支持 `label=/path` |
 | `SMALL_RAG_SOURCE_HOST` | `./sources` | 仅 `compose.sources.yaml` 使用 |
@@ -327,7 +330,8 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 同一镜像自带一个 Vue 3 控制台（浏览器访问 `http://localhost:18080/`），只需要一个登录账号，无权限模型：
 
 - 登录：`SMALL_RAG_USERNAME` / `SMALL_RAG_PASSWORD`；密码留空时每次启动生成随机密码并打印在日志中，生产必须显式设置。
-- 令牌：登录返回短效访问令牌（默认 15 分钟）+ 刷新令牌（默认 30 天，一次一换）；前端自动续期。配置页可创建、查看、撤销不过期的**永久令牌**，供 MCP 客户端长期使用，令牌原文只在创建时显示一次。
+- 令牌：登录返回短效访问令牌（默认 15 分钟，只存前端内存）+ 刷新令牌（默认 30 天，一次一换，放在 `HttpOnly`、`SameSite=Strict` Cookie 中，JavaScript 读不到）；页面刷新自动续期。配置页可创建、查看、撤销不过期的**永久令牌**，供 MCP 客户端长期使用，令牌原文只在创建时显示一次。
+- 安全：密钥可通过 `SMALL_RAG_JWT_PREVIOUS_SECRETS` 平滑轮换；登录失败按来源限速（429）；页面带严格 CSP，Markdown 经 `DOMPurify` 清洗。
 - 对话：WebSocket 流式输出，连接失败自动退化 SSE；可在配置页固定传输方式（`auto` / `websocket` / `sse`）。需要 `CHAT_ENABLED=true`。
 - Wiki：浏览归档文档目录与 Markdown 正文（`marked` 渲染 + `DOMPurify` 清洗）。
 - 配置：只读展示模型端点 / 模型 / 维度 / 切分 / 检索参数，并可主动测试连通性；密钥永远不显示。
@@ -384,7 +388,7 @@ npx @modelcontextprotocol/inspector
 mvn test
 ```
 
-单测不依赖 Qdrant / 模型密钥；当前 1127 个测试（含 Web 登录链路端到端）。
+单测不依赖 Qdrant / 模型密钥；当前 1132 个测试（含 Web 登录链路端到端）。
 
 - 容器 E2E（需要 Docker / Podman）：`mvn verify -Pcontainer-it`。Testcontainers 启动真实 Qdrant，覆盖入库、检索、幂等 upsert 与孤儿清理。
 - E2E 默认镜像按 digest 钉版（见 `RagQdrantContainerIT`），可用 `-Dsmallrag.qdrant.image=...` 或 `SMALL_RAG_QDRANT_IMAGE` 覆盖（例如本地缓存的 `qdrant/qdrant:latest`）。

@@ -43,8 +43,17 @@ related: [README.md, DEV-MEMORY.md, docs/v0.0.6/plan.md]
   `TokenRegistry` 持久化到 `SMALL_RAG_TOKEN_STORE_FILE`（默认 `./data/auth-tokens.json`），
   只存 jti 与元数据，不存令牌原文；permanent 每次请求都查登记表，撤销即时生效。
   `SMALL_RAG_JWT_SECRET` 至少 32 字节，留空时启动随机生成（重启后旧令牌失效）。
+- **密钥轮换**：JWS 头带 `kid`；`SMALL_RAG_JWT_PREVIOUS_SECRETS` 中的旧密钥只用于校验，
+  轮换期间旧令牌在过期前仍有效，最长令牌有效期过后移除。
+- **Cookie 边界**：refresh 令牌放在 `HttpOnly`、`SameSite=Strict`、`Path=/api/auth` 的 Cookie，
+  JavaScript 读不到；access 令牌只存前端内存，页面刷新用 Cookie 换新。
+- **登录限速**：按来源地址滑动窗口（`SMALL_RAG_LOGIN_MAX_FAILURES` / `SMALL_RAG_LOGIN_WINDOW_SECONDS`），
+  超限返回 429 + `Retry-After`，成功登录清零。
+- **XSS 纵深防御**：Markdown 一律 `DOMPurify` 清洗，并下发 CSP
+  （`script-src 'self'`、`object-src 'none'`、`frame-ancestors 'none'`）。
 - 校验：`JwtAuthenticationFilter` 读取 `Authorization: Bearer`，校验签名、issuer 与过期时间后写入 SecurityContext。
-  无 Cookie 会话，因此不存在 CSRF 面。
+  无会话状态；唯一的 Cookie 是 refresh 令牌（HttpOnly、SameSite=Strict、Path=/api/auth），
+  跨站请求不会携带，因此关闭 CSRF。
 - 覆盖面：`/api/**`、`/ws/**` 与 `/mcp` 都需要同一枚令牌（access 或 permanent；refresh 只能刷新）；
   MCP 客户端在请求头带 Bearer。
   浏览器 WebSocket 握手不能设请求头，仅 `/ws/**` 接受 `access_token` 查询参数。

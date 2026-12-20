@@ -2,6 +2,7 @@ package com.smallrag.ragmcp.config;
 
 import com.smallrag.ragmcp.web.JwtAuthenticationFilter;
 import com.smallrag.ragmcp.web.JwtService;
+import com.smallrag.ragmcp.web.LoginAttemptLimiter;
 import com.smallrag.ragmcp.web.TokenRegistry;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
@@ -30,10 +31,10 @@ import tools.jackson.databind.ObjectMapper;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -81,6 +82,11 @@ public class SecurityConfig {
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .logout(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                // 纵深防御：即使 Markdown 清洗失效，注入的内联脚本也无法执行
+                .headers(headers -> headers.contentSecurityPolicy(csp -> csp.policyDirectives(
+                        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                + "img-src 'self' data:; connect-src 'self' ws: wss:; "
+                                + "object-src 'none'; base-uri 'none'; frame-ancestors 'none'")))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/api/auth/login", "/api/auth/refresh", "/actuator/health", "/error").permitAll()
                         // SPA 壳与静态资源公开；数据接口与 MCP 端点都需要 JWT
@@ -142,29 +148,50 @@ public class SecurityConfig {
     }
 
     /**
-     * JWT 服务：密钥来自配置，空白时生成随机密钥（重启后旧令牌失效）。
+     * JWT 服务：当前密钥用于签发，历史密钥只用于校验（密钥轮换）。
+     *
+     * <p>当前密钥空白时生成随机密钥（重启后旧令牌失效）。历史密钥通过
+     * {@code SMALL_RAG_JWT_PREVIOUS_SECRETS} 提供，轮换后旧令牌在过期前仍然有效；
+     * 等最长的令牌有效期过去后即可移除。
      *
      * @param properties Web 配置
      * @return 令牌服务
      */
     @Bean
     JwtService jwtService(WebProperties properties) {
+        Map<String, SecretKey> keys = new LinkedHashMap<>();
         String configured = properties.getJwtSecret();
-        SecretKey key;
+        SecretKey current;
         if (configured == null || configured.isBlank()) {
             byte[] random = new byte[MIN_JWT_SECRET_BYTES];
             new SecureRandom().nextBytes(random);
-            key = new SecretKeySpec(random, "HmacSHA256");
+            current = new SecretKeySpec(random, "HmacSHA256");
             log.warn("SMALL_RAG_JWT_SECRET 未设置，已生成本次启动的随机 JWT 密钥（重启后旧令牌失效）");
         } else {
-            byte[] secret = configured.getBytes(StandardCharsets.UTF_8);
-            if (secret.length < MIN_JWT_SECRET_BYTES) {
-                throw new IllegalStateException("SMALL_RAG_JWT_SECRET 至少需要 " + MIN_JWT_SECRET_BYTES
-                        + " 字节（当前 " + secret.length + "）");
-            }
-            key = new SecretKeySpec(secret, "HmacSHA256");
+            current = JwtService.hmacKey(configured);
         }
-        return new JwtService(key, Duration.ofSeconds(properties.getAccessTtlSeconds()));
+        keys.put(JwtService.keyId(current), current);
+        for (String previous : properties.getJwtPreviousSecrets()) {
+            if (previous != null && !previous.isBlank()) {
+                SecretKey key = JwtService.hmacKey(previous);
+                keys.putIfAbsent(JwtService.keyId(key), key);
+            }
+        }
+        log.info("JWT 密钥: 签发 kid={}, 可校验 kid={}", JwtService.keyId(current), keys.keySet());
+        return new JwtService(keys, JwtService.keyId(current),
+                Duration.ofSeconds(properties.getAccessTtlSeconds()));
+    }
+
+    /**
+     * 登录失败限速（内存滑动窗口）。
+     *
+     * @param properties Web 配置
+     * @return 限速器
+     */
+    @Bean
+    LoginAttemptLimiter loginAttemptLimiter(WebProperties properties) {
+        return new LoginAttemptLimiter(properties.getLoginMaxFailures(),
+                Duration.ofSeconds(properties.getLoginWindowSeconds()));
     }
 
     /**

@@ -2,6 +2,7 @@ package com.smallrag.ragmcp.web;
 
 import com.smallrag.ragmcp.rag.Exceptions;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.AuthenticationException;
@@ -33,6 +34,19 @@ public class ApiExceptionHandler {
     public ResponseEntity<Map<String, String>> unauthorized(AuthenticationException exception) {
         log.debug("登录失败: {}", exception.getClass().getSimpleName());
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "用户名或密码错误"));
+    }
+
+    /**
+     * 登录失败次数过多：429 + Retry-After。
+     *
+     * @param exception 限速异常
+     * @return 429
+     */
+    @ExceptionHandler(LoginRateLimitedException.class)
+    public ResponseEntity<Map<String, String>> rateLimited(LoginRateLimitedException exception) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header(HttpHeaders.RETRY_AFTER, String.valueOf(exception.retryAfterSeconds()))
+                .body(Map.of("error", exception.getMessage()));
     }
 
     /**

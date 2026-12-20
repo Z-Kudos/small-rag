@@ -8,13 +8,23 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.security.oauth2.jwt.JwtValidators;
+import org.springframework.security.oauth2.jwt.BadJwtException;
+import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 
 import javax.crypto.SecretKey;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * JWT 签发与校验（HMAC-SHA256）：Web API、WebSocket 与 MCP 共用同一套令牌。
@@ -27,6 +37,10 @@ import java.time.Instant;
  *   <li>{@code permanent}：不过期，带 {@code jti}，用于 MCP 等长期客户端，可撤销。</li>
  * </ul>
  * 只有 access / permanent 能访问业务端点；refresh 只能换新令牌。
+ *
+ * <p>密钥轮换：可同时配置多枚密钥，签发只用当前密钥（JWS 头带 {@code kid}），
+ * 校验接受全部已配置密钥。轮换时把新密钥设为当前、旧密钥放入 previous 列表，
+ * 旧令牌在过期前仍然有效。
  *
  * @author zjk
  */
@@ -47,34 +61,97 @@ public class JwtService {
     public static final String TYPE_PERMANENT = "permanent";
 
     private final JwtEncoder encoder;
-    private final JwtDecoder decoder;
+    /**
+     * 每个 kid 一个校验器：按密钥逐个尝试（通常只有 1~2 枚）。
+     */
+    private final List<JwtDecoder> decoders;
+    private final String currentKeyId;
     private final Duration accessTtl;
     private final Clock clock;
 
     /**
+     * 单密钥构造器。
+     *
      * @param key       HMAC 密钥（至少 256 位）
      * @param accessTtl 访问令牌有效期
      */
     public JwtService(SecretKey key, Duration accessTtl) {
-        this(key, accessTtl, Clock.systemUTC());
+        this(Map.of(keyId(key), key), keyId(key), accessTtl, Clock.systemUTC());
     }
 
     /**
-     * 可注入时钟的构造器（测试过期时间用）。
+     * 可注入时钟的单密钥构造器（测试过期时间用）。
      *
      * @param key       HMAC 密钥
      * @param accessTtl 访问令牌有效期
      * @param clock     时钟
      */
     JwtService(SecretKey key, Duration accessTtl, Clock clock) {
+        this(Map.of(keyId(key), key), keyId(key), accessTtl, clock);
+    }
+
+    /**
+     * 多密钥构造器：{@code keys} 按 kid 索引，{@code currentKeyId} 指定签发密钥。
+     *
+     * @param keys         kid → 密钥（含当前与历史密钥）
+     * @param currentKeyId 当前签发密钥的 kid
+     * @param accessTtl    访问令牌有效期
+     */
+    public JwtService(Map<String, SecretKey> keys, String currentKeyId, Duration accessTtl) {
+        this(keys, currentKeyId, accessTtl, Clock.systemUTC());
+    }
+
+    /**
+     * 多密钥构造器：{@code keys} 按 kid 索引，{@code currentKeyId} 指定签发密钥。
+     *
+     * @param keys         kid → 密钥（含当前与历史密钥）
+     * @param currentKeyId 当前签发密钥的 kid
+     * @param accessTtl    访问令牌有效期
+     * @param clock        时钟
+     */
+    JwtService(Map<String, SecretKey> keys, String currentKeyId, Duration accessTtl, Clock clock) {
+        if (!keys.containsKey(currentKeyId)) {
+            throw new IllegalArgumentException("当前 JWT 密钥 id 不在密钥集合中: " + currentKeyId);
+        }
         this.clock = clock;
         this.accessTtl = accessTtl;
-        this.encoder = new NimbusJwtEncoder(new com.nimbusds.jose.jwk.source.ImmutableSecret<>(key));
-        NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(key)
-                .macAlgorithm(MacAlgorithm.HS256)
+        this.currentKeyId = currentKeyId;
+        this.encoder = NimbusJwtEncoder.withSecretKey(keys.get(currentKeyId))
+                .algorithm(MacAlgorithm.HS256)
+                // kid 写进 JWS 头：轮换后能看出令牌由哪枚密钥签发
+                .jwkPostProcessor(jwk -> jwk.keyID(currentKeyId))
                 .build();
-        decoder.setJwtValidator(JwtValidators.createDefaultWithIssuer(ISSUER));
-        this.decoder = decoder;
+        List<JwtDecoder> decoders = new ArrayList<>();
+        for (SecretKey key : keys.values()) {
+            NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(key)
+                    .macAlgorithm(MacAlgorithm.HS256)
+                    .build();
+            decoder.setJwtValidator(JwtValidators.createDefaultWithIssuer(ISSUER));
+            decoders.add(decoder);
+        }
+        this.decoders = List.copyOf(decoders);
+    }
+
+    /**
+     * 密钥指纹：SHA-256 前 8 字节的十六进制，作为 JWS 的 {@code kid}。
+     *
+     * @param key 密钥
+     * @return kid
+     */
+    public static String keyId(SecretKey key) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(key.getEncoded());
+            return HexFormat.of().formatHex(digest, 0, 8);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("JDK 缺少 SHA-256", e);
+        }
+    }
+
+    /**
+     * @return 当前签发密钥的 kid（诊断用，不输出密钥）
+     */
+    public String currentKeyId() {
+        return currentKeyId;
     }
 
     /**
@@ -124,7 +201,7 @@ public class JwtService {
         if (expiresAt != null) {
             claims.expiresAt(expiresAt);
         }
-        JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).build();
+        JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).header("kid", currentKeyId).build();
         String token = encoder.encode(JwtEncoderParameters.from(header, claims.build())).getTokenValue();
         return new IssuedToken(token, expiresAt);
     }
@@ -137,7 +214,15 @@ public class JwtService {
      * @throws org.springframework.security.oauth2.jwt.JwtException 无效或已过期
      */
     public Jwt decode(String token) {
-        return decoder.decode(token);
+        JwtException last = null;
+        for (JwtDecoder decoder : decoders) {
+            try {
+                return decoder.decode(token);
+            } catch (JwtException e) {
+                last = e;
+            }
+        }
+        throw last != null ? last : new BadJwtException("没有配置 JWT 校验密钥");
     }
 
     /**
@@ -155,6 +240,47 @@ public class JwtService {
     public static boolean isApiToken(Jwt jwt) {
         String type = type(jwt);
         return TYPE_ACCESS.equals(type) || TYPE_PERMANENT.equals(type);
+    }
+
+    /**
+     * 把“当前密钥 + 历史密钥”构造成 kid → 密钥表：当前密钥在前，历史密钥用于校验旧令牌。
+     *
+     * @param current  当前密钥，可为空（空时由调用方生成随机密钥）
+     * @param previous 历史密钥（可为空列表），每项至少 32 字节
+     * @return kid → 密钥（保持插入顺序）
+     */
+    public static Map<String, SecretKey> keyRing(String current, List<String> previous) {
+        Map<String, SecretKey> keys = new LinkedHashMap<>();
+        if (current != null && !current.isBlank()) {
+            SecretKey key = hmacKey(current);
+            keys.put(keyId(key), key);
+        }
+        if (previous != null) {
+            for (String secret : previous) {
+                if (secret == null || secret.isBlank()) {
+                    continue;
+                }
+                SecretKey key = hmacKey(secret);
+                keys.putIfAbsent(keyId(key), key);
+            }
+        }
+        return keys;
+    }
+
+    /**
+     * 把配置字符串转成 HMAC 密钥并校验长度。
+     *
+     * @param secret 配置的密钥
+     * @return HMAC-SHA256 密钥
+     */
+    public static SecretKey hmacKey(String secret) {
+        byte[] bytes = secret.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length < 32) {
+            throw new IllegalStateException(
+                    "JWT 密钥至少需要 32 字节（当前 " + bytes.length + "）；请检查 SMALL_RAG_JWT_SECRET / "
+                            + "SMALL_RAG_JWT_PREVIOUS_SECRETS");
+        }
+        return new javax.crypto.spec.SecretKeySpec(bytes, "HmacSHA256");
     }
 
     /**

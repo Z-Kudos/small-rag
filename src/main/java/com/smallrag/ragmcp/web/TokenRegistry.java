@@ -81,6 +81,7 @@ public class TokenRegistry {
     public TokenRegistry(Path file, ObjectMapper objectMapper) {
         this.file = file.toAbsolutePath().normalize();
         this.objectMapper = objectMapper;
+        log.info("访问令牌登记表: {}", file);
         load();
     }
 

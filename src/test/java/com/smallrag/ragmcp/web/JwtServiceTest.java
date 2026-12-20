@@ -11,6 +11,8 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -71,6 +73,29 @@ class JwtServiceTest {
         assertThat(jwt.getId()).isEqualTo("permanent-id");
         assertThat(jwt.getExpiresAt()).isNull();
         assertThat(JwtService.isApiToken(jwt)).isTrue();
+    }
+
+    @Test
+    void verifiesTokensSignedWithPreviousKeysDuringRotation() {
+        JwtService oldIssuer = new JwtService(
+                Map.of(JwtService.keyId(KEY), KEY), JwtService.keyId(KEY), Duration.ofMinutes(5));
+        String oldToken = oldIssuer.issueAccess("alice").token();
+
+        // 轮换：新密钥负责签发，旧密钥仍在密钥环里用于校验
+        Map<String, SecretKey> ring = new LinkedHashMap<>();
+        ring.put(JwtService.keyId(OTHER_KEY), OTHER_KEY);
+        ring.put(JwtService.keyId(KEY), KEY);
+        JwtService rotated = new JwtService(ring, JwtService.keyId(OTHER_KEY), Duration.ofMinutes(5));
+
+        assertThat(rotated.decode(oldToken).getSubject()).isEqualTo("alice");
+        Jwt fresh = rotated.decode(rotated.issueAccess("alice").token());
+        assertThat(fresh.getHeaders()).containsEntry("kid", JwtService.keyId(OTHER_KEY));
+
+        // 旧密钥移出密钥环后，旧令牌不再被接受
+        JwtService onlyNew = new JwtService(
+                Map.of(JwtService.keyId(OTHER_KEY), OTHER_KEY), JwtService.keyId(OTHER_KEY),
+                Duration.ofMinutes(5));
+        assertThatThrownBy(() -> onlyNew.decode(oldToken)).isInstanceOf(JwtException.class);
     }
 
     @Test

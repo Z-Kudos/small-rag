@@ -217,9 +217,12 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 | `SMALL_RAG_USERNAME` | `admin` | Web console login name |
 | `SMALL_RAG_PASSWORD` | empty (a one-time random password is generated and logged) | Web console password; required in production |
 | `SMALL_RAG_JWT_SECRET` | empty (random key at startup) | JWT HMAC secret, at least 32 bytes; empty means tokens die on restart |
+| `SMALL_RAG_JWT_PREVIOUS_SECRETS` | empty | Old keys still accepted during rotation (comma separated); remove after the longest token lifetime |
 | `SMALL_RAG_ACCESS_TTL_SECONDS` | `900` (15 minutes) | Access-token lifetime; refreshed automatically with the refresh token |
 | `SMALL_RAG_REFRESH_TTL_SECONDS` | `2592000` (30 days) | Refresh-token lifetime (single use, revocable) |
 | `SMALL_RAG_TOKEN_STORE_FILE` | `./data/auth-tokens.json` (`/data/auth-tokens.json` in the image) | Refresh / permanent token registry (jti and metadata only) |
+| `SMALL_RAG_LOGIN_MAX_FAILURES` | `5` | Login failure threshold per client; `<= 0` disables |
+| `SMALL_RAG_LOGIN_WINDOW_SECONDS` | `900` | Login failure sliding window |
 | `SMALL_RAG_SOURCES_ENABLED` | `false` | Enable multi-directory Markdown import |
 | `SMALL_RAG_SOURCE_DIRS` | empty | Comma-separated container paths, supports `label=/path` |
 | `SMALL_RAG_SOURCE_HOST` | `./sources` | Only used by `compose.sources.yaml` |
@@ -327,7 +330,8 @@ Session history keeps the latest 10 turns per session and at most 100 sessions (
 The same image ships a Vue 3 console (open `http://localhost:18080/`); it needs one login account and has no permission model:
 
 - Login: `SMALL_RAG_USERNAME` / `SMALL_RAG_PASSWORD`. With an empty password a random one is generated at every startup and printed to the log; set it explicitly in production.
-- Tokens: login returns a short-lived access token (15 minutes by default) plus a refresh token (30 days, single use); the frontend renews automatically. The configuration page creates, lists and revokes non-expiring **permanent tokens** for long-lived MCP clients; the token value is shown only once.
+- Tokens: login returns a short-lived access token (15 minutes by default, kept in frontend memory only) plus a refresh token (30 days, single use, stored in an `HttpOnly`, `SameSite=Strict` cookie that JavaScript cannot read); a page reload renews it automatically. The configuration page creates, lists and revokes non-expiring **permanent tokens** for long-lived MCP clients; the token value is shown only once.
+- Hardening: keys rotate smoothly via `SMALL_RAG_JWT_PREVIOUS_SECRETS`, failed logins are rate limited per client (429), the SPA ships a strict CSP, and Markdown is sanitized with `DOMPurify`.
 - Chat: WebSocket streaming, automatically falling back to SSE when the connection fails; the transport can be pinned in the configuration page (`auto` / `websocket` / `sse`). Requires `CHAT_ENABLED=true`.
 - Wiki: browse archived documents and render their Markdown (`marked` + `DOMPurify` sanitizing).
 - Configuration: read-only view of model endpoints / model / dimension / chunking / retrieval settings, with an on-demand connectivity test; secrets are never shown.
@@ -384,7 +388,7 @@ Changing strategy or sizes changes `ChunkingSignature`, so archived documents ar
 mvn test
 ```
 
-Unit tests do not require Qdrant or model credentials; there are currently 1127 tests (including the web login flow end to end).
+Unit tests do not require Qdrant or model credentials; there are currently 1132 tests (including the web login flow end to end).
 
 - Container E2E (requires Docker / Podman): `mvn verify -Pcontainer-it`. Testcontainers starts a real Qdrant and covers ingestion, retrieval, idempotent upserts, and orphan cleanup.
 - The E2E image is digest-pinned by default (see `RagQdrantContainerIT`); override with `-Dsmallrag.qdrant.image=...` or `SMALL_RAG_QDRANT_IMAGE` (for example a locally cached `qdrant/qdrant:latest`).
