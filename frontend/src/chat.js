@@ -131,7 +131,7 @@ function streamSse(payload, handlers, token) {
         buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, '\n')
         let boundary
         while ((boundary = buffer.indexOf('\n\n')) >= 0) {
-          dispatchEvent(buffer.slice(0, boundary), handlers)
+          dispatchSse(buffer.slice(0, boundary), handlers)
           buffer = buffer.slice(boundary + 2)
         }
       }
@@ -144,7 +144,7 @@ function streamSse(payload, handlers, token) {
   return { close: () => controller.abort() }
 }
 
-function dispatchEvent(raw, handlers) {
+function dispatchSse(raw, handlers) {
   let event = 'message'
   const data = []
   for (const line of raw.split('\n')) {
