@@ -55,11 +55,12 @@ public final class ChunkingSignature {
      * →v0.0.6-r10（第九轮切分行为变更清单：task-7-report.md §2 共 14 项，含 Setext 下划线缩进、
      * 多行段落+下划线、惰性续行、单列表格、CRLF 围栏、块标量相对缩进、默认分隔符单一来源、
      * 宽字符区间与句首引号回挂）。
+     * →v0.0.7（版本同步，切分口径不变，升级触发一次全量重切）。
      * 版本号变化时旧归档会自动重切。
      *
      * <p>包级可见以便测试直接引用版本字面值，无需反射私有字段。
      */
-    static final String VERSION = "v0.0.6-r10";
+    static final String VERSION = "v0.0.7";
 
     private ChunkingSignature() {
     }

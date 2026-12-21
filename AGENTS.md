@@ -1,6 +1,6 @@
 # AGENTS.md — small-rag
 
-单模块 Spring Boot 服务 `small-rag`：通过 MCP（Streamable HTTP）暴露**纯文本 RAG** 能力；向量库可配置——默认 **Qdrant**，可切换为内置 **SQLite** 引擎（`VECTOR_STORE_TYPE`）。v0.0.4 起只支持单机单容器部署。当前开发版本：**v0.0.6**（CI/CD 与分类打标签、向量数据有效期、内存优化）。
+单模块 Spring Boot 服务 `small-rag`：通过 MCP（Streamable HTTP）暴露**纯文本 RAG** 能力；向量库可配置——默认 **Qdrant**，可切换为内置 **SQLite** 引擎（`VECTOR_STORE_TYPE`）。v0.0.4 起只支持单机单容器部署。当前开发版本：**v0.0.7**（规划中；v0.0.6 已于 2026-12-21 发布）。
 
 ## 版本基线（严格锁定）
 
@@ -12,7 +12,7 @@
 | Resilience4j | 2.4.0 |
 
 - **解析现状（2026-11 验证）**：Boot GA 未发布，实际使用 `4.2.0-RC1`，依赖 `https://repo.spring.io/milestone`（pom 已配置）。**禁止降级到 Boot 3.x 来"修复"解析失败**。
-- 项目版本 `0.0.6`；`ChunkingSignature` 签名版本与项目版本同步，同版本内算法变更追加修订后缀（当前 `v0.0.6-r10`）。
+- 项目版本 `0.0.7`；`ChunkingSignature` 签名版本与项目版本同步，同版本内算法变更追加修订后缀（当前 `v0.0.7`）。
 - **不引入 Spring Cloud**（Gateway / Config Server / Consul / CircuitBreaker 包装 / LoadBalancer 均无）。
 
 ## 依赖与构建
@@ -57,7 +57,7 @@
 - **Embedding 配置**：`EMBEDDING_API_KEY` / `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` 回退对应 `OPENAI_*`；`EMBEDDING_DIMENSION` 回退 `QDRANT_DIMENSION`，缺省 1536；base-url 必须含 `/v1` 路径段（启动时校验，`/v1beta`、`/v10` 不算，直接 fail-fast）；不支持 JVM 内 ONNX；HTTP 超时用 `EMBEDDING_CONNECT_TIMEOUT_MS` / `EMBEDDING_READ_TIMEOUT_MS`；切模型请走 `EMBEDDING_MODEL` 单一来源（SEMANTIC 切分签名据此判定重切）。
 - **Qdrant 约束**（仅 `VECTOR_STORE_TYPE=qdrant`）：gRPC 端口 `6334`；`Document` id 必须是 UUID；`doSimilaritySearch` 先 Embedding 再查库，空库用 `KnowledgeBaseProbe` 短路；集合初始化 fail-soft，维度不一致 fail-fast；gRPC deadline 用 `rag.qdrant.request-timeout-ms`；状态集合独立，不并入主集合。切换为 `sqlite` 时：数据与任务状态落到 `SQLITE_PATH`（默认 `/data/smallrag.sqlite`，WAL 模式）；纯 Java 余弦检索，规模建议 <5 万片段，更大请用 Qdrant；**同一 sqlite 文件禁止被多个容器实例共享**。
 - **MCP**：`McpSyncServerCustomizer` 是单例且已被 WebMVC 自动配置占用，不要自定义；instructions 走 `spring.ai.mcp.server.*`。
-- `application.yml` 必须：`protocol=STREAMABLE`、`name=small-rag`、`version=0.0.6`，MCP 端点 `/mcp`，payload 正文字段名共用 `RagService.CONTENT_FIELD`（"content"）。
+- `application.yml` 必须：`protocol=STREAMABLE`、`name=small-rag`、`version=0.0.7`，MCP 端点 `/mcp`，payload 正文字段名共用 `RagService.CONTENT_FIELD`（"content"）。
 
 ## 代码约束
 
@@ -88,21 +88,21 @@
 | `DEV-MEMORY.md` | 开发者 / AI | 当前有效状态、坑、待办 |
 | `AGENTS.md` | AI / 贡献者 | 硬约束、构建命令、代码规范、文档治理 |
 
-**版本绑定**：除 `docs/templates/` 外，`docs/` 下每份文档必须位于 `docs/v<version>/`，front matter 的 `version` 与目录一致。`docs/v0.0.3/` 已冻结（分布式版本说明），`docs/v0.0.4/`、`docs/v0.0.5/` 已冻结（已发布），当前开发文档在 `docs/v0.0.6/`。
+**版本绑定**：除 `docs/templates/` 外，`docs/` 下每份文档必须位于 `docs/v<version>/`，front matter 的 `version` 与目录一致。`docs/v0.0.3/` 已冻结（分布式版本说明），`docs/v0.0.4/`、`docs/v0.0.5/`、`docs/v0.0.6/` 已冻结（已发布），当前开发文档在 `docs/v0.0.7/`。
 
 ### 2. README 双语
 
 - `README.md` = 简体中文；`README.en.md` = English；第一行互相切换。
 - 两份章节、表格、命令、版本号、默认值、端口、链接必须对等。
 - 必须含：介绍、徽章、目录、版本矩阵、文档索引、快速开始、容器部署、配置、MCP 工具、客户端、切分、目录导入、测试、安全、贡献、许可证。
-- 设计细节放 `docs/v0.0.6/design/`，README 只写使用说明。
+- 设计细节放 `docs/v0.0.7/design/`，README 只写使用说明。
 
 ### 3. 目录与模板
 
 ```text
 docs/
 ├── templates/          # 唯一跨版本共享：模板与写作规范
-└── v0.0.6/
+└── v0.0.7/
     ├── plan.md
     ├── design/
     │   ├── architecture.md
@@ -121,7 +121,7 @@ docs/
 ---
 title: 一句话标题
 status: draft | review | approved | implementing | done | superseded
-version: 0.0.6
+version: 0.0.7
 updated: 2026-11-17
 owners: [zjk]
 template: docs/templates/<type>.md

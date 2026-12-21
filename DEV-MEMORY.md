@@ -14,17 +14,13 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 
 ## 1. 当前阶段
 
-- 版本：`0.0.6`（**开发中**；`ChunkingSignature = v0.0.6-r10`：在 r9 之上修正 Markdown 结构解析边界（Setext 下划线缩进、多行段落+下划线、引用/列表惰性续行、单列表格、CRLF 围栏、缩进引用/列表优先级）、recursive 默认分隔符单一来源、宽度表与句首引号回挂；切分口径有变，升级触发一次全量重切）。
-- 上一版：`v0.0.5`（已发布 2026-11-12，`main` tag `v0.0.5`，切片图谱与编辑管理，MCP 19 工具）；`v0.0.4`（多形态部署）；`v0.0.3`（已封存，`cloud-rag`）。
-- 主题：**CI/CD 与分类打标签、向量数据有效期、内存优化**——补齐双平台流水线与镜像分类标签、文档标签过滤检索、TTL 定时/手动清理、容器与运行时内存治理；MCP 19 → 23（可选 `rag_chat` 开启后 24）。
-- 规划：[`docs/v0.0.6/plan.md`](docs/v0.0.6/plan.md)；ADR：[`docs/v0.0.6/adr/0001-ci-tagging-and-retention.md`](docs/v0.0.6/adr/0001-ci-tagging-and-retention.md)。
-- 状态：**v0.0.6 开发中**；2026-12-20 新增 Web 控制台（Vue 3 前端 + 单用户登录 + WS/SSE 流式对话 + Wiki + 只读配置页），`mvn test` **1135** 单测全绿；2026-12-16 完成九轮全量审计与设计优化（`develop`）；端到端验证（container-it 3/3、JVM SQLite + mock embedding/chat 双轮冒烟 26/26：禁用轮 23 工具、启用轮 24 工具，r10 首启全量重切与任务快照恢复实测）；可选 Chat（`rag_chat`）已落地（开启后 tools/list 24，mock 端点冒烟通过）；v0.0.5 已发布并冻结（`main` + tag `v0.0.5`）。
-- 2026-12-16 第九轮设计优化（已完成）：188 个 Java 文件（92 主 + 96 测试）分 11 组全量精读（0 Critical / 5 Important / 114 Minor）；5 项 Important 全修、114 项 Minor 逐项处置，并完成精简/卫生批量与测试质量收口；签名升 `v0.0.6-r10` 并完成终验（T9：1101 单测、`clean package`、container-it 3/3、双轮冒烟 26/26；终验 Minor 修复波再 +4 用例，当前 1107 单测全绿），升级触发一次全量重切。详见 `docs/v0.0.6/design/design-optimization-9.md` 与 `.superpowers/sdd/plan-design-optimization-9/task-*-report.md`。
-- 历轮索引：第四至八轮同样在 `docs/v0.0.6/design/design-optimization-4..8.md` 收口（签名 r5–r9 各触发一次全量重切），不再在此复述。
-- 提交与推送：近期设计优化的提交仅在本地 `develop`（第九轮至本轮文档收口提交），**未 push**；基线 `c012524` 已推送 Gitee `origin/develop` 与 GitHub `github/develop`；**未打 tag / Release**（本次是 0.0.6 开发，不是发布）。
-- 会话归档：本次开发会话在文档收尾后归档；后续接续从本文件、`docs/v0.0.6/plan.md` 与 ADR-0001 入手。
-- 文档：`README.md`（简体中文）/ `README.en.md`（English）；设计/ADR 在 `docs/v0.0.6/`（当前开发）；`docs/v0.0.5/`、`docs/v0.0.4/`、`docs/v0.0.3/` 冻结。
-- **tag v0.0.4 改写说明**：旧 tag `v0.0.4` 指向 `e5c165c`（2026-11-10 发布），2026-11-11 删除并重打至包含 WP4 的 release main；旧发布内容仍保留在主线历史中（`git log` 可查），但已 clone 仓库的 tag 指针不会自动更新。
+- 版本：`0.0.7`（**规划中**，2026-12-21 从 v0.0.6 切换）；`ChunkingSignature = v0.0.7`（版本同步、切分口径不变；升级触发一次全量重切，归档自动兜底）。
+- 上一版：`v0.0.6`（已发布 2026-12-21，`main` tag `v0.0.6`）：CI/CD 与分类打标签、向量数据有效期、内存优化、Web 控制台（Vue 3 + JWT 认证、WS/SSE 流式对话、Wiki、配置页）。更早：`v0.0.5`（2026-11-12）。
+- 主题：**待定**；候选范围、验证矩阵与决策记录见 [`docs/v0.0.7/plan.md`](docs/v0.0.7/plan.md)。
+- 状态：v0.0.6 已发布并冻结（`docs/v0.0.6/` 不再修改）；v0.0.7 进入规划。`mvn test` **1135** 全绿、`mvn clean package` 通过（2026-12-21）；前端 `npm run lint && npm run format:check && npm test && npm run build` 通过。
+- 提交与推送：`feature/web-console` 经 `release/0.0.6` 合入 `main` 并打 tag `v0.0.6`，已推送 Gitee `origin` 与 GitHub `github`；`develop` 已同步。
+- 文档：`README.md`（简体中文）/ `README.en.md`（English）；当前开发文档在 `docs/v0.0.7/`，`docs/v0.0.6/` 及更早版本已冻结。
+- 历史：v0.0.6 的架构、审计与设计优化记录见 `docs/v0.0.6/` 与 `git log`，本文件不再复述。
 
 ## 2. 构建与验证
 

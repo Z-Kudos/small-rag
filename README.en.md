@@ -65,12 +65,12 @@ A **pure-text RAG retrieval** MCP service built on Spring AI: by default it only
 
 ## Documentation
 
-The documents below belong to **v0.0.6**; `docs/v0.0.5` and `docs/v0.0.4` are frozen as of their tag releases; `docs/v0.0.3` is preserved for the archived distributed edition.
+The current development documents belong to **v0.0.7**; `docs/v0.0.6`, `docs/v0.0.5` and `docs/v0.0.4` are frozen as of their tag releases; `docs/v0.0.3` is preserved for the archived distributed edition.
 
 | Document | Contents |
 | --- | --- |
 | [ROADMAP.md](ROADMAP.md) | Version goals and acceptance criteria |
-| [docs/v0.0.6/plan.md](docs/v0.0.6/plan.md) | v0.0.6 CI/CD, tags, retention and memory plan |
+| [docs/v0.0.7/plan.md](docs/v0.0.7/plan.md) | v0.0.7 plan (draft): theme TBD, carry-over verification and quality work |
 | [docs/v0.0.6/design/architecture.md](docs/v0.0.6/design/architecture.md) | Architecture, packages, key data flows |
 | [docs/v0.0.6/design/limitations.md](docs/v0.0.6/design/limitations.md) | Known limitations and risks |
 | [docs/v0.0.6/adr/0001-ci-tagging-and-retention.md](docs/v0.0.6/adr/0001-ci-tagging-and-retention.md) | CI/CD tag classification and TTL decision |

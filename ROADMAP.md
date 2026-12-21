@@ -4,12 +4,13 @@ status: done
 version: 0.0.6
 updated: 2026-12-21
 owners: [zjk]
-related: [docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-retention.md, DEV-MEMORY.md]
+related: [docs/v0.0.7/plan.md, docs/v0.0.6/plan.md, DEV-MEMORY.md]
 ---
 
-# ROADMAP — v0.0.6（CI/CD、分类打标签、有效期与内存优化）
+# ROADMAP
 
-> v0.0.6 已完成并发布（`main` tag `v0.0.6`，2026-12-21）；上一版 `v0.0.5`（切片图谱与编辑管理，19 工具）。签名 `v0.0.6-r10`、1135 单测全绿。
+> 当前开发版本 `0.0.7`（规划中，2026-12-21 从 v0.0.6 切换）；上一版 `v0.0.6` 已发布（`main` tag `v0.0.6`）。签名 `v0.0.7`、1135 单测全绿。
+> v0.0.7 的主题待定，候选范围见 [`docs/v0.0.7/plan.md`](docs/v0.0.7/plan.md)。
 > 工作包与验收细节见 [`docs/v0.0.6/plan.md`](docs/v0.0.6/plan.md)。
 
 ## 1. 版本目标
@@ -21,9 +22,9 @@ related: [docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-retention.md,
 - 无 Spring Cloud / Gateway / Config Server / Consul / Redis / Redisson。
 - 保留 MCP、Qdrant、4 种切分、Parent-Child、目录导入、异步重建/看门狗、归档。
 
-## 1.0 v0.0.6 版本目标与验收（开发中）
+## 1.0 v0.0.6 版本目标与验收（已发布）
 
-- 主题：**CI/CD 与分类打标签、向量数据有效期、内存优化**。
+- 主题：**CI/CD 与分类打标签、向量数据有效期、内存优化**（另含 Web 控制台与 JWT 认证）。
 - 目标（全部可验证）：
   1. GitHub Actions 四个工作流（CI / 镜像发布 / Release / 自动打标签）与 Gitee Go 两个流水线可用；镜像按分支/标签分类打 tag；PR/Issue 自动分类打标签。
   2. RAG 文档支持 `tags` / `category` 元数据，`rag_search` / `rag_query` 可按标签过滤；新增 `rag_set_tags` / `rag_list_tags`，MCP 工具 19 → 23。
@@ -84,6 +85,8 @@ related: [docs/v0.0.6/plan.md, docs/v0.0.6/adr/0001-ci-tagging-and-retention.md,
 - 配置中心与服务发现。
 
 ## 6. 后续
+
+- v0.0.7（2026-12-21 起，规划中）：主题待定；先收口 v0.0.6 遗留验证（CI 平台实测、all-in-one 镜像与四形态容器、前端传输层测试）。见 [`docs/v0.0.7/plan.md`](docs/v0.0.7/plan.md)。
 
 - v0.0.6（2026-11-17）：补齐 Gitee Go / GitHub Actions CI/CD 与分类打标签、文档分类标签与过滤检索、向量数据 TTL（定时 + MCP 手动）、容器/JVM/llama.cpp/Qdrant 内存优化；MCP 工具 19 → 23。
 - 需要多副本时使用封存项目 `~/Projects/cloud-rag`。

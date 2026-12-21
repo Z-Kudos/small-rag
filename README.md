@@ -65,12 +65,12 @@
 
 ## 文档
 
-以下为当前版本 **v0.0.6** 的文档；`docs/v0.0.5`、`docs/v0.0.4` 已随 tag 发布并冻结，`docs/v0.0.3` 保留为已封存的分布式版本说明。
+当前开发文档属于 **v0.0.7**；`docs/v0.0.6`、`docs/v0.0.5`、`docs/v0.0.4` 已随 tag 发布并冻结，`docs/v0.0.3` 保留为已封存的分布式版本说明。
 
 | 文档 | 内容 |
 | --- | --- |
 | [ROADMAP.md](ROADMAP.md) | 版本目标与验收标准 |
-| [docs/v0.0.6/plan.md](docs/v0.0.6/plan.md) | v0.0.6 CI/CD、分类标签、有效期与内存优化规划 |
+| [docs/v0.0.7/plan.md](docs/v0.0.7/plan.md) | v0.0.7 规划（草案）：主题待定、遗留验证与质量收尾 |
 | [docs/v0.0.6/design/architecture.md](docs/v0.0.6/design/architecture.md) | 架构、包结构、关键数据流 |
 | [docs/v0.0.6/design/limitations.md](docs/v0.0.6/design/limitations.md) | 已知限制与风险 |
 | [docs/v0.0.6/adr/0001-ci-tagging-and-retention.md](docs/v0.0.6/adr/0001-ci-tagging-and-retention.md) | CI/CD 分类打标签与 TTL 决策 |
