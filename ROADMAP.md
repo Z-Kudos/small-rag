@@ -86,7 +86,7 @@ related: [docs/v0.0.7/plan.md, docs/v0.0.6/plan.md, DEV-MEMORY.md]
 
 ## 6. 后续
 
-- v0.0.7（2026-12-21 起，规划中）：主题待定；先收口 v0.0.6 遗留验证（CI 平台实测、all-in-one 镜像与四形态容器、前端传输层测试）。见 [`docs/v0.0.7/plan.md`](docs/v0.0.7/plan.md)。
+- v0.0.7（2026-12-21 起，开发中）：主题**代码修复与优化精简**；同时收口 v0.0.6 遗留验证（CI 平台实测、all-in-one 镜像与四形态容器、前端传输层测试）。见 [`docs/v0.0.7/plan.md`](docs/v0.0.7/plan.md)。
 
 - v0.0.6（2026-11-17）：补齐 Gitee Go / GitHub Actions CI/CD 与分类打标签、文档分类标签与过滤检索、向量数据 TTL（定时 + MCP 手动）、容器/JVM/llama.cpp/Qdrant 内存优化；MCP 工具 19 → 23。
 - 需要多副本时使用封存项目 `~/Projects/cloud-rag`。

@@ -16,7 +16,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 
 - 版本：`0.0.7`（**规划中**，2026-12-21 从 v0.0.6 切换）；`ChunkingSignature = v0.0.7`（版本同步、切分口径不变；升级触发一次全量重切，归档自动兜底）。
 - 上一版：`v0.0.6`（已发布 2026-12-21，`main` tag `v0.0.6`）：CI/CD 与分类打标签、向量数据有效期、内存优化、Web 控制台（Vue 3 + JWT 认证、WS/SSE 流式对话、Wiki、配置页）。更早：`v0.0.5`（2026-11-12）。
-- 主题：**待定**；候选范围、验证矩阵与决策记录见 [`docs/v0.0.7/plan.md`](docs/v0.0.7/plan.md)。
+- 主题：**代码修复与优化精简**（修缺陷、删冗余、收敛重复实现与配置，保持对外行为）；范围、验证矩阵与决策记录见 [`docs/v0.0.7/plan.md`](docs/v0.0.7/plan.md)。
 - 状态：v0.0.6 已发布并冻结（`docs/v0.0.6/` 不再修改）；v0.0.7 进入规划。`mvn test` **1135** 全绿、`mvn clean package` 通过（2026-12-21）；前端 `npm run lint && npm run format:check && npm test && npm run build` 通过。
 - 提交与推送：`feature/web-console` 经 `release/0.0.6` 合入 `main` 并打 tag `v0.0.6`，已推送 Gitee `origin` 与 GitHub `github`；`develop` 已同步。
 - 文档：`README.md`（简体中文）/ `README.en.md`（English）；当前开发文档在 `docs/v0.0.7/`，`docs/v0.0.6/` 及更早版本已冻结。

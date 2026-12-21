@@ -1,6 +1,6 @@
 # AGENTS.md — small-rag
 
-单模块 Spring Boot 服务 `small-rag`：通过 MCP（Streamable HTTP）暴露**纯文本 RAG** 能力；向量库可配置——默认 **Qdrant**，可切换为内置 **SQLite** 引擎（`VECTOR_STORE_TYPE`）。v0.0.4 起只支持单机单容器部署。当前开发版本：**v0.0.7**（规划中；v0.0.6 已于 2026-12-21 发布）。
+单模块 Spring Boot 服务 `small-rag`：通过 MCP（Streamable HTTP）暴露**纯文本 RAG** 能力；向量库可配置——默认 **Qdrant**，可切换为内置 **SQLite** 引擎（`VECTOR_STORE_TYPE`）。v0.0.4 起只支持单机单容器部署。当前开发版本：**v0.0.7**（代码修复与优化精简；v0.0.6 已于 2026-12-21 发布）。
 
 ## 版本基线（严格锁定）
 
