@@ -99,6 +99,42 @@ jobs:
         working-directory: frontend
         run: npm run build
 
+  lite-image:
+    name: Lite image build & smoke
+    runs-on: ubuntu-latest
+    needs: metadata
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build lite image (application only)
+        run: docker build --target lite -t small-rag:ci-lite .
+      - name: Start container
+        run: |
+          docker run -d --name small-rag-lite -p 18080:18080 \
+            -e SMALL_RAG_PASSWORD=ci-pass \
+            -e VECTOR_STORE_TYPE=sqlite \
+            -e SQLITE_PATH=/data/smallrag.sqlite \
+            -e SMALL_RAG_ARCHIVE_DIR=/data/documents \
+            -e SMALL_RAG_TOKEN_STORE_FILE=/data/auth-tokens.json \
+            small-rag:ci-lite
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:18080/actuator/health >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:18080/actuator/health
+          curl -fsS http://127.0.0.1:18080/ | grep -q '<div id="app">'
+          curl -fsS -H 'Content-Type: application/json' \
+            -d '{"username":"admin","password":"ci-pass"}' \
+            http://127.0.0.1:18080/api/auth/login | grep -q accessToken
+      - name: Logs
+        if: failure()
+        run: docker logs small-rag-lite
+      - name: Cleanup
+        if: always()
+        run: docker rm -f small-rag-lite || true
+
   container-it:
     name: Qdrant container E2E
     runs-on: ubuntu-latest

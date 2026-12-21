@@ -83,7 +83,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 
 ### 4.8 CI/CD 与内存优化（v0.0.6 增量）
 
-- GitHub Actions：`.github/workflows/ci.yml`（版本/环境/镜像标签分类 + 单测 + Testcontainers E2E）、`publish-image.yml`（GHCR 分类打标签）、`release.yml`（tag 校验 + GitHub Release）、`auto-label.yml`（PR 路径 + Conventional Commit / Issue 关键词打标签，配置 `.github/labeler.yml`）。
+- GitHub Actions：`.github/workflows/ci.yml`（版本/环境/镜像标签分类 + 单测 + 前端 lint/format/test/build + lite 镜像构建与容器冒烟 + Testcontainers E2E）、`publish-image.yml`（GHCR 分类打标签）、`release.yml`（tag 校验 + GitHub Release）、`auto-label.yml`（PR 路径 + Conventional Commit / Issue 关键词打标签，配置 `.github/labeler.yml`）。
 - Gitee Go：`.workflow/CIPipeline.yml`、`.workflow/LabelPipeline.yml`（Gitee 路径是 `.workflow/` 而非 `.gitee/workflows/`；JDK 25 通过 `maven:3.9-eclipse-temurin-25` 容器构建，因 Gitee build@maven 最高 JDK 17）。PR/Issue 打标签另见 `scripts/gitee-webhook-labeler.py`。
 - 镜像分类：develop→`*-SNAPSHOT` / `dev-<sha>`，release/*→`*-rc.<build>`，main→`<version>`，tag `vX.Y.Z`→`<version>`+`v<version>`+`latest`（GitHub/Gitee 一致；提取项目版本必须锚定 `small-rag` artifactId，`grep -m1 '<version>'` 会命中父 POM）。
 - 内存优化：容器 `MEM_LIMIT=4g`；JVM 显式 `-Xmx1024m` + metaspace/direct/stack 上限（替代 `MaxRAMPercentage=75`）；llama.cpp ctx 8192→4096 + q8 KV Cache + 2 线程；Qdrant 常驻内存 60% 与各线程数上限；SQLite `cache_size=-4000` / `mmap_size=0`；`ChunkCatalog.findByPointId` 定向查询替代全库扫描；snippet 先截断再归一化。
