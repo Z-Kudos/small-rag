@@ -56,6 +56,24 @@ spring:
           向量数据有效期：RAG_RETENTION_* 配置定时清理（默认关闭）；rag_cleanup_expired 默认预演，真删需 dryRun=false 且 confirm=true；rag_retention_status 查询配置与上次清理结果。
 
 rag:
+  # Web 控制台：单用户 JWT 认证（Spring Security，无状态，无权限模型）
+  web:
+    username: ${SMALL_RAG_USERNAME:admin}
+    # 空白时启动生成本次运行的一次性随机密码并打印日志；生产必须显式设置
+    password: ${SMALL_RAG_PASSWORD:}
+    # JWT HMAC 密钥（至少 32 字节）；空白时启动生成随机密钥，重启后旧令牌失效
+    jwt-secret: ${SMALL_RAG_JWT_SECRET:}
+    # 轮换期间仍接受校验的旧密钥（逗号分隔，至少 32 字节）
+    jwt-previous-secrets: ${SMALL_RAG_JWT_PREVIOUS_SECRETS:}
+    # 访问令牌有效期（秒），默认 15 分钟；过期后用刷新令牌续期
+    access-ttl-seconds: ${SMALL_RAG_ACCESS_TTL_SECONDS:900}
+    # 刷新令牌有效期（秒），默认 30 天；一次一换，可撤销
+    refresh-ttl-seconds: ${SMALL_RAG_REFRESH_TTL_SECONDS:2592000}
+    # 刷新令牌 / 永久令牌登记表（只存 jti 与元数据，不存令牌原文）
+    token-store-file: ${SMALL_RAG_TOKEN_STORE_FILE:./data/auth-tokens.json}
+    # 登录失败限速：窗口内失败次数超过阈值后返回 429；<= 0 关闭
+    login-max-failures: ${SMALL_RAG_LOGIN_MAX_FAILURES:5}
+    login-window-seconds: ${SMALL_RAG_LOGIN_WINDOW_SECONDS:900}
   # 原始文档归档目录：自动重切的原文来源；目录不可写时降级为只入库
   archive-dir: ${SMALL_RAG_ARCHIVE_DIR:./data/documents}
   # 多目录 Markdown 自动导入：逗号分隔，支持 label=/path；enabled=true 才生效

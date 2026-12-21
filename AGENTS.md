@@ -18,11 +18,11 @@
 ## 依赖与构建
 
 - `pom.xml` 是单模块 `spring-boot-starter-parent` 项目；`spring-ai-bom` 以 `import` 引入。
-- Starter 清单：`spring-ai-starter-mcp-server-webmvc`、`spring-ai-starter-model-openai`（**不存在 `spring-ai-starter-model-embedding`**）、`spring-ai-starter-vector-store-qdrant`、`spring-boot-starter-web`、`spring-boot-starter-actuator`（仅 `/actuator/health`）、`resilience4j-circuitbreaker`、`lombok`（optional）、`org.xerial:sqlite-jdbc` 3.50.3.0（SQLite 后端运行必需）。
+- Starter 清单：`spring-ai-starter-mcp-server-webmvc`、`spring-ai-starter-model-openai`（**不存在 `spring-ai-starter-model-embedding`**）、`spring-ai-starter-vector-store-qdrant`、`spring-boot-starter-web`、`spring-boot-starter-security`（Web 控制台单用户登录）、`spring-boot-starter-websocket`（流式对话）、`spring-boot-starter-actuator`（仅 `/actuator/health`）、`resilience4j-circuitbreaker`、`lombok`（optional）、`org.xerial:sqlite-jdbc` 3.50.3.0（SQLite 后端运行必需）。
 - **不要**同时引入 STDIO 的 `spring-ai-starter-mcp-server` 与 webmvc starter——自动配置冲突。只用 webmvc，`protocol=STREAMABLE`。
 - **不要**引入 Redis / Redisson / Consul / Gateway / Config Server；单实例互斥使用进程内锁。
 - **JDK 23+ 默认不自动发现注解处理器**：必须 `<maven.compiler.proc>full</maven.compiler.proc>`，否则 Lombok "找不到符号"。
-- 本机构建：`JAVA_HOME=/opt/jdk/jdk25 mvn clean package`；单测 `mvn test`；容器 E2E `mvn verify -Pcontainer-it`。
+- 本机构建：`JAVA_HOME=/opt/jdk/jdk25 mvn clean package`；单测 `mvn test`；容器 E2E `mvn verify -Pcontainer-it`。前端：`cd frontend && npm ci && npm run lint && npm run format:check && npm test && npm run build`（ESLint + Prettier；产物写入 `src/main/resources/static`，已 gitignore；Dockerfile 用 Node 阶段构建）。
 - **依赖源**：`pom.xml` 的 `<repositories>` 首位是 `aliyun-public`、其后是 `spring-milestones`；`<pluginRepositories>` 仅 `aliyun-public`（插件构件均在中央仓）；容器构建额外用 `docker/maven-settings.xml`（`mirrorOf=*,!spring-milestones`）。
 
 ## 容器化
@@ -48,6 +48,9 @@
 - `rag/sources`：`SourceSyncService` 扫描 `rag.sources.directories`（逗号分隔，支持 `label=/path`），扫描与 watcher 分别拆到 `SourceScanner` / `SourceWatcher`；文档 id 由稳定 label + 相对路径确定性生成；先比 `mtime + size`，再比 SHA-256；触发：启动、定时、watcher、MCP `rag_sync_sources(force)`；`max-file-bytes` / `max-files-per-scan` 限流；`delete-missing` 只删除当前仍配置且本轮成功扫描的根目录下消失文件，`delete-orphan-roots` 清理已移除 label（默认关闭）；手动 `rag_delete` 留下墓碑，`force` 不复活墓碑。**单实例直接扫描，无 leader 选举**。
 - `rag/chunking`：`ChunkingService` 分发 `fixed`/`recursive`/`semantic`/`parent-child`（默认）；`ChunkingSettings` 是有效配置/默认分隔符/窗口的解析层（`ChunkingService` 与 `ChunkingSignature` 共用）；`MarkdownChunker` 是 semantic 与 parent-child 共用的内部结构引擎；`SemanticTextChunker` 做超长文本句子级回落；长度单位是全宽字符当量（`TextWeights`：CJK=1、拉丁=0.25）；`ChunkingSignature` 只含影响切分结果的配置。
 - `rag/archive`：`DocumentArchive` 按 `doc_id` 归档原文，是启动重切与全文重建的唯一来源；`.archive/index.json` 摘要索引供 `rag_list`、启动重切、全文重建使用；归档不可写时降级关闭自动重切。
+- `web`：Spring MVC REST + WebSocket 控制台：`/api/auth/*`（JWT 登录/刷新/当前用户/登出/永久令牌管理）、`/api/chat` 与 `/api/chat/stream`（SSE）、`/ws/chat`（WebSocket）、`/api/wiki/*`、`/api/config`（只读 + 连通性测试）。`SecurityConfig` 是单用户 JWT 认证（**无权限模型**）：`JwtService` 用 HMAC-SHA256 签发/校验 access / refresh / permanent 三类令牌（`typ` 声明区分），`TokenRegistry` 只登记 jti 与元数据（不存令牌原文），`JwtAuthenticationFilter` 解析 Bearer 令牌（仅 WS 握手接受 `access_token` 查询参数），无会话状态，未认证请求返回 401 JSON + `WWW-Authenticate: Bearer`；`ChatStreamCodec` 统一 JSON 与脱敏错误；`WebMvcConfig` 把 SPA 路由转发到 `index.html`。
+- `rag/wiki`：`WikiService` 以归档为唯一数据源（分页目录、页面详情、元数据过滤）。
+- `frontend/`：Vue 3 + Vite + vue-router（无 UI 组件库、无 Pinia）；Markdown 用 `marked` 渲染 + `DOMPurify` 清洗，不自行实现渲染引擎；构建产物由后端同源提供。
 - `config`：`QdrantConfig`（qdrant 后端）、`QdrantCollectionManager`（集合 ensure、维度校验、payload 索引、失败后台每 30s 重试）、`SqliteVectorStoreConfig`（sqlite 后端）、`CommonRagConfig`、`McpServerConfig`、`EmbeddingConfig`（OpenAI SDK/OkHttp 超时）、`ChatConfig`（可选 Chat 模型，仅 `rag.chat.enabled=true`）、`RagProperties`、`QdrantProperties`、`OpenAiEndpoint`（`/v1` 路径段判定）。
 - **默认只用向量模型**：`spring.ai.model.chat=none`，不加自动装配的 Chat 模型；可选 `rag_chat` 仅在 `CHAT_ENABLED=true` 且 `CHAT_BASE_URL` / `CHAT_API_KEY` / `CHAT_MODEL` 三项齐备时由 `ChatConfig` 显式构建独立 `ChatModel`，**绝不回退**到 Embedding 端点或密钥；开启但缺项启动 fail-fast（错误列出缺失的 env 名，不含密钥）。
 - **Chat 配置**：`CHAT_ENABLED`（默认 false）、`CHAT_BASE_URL`、`CHAT_API_KEY`（仅 env 注入）、`CHAT_MODEL`、`CHAT_TEMPERATURE`（默认 0.3）；会话历史持久化到 `<archive-dir>/.chat/sessions.json`（归档不可用时仅内存、重启即失），端点独立于 Embedding。
@@ -58,10 +61,14 @@
 
 ## 代码约束
 
-- 测试：默认 `mvn test`（当前基线 1107 个测试）不依赖外部服务；容器化 E2E 用 `mvn verify -Pcontainer-it`（Testcontainers + 真实 Qdrant，需 Docker/Podman）；CI 见 `.github/workflows/ci.yml`。
+- 测试：默认 `mvn test`（当前基线 1135 个测试）不依赖外部服务；容器化 E2E 用 `mvn verify -Pcontainer-it`（Testcontainers + 真实 Qdrant，需 Docker/Podman）；CI 见 `.github/workflows/ci.yml`。
 - Lombok：DTO 用 `@Data`/`@Builder`/`@NoArgsConstructor`/`@AllArgsConstructor`，Service 用 `@RequiredArgsConstructor` 构造注入（禁 `@Autowired` 字段注入），日志 `@Slf4j`。
 - **Spring Boot 4 已迁移 Jackson 3**：import 一律 `tools.jackson.*`，`com.fasterxml.jackson.*` 编译失败。
 - 暂不开启 AOT/Native Image。
+
+- **Web 安全**：单用户 JWT 认证（`SMALL_RAG_USERNAME` / `SMALL_RAG_PASSWORD`，密码留空时启动生成随机密码并打印日志；`SMALL_RAG_JWT_SECRET` 至少 32 字节，留空则启动随机生成；`SMALL_RAG_ACCESS_TTL_SECONDS` / `SMALL_RAG_REFRESH_TTL_SECONDS` / `SMALL_RAG_TOKEN_STORE_FILE` 控制令牌生命周期与登记表；`SMALL_RAG_JWT_PREVIOUS_SECRETS` 支持平滑轮换；`SMALL_RAG_LOGIN_MAX_FAILURES` / `SMALL_RAG_LOGIN_WINDOW_SECONDS` 控制登录限速）。`/api/**`、`/ws/**` 与 `/mcp` 都校验同一枚 Bearer 令牌；refresh 令牌只能用于 `/api/auth/refresh`；永久令牌每次请求都查登记表以支持即时撤销；无会话状态，故关闭 CSRF（唯一的 Cookie 是 refresh 令牌，SameSite=Strict 且 Path 限于 /api/auth）。API 响应绝不返回密钥或令牌原文（新建永久令牌除外，仅一次）。
+- **流式对话**：`ChatService.stream` 返回冷 `Flux`，只在正常完成时写会话历史；`WebSocketSession` 非线程安全，发送必须同步；SSE 与 WebSocket 共用 `ChatStreamCodec` 的错误收敛与脱敏。
+- **令牌存储边界**：access 令牌只在前端内存；refresh 令牌只在 HttpOnly + SameSite=Strict Cookie（Path=/api/auth）；永久令牌由客户端持有。不要为了“方便”把 refresh 令牌返回给 JavaScript。前端 Markdown 必须经 `renderMarkdown`（marked + DOMPurify），`v-html` 只允许在 `MarkdownView` 一处（ESLint `vue/no-v-html` 为 error），且保持 CSP `script-src 'self'`。
 
 ## Git 与文档
 
