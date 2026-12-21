@@ -23,6 +23,7 @@ async function signOut() {
       <nav class="nav">
         <RouterLink to="/chat">对话</RouterLink>
         <RouterLink to="/wiki">Wiki</RouterLink>
+        <RouterLink to="/chunks">切片</RouterLink>
         <RouterLink to="/config">配置</RouterLink>
       </nav>
       <div class="who">

@@ -92,7 +92,7 @@ cd frontend && npm ci && npm run build && cd ..
 
 # 4. Build and run
 mvn clean package -DskipTests
-SMALL_RAG_PASSWORD=change-me java -jar target/small-rag-0.0.6.jar
+SMALL_RAG_PASSWORD=change-me java -jar target/small-rag-0.0.7.jar
 ```
 
 MCP endpoint: `http://localhost:18080/mcp`; web console: `http://localhost:18080/` (log in with `SMALL_RAG_USERNAME` / `SMALL_RAG_PASSWORD`).
@@ -120,11 +120,27 @@ On first start `start-llama.sh` downloads the default model from ModelScope (abo
 Build / run directly:
 
 ```bash
-docker build -t small-rag:0.0.6 .
-docker run -d --name small-rag -p 18080:18080 -v small_rag_data:/data small-rag:0.0.6
+docker build -t small-rag:0.0.7 .
+docker run -d --name small-rag -p 18080:18080 -v small_rag_data:/data small-rag:0.0.7
 ```
 
 Use `.env` to override `MAVEN_IMAGE` / `QDRANT_IMAGE` / `JRE_IMAGE` for regional mirrors; `LLAMA_CPP_TAG` defaults to `v0.9.0`. Bind-mounted directories must be writable by container UID `10001`.
+
+### Lite image (application only)
+
+Without Qdrant and llama.cpp, for remote Qdrant / Embedding or the SQLite backend:
+
+```bash
+docker build --target lite -t small-rag:0.0.7-lite .   # or make build-lite
+docker run -d --name small-rag-lite -p 18080:18080 -v small_rag_data:/data \
+  -e SMALL_RAG_PASSWORD=change-me \
+  -e VECTOR_STORE_TYPE=sqlite -e SQLITE_PATH=/data/smallrag.sqlite \
+  -e EMBEDDING_BASE_URL=https://your-embedding/v1 -e EMBEDDING_API_KEY=sk-... \
+  -e EMBEDDING_MODEL=your-model -e EMBEDDING_DIMENSION=1024 \
+  small-rag:0.0.7-lite
+```
+
+The vector store still defaults to Qdrant: point it at an external instance with `-e QDRANT_HOST=... -e QDRANT_PORT=6334`, and Embedding at a reachable OpenAI-compatible endpoint. All state (archive, SQLite, token registry) lives under the mounted `/data`.
 
 ## Deployment shapes
 
@@ -147,10 +163,10 @@ docker run -d --name small-rag -p 18080:18080 -v small_rag_data:/data \
   -e EMBEDDING_BASE_URL=https://your-embedding/v1 \
   -e EMBEDDING_API_KEY=sk-... -e EMBEDDING_MODEL=qwen3-embedding-0.6b \
   -e EMBEDDING_DIMENSION=1024 -e SMALL_RAG_ENSURE_EMBEDDING_MODEL=false \
-  small-rag:0.0.6
+  small-rag:0.0.7
 
 # Shape 2: local Qdrant + local llama (default, equivalent to no -e flags)
-docker run -d --name small-rag -p 18080:18080 -v small_rag_data:/data small-rag:0.0.6
+docker run -d --name small-rag -p 18080:18080 -v small_rag_data:/data small-rag:0.0.7
 
 # Shape 3: SQLite + remote Embedding
 docker run -d --name small-rag -p 18080:18080 -v small_rag_data:/data \
@@ -158,12 +174,12 @@ docker run -d --name small-rag -p 18080:18080 -v small_rag_data:/data \
   -e EMBEDDING_BASE_URL=https://your-embedding/v1 \
   -e EMBEDDING_API_KEY=sk-... -e EMBEDDING_MODEL=qwen3-embedding-0.6b \
   -e EMBEDDING_DIMENSION=1024 -e SMALL_RAG_ENSURE_EMBEDDING_MODEL=false \
-  small-rag:0.0.6
+  small-rag:0.0.7
 
 # Shape 4: SQLite + local llama
 docker run -d --name small-rag -p 18080:18080 -v small_rag_data:/data \
   -e VECTOR_STORE_TYPE=sqlite -e QDRANT_ENABLED=false \
-  small-rag:0.0.6
+  small-rag:0.0.7
 ```
 
 SQLite notes: what the file holds is described under `SQLITE_PATH` in [Configuration](#configuration); **never share this file across multiple container instances**; when changing embedding models, update `EMBEDDING_DIMENSION` to match — a mismatch blocks startup, and switching models requires deleting the file and re-ingesting.
@@ -179,7 +195,7 @@ docker run -d --name small-rag -p 18080:18080 \
   -v /host/wiki:/data/sources/wiki:ro \
   -e SMALL_RAG_SOURCES_ENABLED=true \
   -e SMALL_RAG_SOURCE_DIRS='notes=/data/sources/notes,wiki=/data/sources/wiki' \
-  small-rag:0.0.6
+  small-rag:0.0.7
 ```
 
 Compose users can use the optional `compose.sources.yaml`:
@@ -334,6 +350,7 @@ The same image ships a Vue 3 console (open `http://localhost:18080/`); it needs 
 - Hardening: keys rotate smoothly via `SMALL_RAG_JWT_PREVIOUS_SECRETS`, failed logins are rate limited per client (429), the SPA ships a strict CSP, and Markdown is sanitized with `DOMPurify`.
 - Chat: WebSocket streaming, automatically falling back to SSE when the connection fails; the transport can be pinned in the configuration page (`auto` / `websocket` / `sse`). Requires `CHAT_ENABLED=true`.
 - Wiki: browse archived documents and render their Markdown (`marked` + `DOMPurify` sanitizing).
+- Chunks: browse a document's chunks (parent/child, index, heading path), inspect the text and edit or delete one; edits are written back to the archive and the document is re-chunked, with `expectedText` guarding against stale overwrites.
 - Configuration: read-only view of model endpoints / model / dimension / chunking / retrieval settings, with an on-demand connectivity test; secrets are never shown.
 - `/mcp` accepts the same JWT as the web API: MCP clients send `Authorization: Bearer <token>` (obtain it from `/api/auth/login`).
 - Development: `cd frontend && npm run dev` (Vite proxies `/api`, `/ws`, `/mcp` to 18080); `npm run build` writes to `src/main/resources/static`, served by the backend on the same origin.
@@ -388,7 +405,7 @@ Changing strategy or sizes changes `ChunkingSignature`, so archived documents ar
 mvn test
 ```
 
-Unit tests do not require Qdrant or model credentials; there are currently 1135 tests (including the web login flow end to end).
+Unit tests do not require Qdrant or model credentials; there are currently 1139 tests (including the web login flow end to end).
 
 - Container E2E (requires Docker / Podman): `mvn verify -Pcontainer-it`. Testcontainers starts a real Qdrant and covers ingestion, retrieval, idempotent upserts, and orphan cleanup.
 - The E2E image is digest-pinned by default (see `RagQdrantContainerIT`); override with `-Dsmallrag.qdrant.image=...` or `SMALL_RAG_QDRANT_IMAGE` (for example a locally cached `qdrant/qdrant:latest`).

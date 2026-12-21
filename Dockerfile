@@ -6,18 +6,21 @@ ARG MAVEN_IMAGE=docker.io/library/maven:3.9-eclipse-temurin-25
 # 钉版镜像的唯一来源：docker/qdrant-image.txt（PinnedQdrantImageTest 防漂移）
 ARG QDRANT_IMAGE=docker.io/qdrant/qdrant@sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649
 ARG JRE_IMAGE=docker.io/library/eclipse-temurin:25-jre
+# 前端构建镜像（国内可换成镜像站）
+ARG NODE_IMAGE=docker.io/library/node:22-alpine
 # llama.cpp 源码版本（GitHub tag）；源码包优先直连 GitHub，代理仅作回退
 ARG LLAMA_CPP_TAG=v0.9.0
 
 # ---------- 构建前端 ----------
 # Vue 3 + Vite 构建产物拷入 Spring Boot 静态资源目录，与后端同源提供。
-FROM docker.io/library/node:22-alpine AS web
+FROM ${NODE_IMAGE} AS web
 
 WORKDIR /web
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
-RUN npm run build
+# 容器内把产物留在本阶段（vite.config.js 默认输出到 ../src/main/resources/static）
+RUN npm run build -- --outDir dist
 
 # ---------- 构建应用 ----------
 FROM ${MAVEN_IMAGE} AS build
@@ -63,6 +66,34 @@ RUN cmake -S /src -B /build \
 
 # ---------- JRE ----------
 FROM ${JRE_IMAGE} AS jre
+
+# ---------- lite 运行时 ----------
+# 只有应用：适合远程 Qdrant / 远程 Embedding（或 SQLite），不含 Qdrant 与 llama.cpp。
+# 构建：docker build --target lite -t small-rag:lite .
+# 本阶段必须放在 all-in-one 之前：Dockerfile 默认目标是最后一个阶段。
+FROM ${JRE_IMAGE} AS lite
+
+RUN groupadd --gid 10001 app \
+    && useradd --uid 10001 --gid 10001 --create-home --home-dir /app app \
+    && mkdir -p /data \
+    && chown -R app:app /data /app
+
+WORKDIR /app
+COPY --from=build --chown=app:app /workspace/target/small-rag-*.jar /app/app.jar
+
+# 没有 Qdrant / llama.cpp 进程，JVM 上限可以比 all-in-one 更低
+ENV JAVA_OPTS="-Xmx512m -XX:MaxMetaspaceSize=192m -XX:MaxDirectMemorySize=128m -Xss512k -XX:+ExitOnOutOfMemoryError" \
+    SMALL_RAG_ARCHIVE_DIR="/data/documents" \
+    SMALL_RAG_TOKEN_STORE_FILE="/data/auth-tokens.json"
+
+USER app
+
+EXPOSE 18080
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=120s --retries=3 \
+    CMD bash -c 'exec 3<>/dev/tcp/127.0.0.1/18080' || exit 1
+
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]
 
 # ---------- 单容器运行时 ----------
 # 以 Qdrant 官方镜像为基础（debian:13-slim）：自带 qdrant 二进制、配置与 Debian 运行时。

@@ -2,14 +2,19 @@
 # Podman: make COMPOSE="podman compose" up
 COMPOSE ?= docker compose
 SERVICE ?= small-rag
+APP_IMAGE_TAG ?= 0.0.6
 
-.PHONY: build up up-sources down logs ps pull-model
+.PHONY: build build-lite up up-sources down logs ps pull-model
 
 # GGUF 模型下载（与容器启动时 start-llama.sh 的逻辑一致，支持断点续传）
 MODEL_URL ?= https://modelscope.cn/models/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/master/Qwen3-Embedding-0.6B-Q8_0.gguf
 
 build:
 	$(COMPOSE) build
+
+# 轻量镜像：只有应用（远程 Qdrant / Embedding 或 SQLite）
+build-lite:
+	docker build --target lite -t small-rag:$(APP_IMAGE_TAG)-lite .
 
 up:
 	$(COMPOSE) up -d --build

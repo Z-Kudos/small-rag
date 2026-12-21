@@ -91,7 +91,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/auth/login", "/api/auth/refresh", "/actuator/health", "/error").permitAll()
                         // SPA 壳与静态资源公开；数据接口与 MCP 端点都需要 JWT
                         .requestMatchers("/", "/index.html", "/assets/**", "/favicon.*",
-                                "/login", "/chat", "/wiki", "/config").permitAll()
+                                "/login", "/chat", "/wiki", "/chunks", "/config").permitAll()
                         .requestMatchers("/api/**", "/mcp", "/mcp/**", "/ws/**").authenticated()
                         .anyRequest().permitAll())
                 .exceptionHandling(handling -> handling.authenticationEntryPoint(entryPoint(mapper)))

@@ -27,7 +27,7 @@
 
 ## 容器化
 
-- **只保留一个 all-in-one 镜像**：镜像包含应用、Qdrant、llama.cpp，`supervisord` 作为 PID 1；`docker/entrypoint.sh` 按 `QDRANT_ENABLED`/`LLAMA_ENABLED` 生成运行时配置副本后启动 supervisord（源文件 `docker/supervisord.conf`）。
+- **两个镜像目标**：默认 all-in-one（应用 + Qdrant + llama.cpp，`supervisord` 为 PID 1）与 `--target lite`（只有应用，用于远程 Qdrant / Embedding 或 SQLite）；`docker/entrypoint.sh` 按 `QDRANT_ENABLED`/`LLAMA_ENABLED` 生成运行时配置副本后启动 supervisord（源文件 `docker/supervisord.conf`）。
 - **四种部署形态**（同一镜像，靠进程级开关切换）：① `qdrant` + `QDRANT_ENABLED=false` + `LLAMA_ENABLED=false`（远程 Qdrant + 远程 Embedding，最轻）；② `qdrant` + `QDRANT_ENABLED=true` + `LLAMA_ENABLED=true`（本地全量，默认）；③ `sqlite` + `QDRANT_ENABLED=false` + `LLAMA_ENABLED=false`；④ `sqlite` + `QDRANT_ENABLED=false` + `LLAMA_ENABLED=true`。`VECTOR_STORE_TYPE=sqlite|qdrant`（默认 `qdrant`）；`QDRANT_ENABLED=true|false`；`LLAMA_ENABLED=true|false`。
 - 只对外暴露 **18080**；Qdrant（6333/6334）与 Embedding 服务（11434）绑定 `127.0.0.1`。
 - 多阶段构建：`maven:3.9-eclipse-temurin-25` 构建 → 以 `qdrant/qdrant` 为基底从源码编译 llama-server（`LLAMA_CPP_TAG`，默认 `v0.9.0`）→ 拷入 Temurin JRE；基础镜像可用 `MAVEN_IMAGE` / `QDRANT_IMAGE` / `JRE_IMAGE` 替换。Qdrant 基底默认按 digest 钉版（`docker.io/qdrant/qdrant@sha256:688a…3649`，升级时更新 digest）；`.env` 的镜像站覆盖不钉。
@@ -48,7 +48,7 @@
 - `rag/sources`：`SourceSyncService` 扫描 `rag.sources.directories`（逗号分隔，支持 `label=/path`），扫描与 watcher 分别拆到 `SourceScanner` / `SourceWatcher`；文档 id 由稳定 label + 相对路径确定性生成；先比 `mtime + size`，再比 SHA-256；触发：启动、定时、watcher、MCP `rag_sync_sources(force)`；`max-file-bytes` / `max-files-per-scan` 限流；`delete-missing` 只删除当前仍配置且本轮成功扫描的根目录下消失文件，`delete-orphan-roots` 清理已移除 label（默认关闭）；手动 `rag_delete` 留下墓碑，`force` 不复活墓碑。**单实例直接扫描，无 leader 选举**。
 - `rag/chunking`：`ChunkingService` 分发 `fixed`/`recursive`/`semantic`/`parent-child`（默认）；`ChunkingSettings` 是有效配置/默认分隔符/窗口的解析层（`ChunkingService` 与 `ChunkingSignature` 共用）；`MarkdownChunker` 是 semantic 与 parent-child 共用的内部结构引擎；`SemanticTextChunker` 做超长文本句子级回落；长度单位是全宽字符当量（`TextWeights`：CJK=1、拉丁=0.25）；`ChunkingSignature` 只含影响切分结果的配置。
 - `rag/archive`：`DocumentArchive` 按 `doc_id` 归档原文，是启动重切与全文重建的唯一来源；`.archive/index.json` 摘要索引供 `rag_list`、启动重切、全文重建使用；归档不可写时降级关闭自动重切。
-- `web`：Spring MVC REST + WebSocket 控制台：`/api/auth/*`（JWT 登录/刷新/当前用户/登出/永久令牌管理）、`/api/chat` 与 `/api/chat/stream`（SSE）、`/ws/chat`（WebSocket）、`/api/wiki/*`、`/api/config`（只读 + 连通性测试）。`SecurityConfig` 是单用户 JWT 认证（**无权限模型**）：`JwtService` 用 HMAC-SHA256 签发/校验 access / refresh / permanent 三类令牌（`typ` 声明区分），`TokenRegistry` 只登记 jti 与元数据（不存令牌原文），`JwtAuthenticationFilter` 解析 Bearer 令牌（仅 WS 握手接受 `access_token` 查询参数），无会话状态，未认证请求返回 401 JSON + `WWW-Authenticate: Bearer`；`ChatStreamCodec` 统一 JSON 与脱敏错误；`WebMvcConfig` 把 SPA 路由转发到 `index.html`。
+- `web`：Spring MVC REST + WebSocket 控制台：`/api/auth/*`（JWT 登录/刷新/当前用户/登出/永久令牌管理）、`/api/chat` 与 `/api/chat/stream`（SSE）、`/ws/chat`（WebSocket）、`/api/wiki/*`、`/api/chunks/*`（切片浏览 / 编辑 / 删除，复用 `ChunkEditService`）、`/api/config`（只读 + 连通性测试）。`SecurityConfig` 是单用户 JWT 认证（**无权限模型**）：`JwtService` 用 HMAC-SHA256 签发/校验 access / refresh / permanent 三类令牌（`typ` 声明区分），`TokenRegistry` 只登记 jti 与元数据（不存令牌原文），`JwtAuthenticationFilter` 解析 Bearer 令牌（仅 WS 握手接受 `access_token` 查询参数），无会话状态，未认证请求返回 401 JSON + `WWW-Authenticate: Bearer`；`ChatStreamCodec` 统一 JSON 与脱敏错误；`WebMvcConfig` 把 SPA 路由转发到 `index.html`。
 - `rag/wiki`：`WikiService` 以归档为唯一数据源（分页目录、页面详情、元数据过滤）。
 - `frontend/`：Vue 3 + Vite + vue-router（无 UI 组件库、无 Pinia）；Markdown 用 `marked` 渲染 + `DOMPurify` 清洗，不自行实现渲染引擎；构建产物由后端同源提供。
 - `config`：`QdrantConfig`（qdrant 后端）、`QdrantCollectionManager`（集合 ensure、维度校验、payload 索引、失败后台每 30s 重试）、`SqliteVectorStoreConfig`（sqlite 后端）、`CommonRagConfig`、`McpServerConfig`、`EmbeddingConfig`（OpenAI SDK/OkHttp 超时）、`ChatConfig`（可选 Chat 模型，仅 `rag.chat.enabled=true`）、`RagProperties`、`QdrantProperties`、`OpenAiEndpoint`（`/v1` 路径段判定）。
@@ -61,7 +61,7 @@
 
 ## 代码约束
 
-- 测试：默认 `mvn test`（当前基线 1135 个测试）不依赖外部服务；容器化 E2E 用 `mvn verify -Pcontainer-it`（Testcontainers + 真实 Qdrant，需 Docker/Podman）；CI 见 `.github/workflows/ci.yml`。
+- 测试：默认 `mvn test`（当前基线 1139 个测试）不依赖外部服务；容器化 E2E 用 `mvn verify -Pcontainer-it`（Testcontainers + 真实 Qdrant，需 Docker/Podman）；CI 见 `.github/workflows/ci.yml`。
 - Lombok：DTO 用 `@Data`/`@Builder`/`@NoArgsConstructor`/`@AllArgsConstructor`，Service 用 `@RequiredArgsConstructor` 构造注入（禁 `@Autowired` 字段注入），日志 `@Slf4j`。
 - **Spring Boot 4 已迁移 Jackson 3**：import 一律 `tools.jackson.*`，`com.fasterxml.jackson.*` 编译失败。
 - 暂不开启 AOT/Native Image。

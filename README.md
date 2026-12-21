@@ -92,7 +92,7 @@ cd frontend && npm ci && npm run build && cd ..
 
 # 4. 构建并运行
 mvn clean package -DskipTests
-SMALL_RAG_PASSWORD=change-me java -jar target/small-rag-0.0.6.jar
+SMALL_RAG_PASSWORD=change-me java -jar target/small-rag-0.0.7.jar
 ```
 
 MCP 端点：`http://localhost:18080/mcp`；Web 控制台：`http://localhost:18080/`（用 `SMALL_RAG_USERNAME` / `SMALL_RAG_PASSWORD` 登录）。
@@ -120,11 +120,27 @@ podman compose up -d --build
 单独构建 / 运行：
 
 ```bash
-docker build -t small-rag:0.0.6 .
-docker run -d --name small-rag -p 18080:18080 -v small_rag_data:/data small-rag:0.0.6
+docker build -t small-rag:0.0.7 .
+docker run -d --name small-rag -p 18080:18080 -v small_rag_data:/data small-rag:0.0.7
 ```
 
 国内镜像可通过 `.env` 覆盖 `MAVEN_IMAGE` / `QDRANT_IMAGE` / `JRE_IMAGE`，llama.cpp 源码版本用 `LLAMA_CPP_TAG`（默认 `v0.9.0`）。bind mount 时需保证容器内 UID `10001` 可写。
+
+### 轻量镜像（lite，只含应用）
+
+不带 Qdrant 与 llama.cpp，适合远程 Qdrant / 远程 Embedding 或 SQLite 后端：
+
+```bash
+docker build --target lite -t small-rag:0.0.7-lite .   # 或 make build-lite
+docker run -d --name small-rag-lite -p 18080:18080 -v small_rag_data:/data \
+  -e SMALL_RAG_PASSWORD=change-me \
+  -e VECTOR_STORE_TYPE=sqlite -e SQLITE_PATH=/data/smallrag.sqlite \
+  -e EMBEDDING_BASE_URL=https://your-embedding/v1 -e EMBEDDING_API_KEY=sk-... \
+  -e EMBEDDING_MODEL=your-model -e EMBEDDING_DIMENSION=1024 \
+  small-rag:0.0.7-lite
+```
+
+默认向量库仍是 Qdrant，此时用 `-e QDRANT_HOST=... -e QDRANT_PORT=6334` 指向外部实例；Embedding 同样必须指向可达的 OpenAI 兼容端点。数据（归档、SQLite、令牌登记表）统一挂载 `/data`。
 
 ## 部署形态
 
@@ -147,10 +163,10 @@ docker run -d --name small-rag -p 18080:18080 -v small_rag_data:/data \
   -e EMBEDDING_BASE_URL=https://your-embedding/v1 \
   -e EMBEDDING_API_KEY=sk-... -e EMBEDDING_MODEL=qwen3-embedding-0.6b \
   -e EMBEDDING_DIMENSION=1024 -e SMALL_RAG_ENSURE_EMBEDDING_MODEL=false \
-  small-rag:0.0.6
+  small-rag:0.0.7
 
 # 形态 2：本地 Qdrant + 本地 llama（默认，等同于不加任何 -e）
-docker run -d --name small-rag -p 18080:18080 -v small_rag_data:/data small-rag:0.0.6
+docker run -d --name small-rag -p 18080:18080 -v small_rag_data:/data small-rag:0.0.7
 
 # 形态 3：SQLite + 远程 Embedding
 docker run -d --name small-rag -p 18080:18080 -v small_rag_data:/data \
@@ -158,12 +174,12 @@ docker run -d --name small-rag -p 18080:18080 -v small_rag_data:/data \
   -e EMBEDDING_BASE_URL=https://your-embedding/v1 \
   -e EMBEDDING_API_KEY=sk-... -e EMBEDDING_MODEL=qwen3-embedding-0.6b \
   -e EMBEDDING_DIMENSION=1024 -e SMALL_RAG_ENSURE_EMBEDDING_MODEL=false \
-  small-rag:0.0.6
+  small-rag:0.0.7
 
 # 形态 4：SQLite + 本地 llama
 docker run -d --name small-rag -p 18080:18080 -v small_rag_data:/data \
   -e VECTOR_STORE_TYPE=sqlite -e QDRANT_ENABLED=false \
-  small-rag:0.0.6
+  small-rag:0.0.7
 ```
 
 SQLite 注意事项：文件内保存的内容见[配置](#配置)的 `SQLITE_PATH`；**不要让多个容器实例共享同一文件**；换 Embedding 模型时需同步改 `EMBEDDING_DIMENSION`，维度不一致会阻断启动，重建需删除该文件后重新导入。
@@ -179,7 +195,7 @@ docker run -d --name small-rag -p 18080:18080 \
   -v /host/wiki:/data/sources/wiki:ro \
   -e SMALL_RAG_SOURCES_ENABLED=true \
   -e SMALL_RAG_SOURCE_DIRS='notes=/data/sources/notes,wiki=/data/sources/wiki' \
-  small-rag:0.0.6
+  small-rag:0.0.7
 ```
 
 Compose 用户可以使用可选的 `compose.sources.yaml`：
@@ -334,6 +350,7 @@ SMALL_RAG_SOURCE_HOST=/host/knowledge make up-sources
 - 安全：密钥可通过 `SMALL_RAG_JWT_PREVIOUS_SECRETS` 平滑轮换；登录失败按来源限速（429）；页面带严格 CSP，Markdown 经 `DOMPurify` 清洗。
 - 对话：WebSocket 流式输出，连接失败自动退化 SSE；可在配置页固定传输方式（`auto` / `websocket` / `sse`）。需要 `CHAT_ENABLED=true`。
 - Wiki：浏览归档文档目录与 Markdown 正文（`marked` 渲染 + `DOMPurify` 清洗）。
+- 切片：按文档浏览 chunk（父块/子块、序号、标题路径），查看正文并编辑或删除；编辑回写归档并整篇重切，带 `expectedText` 防覆盖。
 - 配置：只读展示模型端点 / 模型 / 维度 / 切分 / 检索参数，并可主动测试连通性；密钥永远不显示。
 - `/mcp` 与 Web API 使用同一枚 JWT：MCP 客户端在请求头带 `Authorization: Bearer <token>`（令牌由 `/api/auth/login` 获取）。
 - 开发：`cd frontend && npm run dev`（Vite 代理 `/api`、`/ws`、`/mcp` 到 18080）；`npm run build` 的产物写入 `src/main/resources/static`，由后端同源提供。
@@ -388,7 +405,7 @@ npx @modelcontextprotocol/inspector
 mvn test
 ```
 
-单测不依赖 Qdrant / 模型密钥；当前 1135 个测试（含 Web 登录链路端到端）。
+单测不依赖 Qdrant / 模型密钥；当前 1139 个测试（含 Web 登录链路端到端）。
 
 - 容器 E2E（需要 Docker / Podman）：`mvn verify -Pcontainer-it`。Testcontainers 启动真实 Qdrant，覆盖入库、检索、幂等 upsert 与孤儿清理。
 - E2E 默认镜像按 digest 钉版（见 `RagQdrantContainerIT`），可用 `-Dsmallrag.qdrant.image=...` 或 `SMALL_RAG_QDRANT_IMAGE` 覆盖（例如本地缓存的 `qdrant/qdrant:latest`）。

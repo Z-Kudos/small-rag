@@ -21,8 +21,8 @@ related: [ROADMAP.md, DEV-MEMORY.md, docs/v0.0.6/plan.md]
 ## 2. 现状与差距
 
 - 单机单容器部署可用：MCP（23 工具，开启 Chat 后 24）与 Web 控制台（对话 / Wiki / 配置）均已落地。
-- 后端 1135 单测全绿；前端 6 项单测 + ESLint / Prettier / 构建通过（2026-12-21）。
-- 已本地实测（2026-12-21，tag `v0.0.6`）：前端 lint/format/test/build、`mvn clean verify`（1135）、`mvn verify -Pcontainer-it`（3/3）、打包 jar 的 WS/SSE 冒烟。
+- 后端 1139 单测全绿；前端 6 项单测 + ESLint / Prettier / 构建通过（2026-12-21）。
+- 已本地实测（2026-12-21，tag `v0.0.6`）：前端 lint/format/test/build、`mvn clean verify`（1139）、`mvn verify -Pcontainer-it`（3/3）、打包 jar 的 WS/SSE 冒烟。
 - 未验证：CI 平台侧实测（GitHub Actions / Gitee Go）、all-in-one 镜像重建、四种部署形态的容器验证、前端传输层的自动化测试。
 
 ## 3. 工作包（候选，待确认）
@@ -40,7 +40,8 @@ related: [ROADMAP.md, DEV-MEMORY.md, docs/v0.0.6/plan.md]
 
 ### WP3 代码修复与优化精简
 
-- 后端：死代码与重复实现清理、异常与边界修正、配置项收敛（含 Dockerfile 的 `NODE_IMAGE` 等硬编码）。
+- 后端：死代码与重复实现清理、异常与边界修正、配置项收敛（`NODE_IMAGE` 已改为构建参数）；新增 lite 镜像目标（只有应用）。
+- 前端：新增切片管理页（浏览 / 编辑 / 删除 chunk，复用 `ChunkEditService` 语义）。
 - 前端：组件与组合式函数去重、状态边界收敛、传输层测试补齐。
 - 文档：与实际实现不一致的描述同步修正，冻结版本不再改动。
 

@@ -19,7 +19,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
     /**
      * 前端路由清单（新增页面时同步）。
      */
-    private static final String[] SPA_ROUTES = {"/login", "/chat", "/wiki", "/config"};
+    private static final String[] SPA_ROUTES = {"/login", "/chat", "/wiki", "/chunks", "/config"};
 
     @Override
     public void addViewControllers(ViewControllerRegistry registry) {

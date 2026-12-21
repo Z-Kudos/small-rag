@@ -17,7 +17,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - 版本：`0.0.7`（**规划中**，2026-12-21 从 v0.0.6 切换）；`ChunkingSignature = v0.0.7`（版本同步、切分口径不变；升级触发一次全量重切，归档自动兜底）。
 - 上一版：`v0.0.6`（已发布 2026-12-21，`main` tag `v0.0.6`）：CI/CD 与分类打标签、向量数据有效期、内存优化、Web 控制台（Vue 3 + JWT 认证、WS/SSE 流式对话、Wiki、配置页）。更早：`v0.0.5`（2026-11-12）。
 - 主题：**代码修复与优化精简**（修缺陷、删冗余、收敛重复实现与配置，保持对外行为）；范围、验证矩阵与决策记录见 [`docs/v0.0.7/plan.md`](docs/v0.0.7/plan.md)。
-- 状态：v0.0.6 已发布并冻结（`docs/v0.0.6/` 不再修改）；v0.0.7 进入规划。`mvn test` **1135** 全绿、`mvn clean package` 通过（2026-12-21）；前端 `npm run lint && npm run format:check && npm test && npm run build` 通过。
+- 状态：v0.0.6 已发布并冻结（`docs/v0.0.6/` 不再修改）；v0.0.7 进入规划。`mvn test` **1139** 全绿、`mvn clean package` 通过（2026-12-21）；前端 `npm run lint && npm run format:check && npm test && npm run build` 通过。
 - 提交与推送：`feature/web-console` 经 `release/0.0.6` 合入 `main` 并打 tag `v0.0.6`，已推送 Gitee `origin` 与 GitHub `github`；`develop` 已同步。
 - 文档：`README.md`（简体中文）/ `README.en.md`（English）；当前开发文档在 `docs/v0.0.7/`，`docs/v0.0.6/` 及更早版本已冻结。
 - 历史：v0.0.6 的架构、审计与设计优化记录见 `docs/v0.0.6/` 与 `git log`，本文件不再复述。
@@ -25,16 +25,16 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 ## 2. 构建与验证
 
 - JDK 25；`mvn clean package` 单模块产出 `target/small-rag-0.0.6.jar`。
-- 单测：`mvn test`，**1135** 个测试全绿，不依赖外部服务（新增 Web 登录链路端到端、流式对话与 Wiki 服务用例）。MCP 启动时默认注册 **23** 个工具（原 19 + 标签 2 + 有效期 2），`CHAT_ENABLED=true` 时增至 **24**（+`rag_chat`），已以 tools/list 实测核对。
+- 单测：`mvn test`，**1139** 个测试全绿，不依赖外部服务（新增 Web 登录链路端到端、流式对话与 Wiki 服务用例）。MCP 启动时默认注册 **23** 个工具（原 19 + 标签 2 + 有效期 2），`CHAT_ENABLED=true` 时增至 **24**（+`rag_chat`），已以 tools/list 实测核对。
 - 容器 E2E：`mvn verify -Pcontainer-it`，Qdrant Testcontainers **3** 个测试全绿（2026-12-16 本机 Podman 实测：`podman system service` socket + `DOCKER_HOST` + `TESTCONTAINERS_RYUK_DISABLED=true`）。
 - JVM 冒烟：SQLite + 确定性本地 mock embedding/chat（无外部网络），双轮 **26/26** 通过（2026-12-16；脚本在 workspace `.superpowers/sdd/plan-design-optimization-9/smoke.py`）。
 - 前端：`cd frontend && npm ci && npm run build`（Vue 3 + Vite，产物写入 `src/main/resources/static`，已 gitignore；Dockerfile 用 Node 阶段构建）。浏览器实测（Chromium CDP）：登录 → 对话（WebSocket）→ 对话（SSE）→ Wiki → 配置页全部通过，无运行期异常。
-- **CI 等价流水线实测（2026-12-21，于 tag `v0.0.6` 的独立 worktree）**：前端 `npm ci && npm run lint && npm run format:check && npm test && npm run build` 全过（6 项单测）；`mvn -B clean verify` **1135** 全绿并打包；`mvn -B verify -Pcontainer-it` **3/3**（需显式 `DOCKER_HOST=unix:///tmp/opencode/podman.sock`，本机配置的 `/run/user/1000/podman/podman.sock` 不存在，并设 `TESTCONTAINERS_RYUK_DISABLED=true`；Docker Hub 受限时用 `-Dsmallrag.qdrant.image=docker.1ms.run/qdrant/qdrant:v1.20.2`）；打包后的 `small-rag-0.0.6.jar` 启动后 health、SPA index、Bearer 登录、WebSocket 与 SSE 对话冒烟均通过。
+- **CI 等价流水线实测（2026-12-21，于 tag `v0.0.6` 的独立 worktree）**：前端 `npm ci && npm run lint && npm run format:check && npm test && npm run build` 全过（6 项单测）；`mvn -B clean verify` **1139** 全绿并打包；`mvn -B verify -Pcontainer-it` **3/3**（需显式 `DOCKER_HOST=unix:///tmp/opencode/podman.sock`，本机配置的 `/run/user/1000/podman/podman.sock` 不存在，并设 `TESTCONTAINERS_RYUK_DISABLED=true`；Docker Hub 受限时用 `-Dsmallrag.qdrant.image=docker.1ms.run/qdrant/qdrant:v1.20.2`）；打包后的 `small-rag-0.0.6.jar` 启动后 health、SPA index、Bearer 登录、WebSocket 与 SSE 对话冒烟均通过。
 - 本机 Docker Hub 受限时可用 `-Dsmallrag.qdrant.image=docker.1ms.run/qdrant/qdrant:latest` 覆盖镜像。
 
 ## 3. 运行形态
 
-- **唯一镜像 + 四部署形态**：应用 + Qdrant + llama-server 同镜像、supervisord 管理、只暴露 18080；默认 qdrant+llama（全量），关闭本地进程即切形态（见 [`README.md#部署形态`](README.md#部署形态)）。
+- **两个镜像目标 + 四部署形态**：默认 all-in-one（应用 + Qdrant + llama-server，supervisord 管理、只暴露 18080；默认 qdrant+llama，关闭本地进程即切形态）与 `--target lite`（只有应用，用于远程 Qdrant / Embedding 或 SQLite）。见 [`README.md#部署形态`](README.md#部署形态)。
 - 不再支持 `SMALL_RAG_RUNTIME=app-only`、Gateway、Config Server、Consul、Redis。
 - 镜像构建：Maven 构建 → Qdrant 基底编译 llama-server（`LLAMA_CPP_TAG=v0.9.0`）→ 拷入 Temurin JRE。
 
@@ -104,7 +104,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - 流式对话：`ChatService.stream` 返回 `ChatStream(sessionId, sources, Flux<String>)`；只在正常完成时写历史，`doFinally` 统一释放会话占用。WebSocket `/ws/chat`（帧 `sources`/`delta`/`done`/`error`）为主，SSE `POST /api/chat/stream` 为退化路径；前端配置页可选 `auto`/`websocket`/`sse`（localStorage）。
 - Wiki：归档即页面源（目录、详情、元数据过滤；标题回退 title → 首个 Markdown 标题 → 文档 id），不复制第二份存储。
 - 配置页：只读展示模型端点/模型/维度/切分/检索/登录/MCP 保护状态；`POST /api/config/test` 主动测试 Embedding（及启用时的 Chat）连通性；密钥永不返回。
-- 前端：`frontend/`（Vue 3 + Vite + vue-router，无 UI 库 / Pinia）；`marked` + `DOMPurify` 渲染 Markdown；`ChatView` 支持 WebSocket 与 SSE、停止生成、新会话；`WikiView` 目录 + 正文；`ConfigView` 含传输方式选择。
+- 前端：`frontend/`（Vue 3 + Vite + vue-router，无 UI 库 / Pinia）；`marked` + `DOMPurify` 渲染 Markdown；`ChatView` 支持 WebSocket 与 SSE、停止生成、新会话；`WikiView` 目录 + 正文；`ChunksView` 按文档浏览 / 编辑 / 删除切片（父块只读）；`ConfigView` 含传输方式选择。
 
 ### 4.3 重建任务与单机互斥
 
@@ -167,7 +167,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - 残余风险（当前）：归档禁用或不可写时 Chat 会话历史仅内存（重启即失）；看门狗宽限期强制释放任务锁后、旧 worker 真正退出前仍有在途写窗口（写权限已撤销，栅栏在每次库变更前校验）；watcher 在源根重建后不自动恢复（依赖定时扫描）；其余（persist TOCTOU、脱敏模式边界、F-9-7 常量界、不可见卷不可区分等）见 [`docs/v0.0.6/design/limitations.md`](docs/v0.0.6/design/limitations.md) §3。
 - 历轮已收口项（第一至八轮）：见 `docs/v0.0.6/design/design-optimization-4..8.md` 与 git log；本文件不再保留流水账。
 - 可选 Chat 遗留（已记录）：归档不可用时会话历史仅内存，重启即失；Chat 端点/模型不参与 `ChunkingSignature`（与切分无关）；端点独立无回退，切换 Chat 模型只需改 `CHAT_MODEL` 并重启。
-- Web 控制台已完成：后端 `/api/auth`、`/api/chat`（含 SSE）、`/ws/chat`、`/api/wiki`、`/api/config` 与 Vue 前端四页面；`mvn test` 1135 全绿；浏览器实测（登录/WS 对话/SSE 对话/Wiki/配置）通过。
+- Web 控制台已完成：后端 `/api/auth`、`/api/chat`（含 SSE）、`/ws/chat`、`/api/wiki`、`/api/config` 与 Vue 前端四页面；`mvn test` 1139 全绿；浏览器实测（登录/WS 对话/SSE 对话/Wiki/配置）通过。
 - 需要多副本时使用 `~/Projects/cloud-rag`。
 - **不做镜像体积优化**：`jlink` 定制运行时、删 `/qdrant/static`、排除 QUIC native 等一律不实施。
 - 技术栈轻量化方向（依赖面收敛 / 嵌入式向量库 / 去 Spring Boot / 合并抽象层）已讨论：嵌入式向量库已以 **SQLite 可选后端**形式落地；其余（去 Spring AI / 去 Spring Boot）仍暂不实施。

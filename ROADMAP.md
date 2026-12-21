@@ -9,7 +9,7 @@ related: [docs/v0.0.7/plan.md, docs/v0.0.6/plan.md, DEV-MEMORY.md]
 
 # ROADMAP
 
-> 当前开发版本 `0.0.7`（规划中，2026-12-21 从 v0.0.6 切换）；上一版 `v0.0.6` 已发布（`main` tag `v0.0.6`）。签名 `v0.0.7`、1135 单测全绿。
+> 当前开发版本 `0.0.7`（规划中，2026-12-21 从 v0.0.6 切换）；上一版 `v0.0.6` 已发布（`main` tag `v0.0.6`）。签名 `v0.0.7`、1139 单测全绿。
 > v0.0.7 的主题待定，候选范围见 [`docs/v0.0.7/plan.md`](docs/v0.0.7/plan.md)。
 > 工作包与验收细节见 [`docs/v0.0.6/plan.md`](docs/v0.0.6/plan.md)。
 
@@ -31,7 +31,7 @@ related: [docs/v0.0.7/plan.md, docs/v0.0.6/plan.md, DEV-MEMORY.md]
   3. `rag.retention.*` TTL（默认关闭）+ 定时清理，MCP `rag_cleanup_expired` / `rag_retention_status`；清理与重建 / 目录导入互斥。
   4. 内存治理：容器 `MEM_LIMIT`、JVM 显式内存池、llama.cpp KV Cache/线程、Qdrant 配额、SQLite 页缓存、chunk 定向查询。
   5. Web 控制台：单用户 JWT 登录（Spring Security，Web API / WebSocket / MCP 共用；访问令牌自动续期 + 可撤销永久令牌）、Vue 3 前端（对话 / Wiki / 配置）、WebSocket 流式对话并支持退化 SSE、Wiki 浏览归档文档。
-  6. `mvn clean package` 通过、`mvn test` 全绿（2026-12-20 Web 控制台后实测 1135）；README 双语、DEV-MEMORY、AGENTS、ROADMAP 同步。
+  6. `mvn clean package` 通过、`mvn test` 全绿（2026-12-20 Web 控制台后实测 1139）；README 双语、DEV-MEMORY、AGENTS、ROADMAP 同步。
 - 签名升 `v0.0.6-r10`（在 r9 的基础上：Markdown 结构解析边界修正、recursive 默认分隔符单一来源、宽度表与句首引号回挂）：升级触发一次全量重切，归档自动兜底。
 - 设计优化第四至九轮已完成（2026-12-16）：每轮全量精读 + Important 全修 + Minor 逐项处置（第九轮 188 个 Java 文件，0 Critical / 5 Important / 114 Minor）；签名 r5–r10 各触发一次全量重切。
 - 红线保持：默认不调用 Chat/生成模型（`rag_chat` 与 Web 对话为可选）；不引入 Spring Cloud；单机单容器单端口。

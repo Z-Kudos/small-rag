@@ -84,14 +84,25 @@ public class ChunkEditService {
      * @return 编辑回执（文档 id、新片段数、父块数、当前签名）
      */
     public String editChunk(String pointId, String newText, String expectedText) {
+        return toJson(receiptMap(editChunkReceipt(pointId, newText, expectedText)));
+    }
+
+    /**
+     * 替换 chunk 正文的类型化回执（Web API 使用；与 {@link #editChunk} 同一实现）。
+     *
+     * @param pointId      目标 chunk 的 point id
+     * @param newText      新正文；空串表示清空该片段
+     * @param expectedText 防过期快照覆盖：非空时必须与当前 chunk 内容一致
+     * @return 编辑回执
+     */
+    public ChunkEditReceipt editChunkReceipt(String pointId, String newText, String expectedText) {
         // 廉价参数校验先于门控：非法参数不应因他线程持锁而被报成“索引活动进行中”
         if (newText == null) {
             throw new IllegalArgumentException("newText 不能为空");
         }
         IndexActivityGuard.Lease lease = gateWrite("edit-chunk");
         try {
-            EditResult result = doEdit(pointId, newText, expectedText);
-            return toJson(receipt(result, pointId, null));
+            return ChunkEditReceipt.of(doEdit(pointId, newText, expectedText), pointId, null);
         } finally {
             releaseWrite(lease);
         }
@@ -107,14 +118,25 @@ public class ChunkEditService {
      * @throws IllegalArgumentException confirm 为 false，或参数/expectedText 校验不通过时
      */
     public String deleteChunk(String pointId, boolean confirm, String expectedText) {
+        return toJson(receiptMap(deleteChunkReceipt(pointId, confirm, expectedText)));
+    }
+
+    /**
+     * 删除 chunk 的类型化回执（Web API 使用；与 {@link #deleteChunk} 同一实现）。
+     *
+     * @param pointId      目标 chunk 的 point id
+     * @param confirm      `true` 才继续
+     * @param expectedText 防过期快照覆盖：非空时必须与当前 chunk 内容一致
+     * @return 删除回执
+     */
+    public ChunkEditReceipt deleteChunkReceipt(String pointId, boolean confirm, String expectedText) {
         // 廉价参数校验先于门控
         if (!confirm) {
             throw new IllegalArgumentException("删除 chunk 需要显式 confirm=true（与 rag_rebuild 一致）");
         }
         IndexActivityGuard.Lease lease = gateWrite("delete-chunk");
         try {
-            EditResult result = doEdit(pointId, "", expectedText);
-            return toJson(receipt(result, pointId, "deleted"));
+            return ChunkEditReceipt.of(doEdit(pointId, "", expectedText), pointId, "deleted");
         } finally {
             releaseWrite(lease);
         }
@@ -354,22 +376,46 @@ public class ChunkEditService {
         }
     }
 
-    private Map<String, Object> receipt(EditResult result, String pointId, String action) {
-        Map<String, Object> receipt = new LinkedHashMap<>();
-        receipt.put("documentId", result.docId());
-        receipt.put("pointId", pointId);
-        if (action != null) {
-            receipt.put("action", action);
+    /**
+     * MCP 的 JSON 回执：字段顺序与省略规则保持既有契约（null 的 action / 签名不输出）。
+     */
+    private Map<String, Object> receiptMap(ChunkEditReceipt receipt) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("documentId", receipt.documentId());
+        payload.put("pointId", receipt.pointId());
+        if (receipt.action() != null) {
+            payload.put("action", receipt.action());
         }
-        receipt.put("chunkCount", result.chunkCount());
-        receipt.put("parentCount", result.parentCount());
-        if (result.signature() != null) {
-            receipt.put("chunkingSignature", result.signature());
+        payload.put("chunkCount", receipt.chunkCount());
+        payload.put("parentCount", receipt.parentCount());
+        if (receipt.chunkingSignature() != null) {
+            payload.put("chunkingSignature", receipt.chunkingSignature());
         }
-        receipt.put("note", result.signature() != null
-                ? "chunk 已回写归档并整篇重切；可用 rag_search 验证"
-                : "删除后文档为空，已整篇删除（等价于 rag_delete）");
-        return receipt;
+        payload.put("note", receipt.note());
+        return payload;
+    }
+
+    /**
+     * 编辑 / 删除回执：MCP 与 Web API 共用。
+     *
+     * @param documentId         文档 id
+     * @param pointId            目标 chunk point id
+     * @param action             动作标记；编辑为 null，删除为 {@code deleted}
+     * @param chunkCount         重切后的片段数
+     * @param parentCount        父块数
+     * @param chunkingSignature  当前切分签名；整篇删除时为 null
+     * @param note               人类可读说明
+     */
+    public record ChunkEditReceipt(String documentId, String pointId, String action,
+            int chunkCount, int parentCount, String chunkingSignature, String note) {
+
+        static ChunkEditReceipt of(EditResult result, String pointId, String action) {
+            return new ChunkEditReceipt(result.docId(), pointId, action, result.chunkCount(),
+                    result.parentCount(), result.signature(),
+                    result.signature() != null
+                            ? "chunk 已回写归档并整篇重切；可用 rag_search 验证"
+                            : "删除后文档为空，已整篇删除（等价于 rag_delete）");
+        }
     }
 
     private static String stringField(Map<String, Object> metadata, String key) {

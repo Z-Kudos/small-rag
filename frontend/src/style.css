@@ -557,3 +557,93 @@ label {
 .token-list button {
   margin-left: auto;
 }
+
+/* 切片管理 */
+.chunks-page {
+  display: grid;
+  grid-template-columns: 240px minmax(240px, 1fr) minmax(320px, 1.4fr);
+  gap: 1rem;
+  min-height: 0;
+  height: calc(100vh - 4.5rem);
+}
+
+.chunks-docs,
+.chunks-list {
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.chunks-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.chunk-item {
+  width: 100%;
+  text-align: left;
+  display: grid;
+  gap: 0.2rem;
+  background: transparent;
+  border-color: transparent;
+}
+
+.chunk-item:hover {
+  background: var(--panel);
+}
+
+.chunk-item.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.chunk-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.chunk-preview {
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chunks-detail {
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.chunks-detail textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85rem;
+}
+
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.notice {
+  color: var(--ok);
+}
+
+@media (max-width: 900px) {
+  .chunks-page {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+}
