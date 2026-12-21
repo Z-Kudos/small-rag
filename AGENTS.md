@@ -22,7 +22,7 @@
 - **不要**同时引入 STDIO 的 `spring-ai-starter-mcp-server` 与 webmvc starter——自动配置冲突。只用 webmvc，`protocol=STREAMABLE`。
 - **不要**引入 Redis / Redisson / Consul / Gateway / Config Server；单实例互斥使用进程内锁。
 - **JDK 23+ 默认不自动发现注解处理器**：必须 `<maven.compiler.proc>full</maven.compiler.proc>`，否则 Lombok "找不到符号"。
-- 本机构建：`JAVA_HOME=/opt/jdk/jdk25 mvn clean package`；单测 `mvn test`；容器 E2E `mvn verify -Pcontainer-it`。前端：`cd frontend && npm ci && npm run lint && npm run format:check && npm run build`（ESLint + Prettier；产物写入 `src/main/resources/static`，已 gitignore；Dockerfile 用 Node 阶段构建）。
+- 本机构建：`JAVA_HOME=/opt/jdk/jdk25 mvn clean package`；单测 `mvn test`；容器 E2E `mvn verify -Pcontainer-it`。前端：`cd frontend && npm ci && npm run lint && npm run format:check && npm test && npm run build`（ESLint + Prettier；产物写入 `src/main/resources/static`，已 gitignore；Dockerfile 用 Node 阶段构建）。
 - **依赖源**：`pom.xml` 的 `<repositories>` 首位是 `aliyun-public`、其后是 `spring-milestones`；`<pluginRepositories>` 仅 `aliyun-public`（插件构件均在中央仓）；容器构建额外用 `docker/maven-settings.xml`（`mirrorOf=*,!spring-milestones`）。
 
 ## 容器化
@@ -68,7 +68,7 @@
 
 - **Web 安全**：单用户 JWT 认证（`SMALL_RAG_USERNAME` / `SMALL_RAG_PASSWORD`，密码留空时启动生成随机密码并打印日志；`SMALL_RAG_JWT_SECRET` 至少 32 字节，留空则启动随机生成；`SMALL_RAG_ACCESS_TTL_SECONDS` / `SMALL_RAG_REFRESH_TTL_SECONDS` / `SMALL_RAG_TOKEN_STORE_FILE` 控制令牌生命周期与登记表；`SMALL_RAG_JWT_PREVIOUS_SECRETS` 支持平滑轮换；`SMALL_RAG_LOGIN_MAX_FAILURES` / `SMALL_RAG_LOGIN_WINDOW_SECONDS` 控制登录限速）。`/api/**`、`/ws/**` 与 `/mcp` 都校验同一枚 Bearer 令牌；refresh 令牌只能用于 `/api/auth/refresh`；永久令牌每次请求都查登记表以支持即时撤销；无会话状态，故关闭 CSRF（唯一的 Cookie 是 refresh 令牌，SameSite=Strict 且 Path 限于 /api/auth）。API 响应绝不返回密钥或令牌原文（新建永久令牌除外，仅一次）。
 - **流式对话**：`ChatService.stream` 返回冷 `Flux`，只在正常完成时写会话历史；`WebSocketSession` 非线程安全，发送必须同步；SSE 与 WebSocket 共用 `ChatStreamCodec` 的错误收敛与脱敏。
-- **令牌存储边界**：access 令牌只在前端内存；refresh 令牌只在 HttpOnly + SameSite=Strict Cookie（Path=/api/auth）；永久令牌由客户端持有。不要为了“方便”把 refresh 令牌返回给 JavaScript。前端 Markdown 必须经 DOMPurify，且保持 CSP `script-src 'self'`。
+- **令牌存储边界**：access 令牌只在前端内存；refresh 令牌只在 HttpOnly + SameSite=Strict Cookie（Path=/api/auth）；永久令牌由客户端持有。不要为了“方便”把 refresh 令牌返回给 JavaScript。前端 Markdown 必须经 `renderMarkdown`（marked + DOMPurify），`v-html` 只允许在 `MarkdownView` 一处（ESLint `vue/no-v-html` 为 error），且保持 CSP `script-src 'self'`。
 
 ## Git 与文档
 

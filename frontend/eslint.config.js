@@ -20,6 +20,8 @@ export default [
     rules: {
       // 单文件页面组件（LoginView 等）不需要多词名
       'vue/multi-word-component-names': 'off',
+      // v-html 只允许 MarkdownView 一处（消费 renderMarkdown 的清洗结果），新增入口必须显式豁免并说明理由
+      'vue/no-v-html': 'error',
       // 允许以 _ 开头的有意忽略参数
       'no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
     },
