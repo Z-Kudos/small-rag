@@ -29,6 +29,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - 容器 E2E：`mvn verify -Pcontainer-it`，Qdrant Testcontainers **3** 个测试全绿（2026-12-16 本机 Podman 实测：`podman system service` socket + `DOCKER_HOST` + `TESTCONTAINERS_RYUK_DISABLED=true`）。
 - JVM 冒烟：SQLite + 确定性本地 mock embedding/chat（无外部网络），双轮 **26/26** 通过（2026-12-16；脚本在 workspace `.superpowers/sdd/plan-design-optimization-9/smoke.py`）。
 - 前端：`cd frontend && npm ci && npm run build`（Vue 3 + Vite，产物写入 `src/main/resources/static`，已 gitignore；Dockerfile 用 Node 阶段构建）。浏览器实测（Chromium CDP）：登录 → 对话（WebSocket）→ 对话（SSE）→ Wiki → 配置页全部通过，无运行期异常。
+- **CI 等价流水线实测（2026-12-21，于 tag `v0.0.6` 的独立 worktree）**：前端 `npm ci && npm run lint && npm run format:check && npm test && npm run build` 全过（6 项单测）；`mvn -B clean verify` **1135** 全绿并打包；`mvn -B verify -Pcontainer-it` **3/3**（需显式 `DOCKER_HOST=unix:///tmp/opencode/podman.sock`，本机配置的 `/run/user/1000/podman/podman.sock` 不存在，并设 `TESTCONTAINERS_RYUK_DISABLED=true`；Docker Hub 受限时用 `-Dsmallrag.qdrant.image=docker.1ms.run/qdrant/qdrant:v1.20.2`）；打包后的 `small-rag-0.0.6.jar` 启动后 health、SPA index、Bearer 登录、WebSocket 与 SSE 对话冒烟均通过。
 - 本机 Docker Hub 受限时可用 `-Dsmallrag.qdrant.image=docker.1ms.run/qdrant/qdrant:latest` 覆盖镜像。
 
 ## 3. 运行形态
