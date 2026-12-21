@@ -56,8 +56,9 @@ public class ChatController {
     @PostMapping
     public ChatService.ChatResult chat(@RequestBody ChatRequest request) {
         ChatService service = requireService();
-        return service.chat(request.sessionId(), request.requireMessage(),
-                request.topK(), request.tags(), request.category());
+        ChatRequest body = requireBody(request);
+        return service.chat(body.sessionId(), body.requireMessage(),
+                body.topK(), body.tags(), body.category());
     }
 
     /**
@@ -69,8 +70,9 @@ public class ChatController {
     @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter stream(@RequestBody ChatRequest request) {
         ChatService service = requireService();
-        ChatService.ChatStream stream = service.stream(request.sessionId(), request.requireMessage(),
-                request.topK(), request.tags(), request.category());
+        ChatRequest body = requireBody(request);
+        ChatService.ChatStream stream = service.stream(body.sessionId(), body.requireMessage(),
+                body.topK(), body.tags(), body.category());
 
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
         AtomicReference<Disposable> subscription = new AtomicReference<>();
@@ -95,6 +97,13 @@ public class ChatController {
             subscription.compareAndSet(disposable, null);
         }
         return emitter;
+    }
+
+    private static ChatRequest requireBody(ChatRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("请求体不能为空");
+        }
+        return request;
     }
 
     private ChatService requireService() {

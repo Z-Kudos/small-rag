@@ -49,14 +49,14 @@ export async function refreshAccessToken() {
   refreshing = (async () => {
     try {
       return await refreshOnce()
-    } catch (error) {
+    } catch {
       // 多个标签页共享同一枚一次性刷新 Cookie：另一个标签页可能刚完成轮换，稍后重试一次
       await new Promise((resolve) => setTimeout(resolve, 300))
       try {
         return await refreshOnce()
-      } catch {
+      } catch (retryError) {
         clearTokens()
-        throw error
+        throw retryError
       }
     }
   })().finally(() => {

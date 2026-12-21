@@ -81,6 +81,10 @@ public class LoginAttemptLimiter {
             return Optional.empty();
         }
         prune(attempts);
+        if (attempts.isEmpty()) {
+            failures.remove(client);
+            return Optional.empty();
+        }
         if (attempts.size() < maxFailures) {
             return Optional.empty();
         }

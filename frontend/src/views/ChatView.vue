@@ -11,6 +11,7 @@ const sessionId = ref(localStorage.getItem('small-rag.chat-session') || '')
 const list = ref(null)
 
 let active = null
+let cancelled = false
 
 function scrollToBottom() {
   nextTick(() => {
@@ -28,6 +29,7 @@ async function send() {
   input.value = ''
   error.value = ''
   busy.value = true
+  cancelled = false
   messages.value.push({ role: 'user', content: text })
   const assistant = { role: 'assistant', content: '', sources: [] }
   messages.value.push(assistant)
@@ -48,8 +50,10 @@ async function send() {
       onError: (message) => { error.value = message; finish() },
     },
   )
-  // 流可能在 await 期间就已结束（如错误）：只在仍进行中时保留控制器
-  if (busy.value) {
+  // 等待期间用户可能已点“停止”或流已结束：只在仍进行中时保留控制器
+  if (cancelled) {
+    controller.close()
+  } else if (busy.value) {
     active = controller
   }
 }
@@ -60,6 +64,7 @@ function finish() {
 }
 
 function stop() {
+  cancelled = true
   active?.close()
   finish()
 }

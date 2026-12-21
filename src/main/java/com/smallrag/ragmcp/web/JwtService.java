@@ -22,7 +22,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -148,13 +147,6 @@ public class JwtService {
     }
 
     /**
-     * @return 当前签发密钥的 kid（诊断用，不输出密钥）
-     */
-    public String currentKeyId() {
-        return currentKeyId;
-    }
-
-    /**
      * 签发短效访问令牌。
      *
      * @param username 用户名
@@ -240,31 +232,6 @@ public class JwtService {
     public static boolean isApiToken(Jwt jwt) {
         String type = type(jwt);
         return TYPE_ACCESS.equals(type) || TYPE_PERMANENT.equals(type);
-    }
-
-    /**
-     * 把“当前密钥 + 历史密钥”构造成 kid → 密钥表：当前密钥在前，历史密钥用于校验旧令牌。
-     *
-     * @param current  当前密钥，可为空（空时由调用方生成随机密钥）
-     * @param previous 历史密钥（可为空列表），每项至少 32 字节
-     * @return kid → 密钥（保持插入顺序）
-     */
-    public static Map<String, SecretKey> keyRing(String current, List<String> previous) {
-        Map<String, SecretKey> keys = new LinkedHashMap<>();
-        if (current != null && !current.isBlank()) {
-            SecretKey key = hmacKey(current);
-            keys.put(keyId(key), key);
-        }
-        if (previous != null) {
-            for (String secret : previous) {
-                if (secret == null || secret.isBlank()) {
-                    continue;
-                }
-                SecretKey key = hmacKey(secret);
-                keys.putIfAbsent(keyId(key), key);
-            }
-        }
-        return keys;
     }
 
     /**

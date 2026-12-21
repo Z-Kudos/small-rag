@@ -1,6 +1,8 @@
 package com.smallrag.ragmcp.web;
 
 import com.smallrag.ragmcp.rag.Exceptions;
+import com.smallrag.ragmcp.rag.QueryUnavailableException;
+import com.smallrag.ragmcp.rag.chat.ChatUnavailableException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -34,6 +36,17 @@ public class ApiExceptionHandler {
     public ResponseEntity<Map<String, String>> unauthorized(AuthenticationException exception) {
         log.debug("登录失败: {}", exception.getClass().getSimpleName());
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "用户名或密码错误"));
+    }
+
+    /**
+     * 对话 / 检索模型暂时不可用（功能未启用或熔断打开）：503，提示稍后重试或补配置。
+     *
+     * @param exception 不可用异常
+     * @return 503 + 根因消息
+     */
+    @ExceptionHandler({ChatUnavailableException.class, QueryUnavailableException.class})
+    public ResponseEntity<Map<String, String>> unavailable(RuntimeException exception) {
+        return error(HttpStatus.SERVICE_UNAVAILABLE, exception);
     }
 
     /**

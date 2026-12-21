@@ -2,7 +2,7 @@
 title: Web 控制台（Vue 前端、单用户登录、流式对话、Wiki）
 status: done
 version: 0.0.6
-updated: 2026-12-20
+updated: 2026-12-21
 owners: [zjk]
 template: docs/templates/design.md
 related: [README.md, DEV-MEMORY.md, docs/v0.0.6/plan.md]

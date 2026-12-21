@@ -38,7 +38,11 @@ async function select(documentId) {
   selectedId.value = documentId
   error.value = ''
   try {
-    page.value = await api(`/api/wiki/pages/${encodeURIComponent(documentId)}`)
+    const data = await api(`/api/wiki/pages/${encodeURIComponent(documentId)}`)
+    // 快速切换页面时丢弃过期响应
+    if (selectedId.value === documentId) {
+      page.value = data
+    }
   } catch (e) {
     error.value = e.message
   }
