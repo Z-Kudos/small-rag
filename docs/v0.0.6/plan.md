@@ -1,6 +1,6 @@
 ---
 title: v0.0.6 CI/CD、分类标签、有效期与内存优化规划
-status: implementing
+status: done
 version: 0.0.6
 updated: 2026-12-21
 owners: [zjk]

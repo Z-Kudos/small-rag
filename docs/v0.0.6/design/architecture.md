@@ -1,6 +1,6 @@
 ---
 title: v0.0.6 架构与设计要点（CI/CD、标签、有效期、内存）
-status: draft
+status: done
 version: 0.0.6
 updated: 2026-12-16
 owners: [zjk]

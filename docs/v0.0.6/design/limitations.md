@@ -1,6 +1,6 @@
 ---
 title: v0.0.6 已知限制与风险
-status: draft
+status: done
 version: 0.0.6
 updated: 2026-12-16
 owners: [zjk]
