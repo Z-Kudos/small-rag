@@ -21,7 +21,8 @@ public record ArchivedDocumentSummary(
         int textLength) {
 
     public ArchivedDocumentSummary {
-        metadata = metadata == null ? Map.of() : Map.copyOf(metadata);
+        // 与 ArchivedDocument 同一不变量与封装：保留插入顺序，索引文件与诊断输出稳定
+        metadata = ArchiveMetadata.filter(metadata);
     }
 
     /**

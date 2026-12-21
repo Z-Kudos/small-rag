@@ -1,6 +1,7 @@
 package com.smallrag.ragmcp.rag.graph;
 
-import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -31,14 +32,6 @@ public final class LinkResolver {
         public boolean found() {
             return docIds != null && !docIds.isEmpty();
         }
-
-        /** @return 唯一命中或为空时返回第一个；ambiguous 返回 null */
-        public String unique() {
-            if (docIds == null || docIds.size() != 1) {
-                return null;
-            }
-            return docIds.get(0);
-        }
     }
 
     private LinkResolver() {
@@ -47,40 +40,37 @@ public final class LinkResolver {
     /**
      * @param target            片段中的链接目标（已去除锚点/查询参数、URL decode）
      * @param currentSourcePath 当前文档的归档路径（可能为 null：rag_ingest 文档无路径）
-     * @param pathsByDocId      归档文档的 source_path（POSIX 规范化后）→ doc_id
+     * @param docIdByPath      归档文档的 source_path（POSIX 规范化后）→ doc_id
      */
     public static Result resolve(String target, String currentSourcePath,
-            Map<String, String> pathsByDocId) {
+            Map<String, String> docIdByPath) {
         String normalizedTarget = normalize(toPosix(target));
         if (normalizedTarget.isBlank()) {
             return new Result(List.of(), false);
         }
         // 1) 绝对路径直接命中
-        String exact = lookupByPath(pathsByDocId, normalizedTarget);
+        String exact = lookupByPath(docIdByPath, normalizedTarget);
         if (exact != null) {
             return Result.single(exact);
         }
-        // 2) 以当前文档所在目录为基准解析相对路径
-        if (currentSourcePath != null && !currentSourcePath.isBlank()) {
-            String parent = Path.of(currentSourcePath).getParent() == null
-                    ? "" : Path.of(currentSourcePath).getParent().toString();
-            String resolved = normalize(join(parent, normalizedTarget));
-            String fromCurrentDir = lookupByPath(pathsByDocId, resolved);
+        // 2) 以当前文档所在目录为基准解析相对路径：先拼原始目标再统一归一化，
+        //    预归一化会吞掉 ../ 的上跳语义（normalize 对孤立 .. 是丢弃）。
+        //    绝对目标只走上一步的精确匹配与后面的后缀匹配，不得退化为“当前目录 + 目标”。
+        if (!normalizedTarget.startsWith("/")
+                && currentSourcePath != null && !currentSourcePath.isBlank()) {
+            // docIdByPath 的 key 已 POSIX 规范化：当前路径也必须同口径，
+            // 否则反斜杠路径的父目录会被算成空串
+            String current = normalize(toPosix(currentSourcePath));
+            String fromCurrentDir = lookupByPath(docIdByPath, join(parentOf(current), target));
             if (fromCurrentDir != null) {
                 return Result.single(fromCurrentDir);
-            }
-            // 相对当前目录也可能带 ./
-            String resolvedFromDot = normalize(join(parent, "./" + normalizedTarget));
-            String dotted = lookupByPath(pathsByDocId, resolvedFromDot);
-            if (dotted != null) {
-                return Result.single(dotted);
             }
         }
         // 3) 后缀匹配（按 "/" + target 结尾）
         String suffix = "/" + normalizedTarget;
-        List<String> suffixMatches = pathsByDocId.keySet().stream()
+        List<String> suffixMatches = docIdByPath.keySet().stream()
                 .filter(path -> path.endsWith(suffix) || path.equals(normalizedTarget))
-                .map(pathsByDocId::get)
+                .map(docIdByPath::get)
                 .distinct()
                 .toList();
         if (suffixMatches.size() == 1) {
@@ -92,9 +82,21 @@ public final class LinkResolver {
         return new Result(List.of(), false);
     }
 
-    private static String lookupByPath(Map<String, String> pathsByDocId, String absolutePath) {
+    private static String lookupByPath(Map<String, String> docIdByPath, String absolutePath) {
         String normalized = normalize(toPosix(absolutePath));
-        return pathsByDocId.get(normalized);
+        return docIdByPath.get(normalized);
+    }
+
+    /**
+     * 取 POSIX 路径的父目录，纯字符串运算：不解析为 {@link java.nio.file.Path}，
+     * 因此用户元数据里的 NUL 等非法字符不会抛 {@code InvalidPathException} 中断整个图构建。
+     */
+    private static String parentOf(String path) {
+        int slash = path.lastIndexOf('/');
+        if (slash < 0) {
+            return "";
+        }
+        return slash == 0 ? "/" : path.substring(0, slash);
     }
 
     /** POSIX 化并折叠多余分隔符。 */
@@ -109,27 +111,37 @@ public final class LinkResolver {
         return posix;
     }
 
-    /** 归一化：拆分、去除 . 与 ..、去前导 ./ */
+    /**
+     * 归一化：拆分、去除 . 与 ..、去前导 ./。
+     *
+     * <p>相对路径越界的 {@code ..} 会被保留（{@code ../../a} 不再静默变成 {@code a}）；
+     * 绝对路径的 {@code ..} 在根处钳制，符合 POSIX 语义。
+     */
     public static String normalize(String path) {
         String posix = toPosix(path);
         if (posix.isBlank()) {
             return posix;
         }
+        boolean absolute = posix.startsWith("/");
         String[] segments = posix.split("/");
-        java.util.Deque<String> stack = new java.util.ArrayDeque<>();
+        Deque<String> stack = new ArrayDeque<>();
         for (String segment : segments) {
             if (segment.isEmpty() || ".".equals(segment)) {
                 continue;
             }
             if ("..".equals(segment)) {
-                stack.pollLast();
+                if (!stack.isEmpty() && !"..".equals(stack.peekLast())) {
+                    stack.pollLast();
+                } else if (!absolute) {
+                    // 相对路径保留上跳：丢弃会把越界链接重解释为基目录内路径
+                    stack.addLast("..");
+                }
                 continue;
             }
             stack.addLast(segment);
         }
         String joined = String.join("/", stack);
-        String root = posix.startsWith("/") ? "/" : "";
-        return root + joined;
+        return (absolute ? "/" : "") + joined;
     }
 
     private static String join(String parent, String child) {

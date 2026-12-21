@@ -10,13 +10,13 @@ import com.smallrag.ragmcp.rag.vectorstore.SqliteDocumentPointsPort;
 import com.smallrag.ragmcp.rag.vectorstore.SqliteVectorStore;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.embedding.EmbeddingModel;
-import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.SmartInitializingSingleton;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import tools.jackson.databind.ObjectMapper;
+
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * SQLite 向量库装配（{@code rag.vector-store.type=sqlite}）。
@@ -32,27 +32,47 @@ import tools.jackson.databind.ObjectMapper;
 @Slf4j
 public class SqliteVectorStoreConfig {
 
+    /**
+     * 同一 SQLite 文件的进程内写锁：向量库与 point 端口共享，写操作串行化。
+     */
     @Bean
-    @ConditionalOnMissingBean(VectorStore.class)
-    public SqliteVectorStore sqliteVectorStore(RagProperties properties, EmbeddingModel embeddingModel) {
+    public ReentrantLock sqliteWriteLock() {
+        return new ReentrantLock();
+    }
+
+    /**
+     * SQLite 向量库。
+     *
+     * <p>与 Qdrant 侧的 {@code VectorStore} 不同，这里不加
+     * {@code @ConditionalOnMissingBean(VectorStore.class)}：{@link #knowledgeBaseProbe}
+     * 与 {@link #sqliteInitializer} 按具体类型 {@link SqliteVectorStore} 注入，
+     * 条件跳过会让这两个 Bean 缺依赖。SQLite 模式下不存在第二个 VectorStore 来源：
+     * {@code spring.ai.vectorstore.type} 与 {@code rag.vector-store.type} 的一致性由
+     * {@link CommonRagConfig} 在启动前校验。
+     */
+    @Bean
+    public SqliteVectorStore sqliteVectorStore(RagProperties properties, EmbeddingModel embeddingModel,
+            ReentrantLock sqliteWriteLock, ObjectMapper objectMapper) {
         log.info("向量库后端: sqlite {}", properties.getVectorStore().getSqlite().getPath());
-        return new SqliteVectorStore(properties, embeddingModel);
+        return new SqliteVectorStore(properties, embeddingModel, sqliteWriteLock, objectMapper);
     }
 
     /**
      * 文档 point 底层操作端口：SQL 枚举/删除/父块取回/孤儿清理。
      */
     @Bean
-    public DocumentPointsPort sqliteDocumentPointsPort(RagProperties properties) {
-        return new SqliteDocumentPointsPort(properties.getVectorStore().getSqlite().getPath());
+    public DocumentPointsPort sqliteDocumentPointsPort(RagProperties properties,
+            ReentrantLock sqliteWriteLock) {
+        return new SqliteDocumentPointsPort(
+                properties.getVectorStore().getSqlite().getPath(), sqliteWriteLock);
     }
 
     /**
      * chunk 目录：供图查询与 Agent 面编辑工具枚举 chunk。
      */
     @Bean
-    public ChunkCatalog sqliteChunkCatalog(RagProperties properties) {
-        return new SqliteChunkCatalog(properties.getVectorStore().getSqlite().getPath());
+    public ChunkCatalog sqliteChunkCatalog(RagProperties properties, ObjectMapper objectMapper) {
+        return new SqliteChunkCatalog(properties.getVectorStore().getSqlite().getPath(), objectMapper);
     }
 
     /**
@@ -60,8 +80,9 @@ public class SqliteVectorStoreConfig {
      */
     @Bean
     public ReindexStateBackend sqliteReindexStateBackend(ObjectMapper objectMapper,
-            RagProperties properties) {
-        return new SqliteReindexStateBackend(objectMapper, properties.getVectorStore().getSqlite().getPath());
+            RagProperties properties, ReentrantLock sqliteWriteLock) {
+        return new SqliteReindexStateBackend(objectMapper,
+                properties.getVectorStore().getSqlite().getPath(), sqliteWriteLock);
     }
 
     /**
@@ -73,6 +94,11 @@ public class SqliteVectorStoreConfig {
             try {
                 return sqliteVectorStore.countChunks() == 0L;
             } catch (Exception e) {
+                if (Thread.currentThread().isInterrupted()) {
+                    // 与 Qdrant 探活一致：中断是取消信号，不能降级成“继续检索”
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("SQLite 探活被中断", e);
+                }
                 // SQLite 不可用：不短路，交给真实检索去暴露错误
                 log.debug("SQLite 探活失败，继续走检索: {}", e.toString());
                 return false;

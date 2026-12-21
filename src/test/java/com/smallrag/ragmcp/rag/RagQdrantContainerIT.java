@@ -5,10 +5,19 @@ import com.smallrag.ragmcp.config.RagProperties;
 import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import com.smallrag.ragmcp.rag.chunking.ChunkingService;
 import com.smallrag.ragmcp.rag.vectorstore.CleanupResult;
+import com.smallrag.ragmcp.rag.vectorstore.QdrantDocumentPointsPort;
+import com.smallrag.ragmcp.rag.vectorstore.QdrantScrolls;
+import com.smallrag.ragmcp.rag.vectorstore.TestEmbeddingModels;
 import io.qdrant.client.PointIdFactory;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.QdrantGrpcClient;
+import io.qdrant.client.grpc.Common.Condition;
+import io.qdrant.client.grpc.Common.FieldCondition;
+import io.qdrant.client.grpc.Common.Filter;
+import io.qdrant.client.grpc.Common.Match;
+import io.qdrant.client.grpc.JsonWithInt.Value;
 import io.qdrant.client.grpc.Points.PointStruct;
+import io.qdrant.client.grpc.Points.ScrollPoints;
 import io.qdrant.client.grpc.Points.Vector;
 import io.qdrant.client.grpc.Points.Vectors;
 import org.junit.jupiter.api.AfterAll;
@@ -16,21 +25,21 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.springframework.ai.document.Document;
-import org.springframework.ai.embedding.Embedding;
 import org.springframework.ai.embedding.EmbeddingModel;
-import org.springframework.ai.embedding.EmbeddingRequest;
-import org.springframework.ai.embedding.EmbeddingResponse;
 import org.springframework.ai.vectorstore.qdrant.QdrantVectorStore;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.DockerImageName;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -56,23 +65,31 @@ class RagQdrantContainerIT {
     private static EmbeddingModel embeddingModel;
 
     @TempDir
-    static Path archiveDir;
+    Path archiveDir;
 
     private RagService ragService;
 
     @BeforeAll
     static void startQdrant() throws Exception {
-        String image = System.getProperty("smallrag.qdrant.image",
-                System.getenv().getOrDefault("SMALL_RAG_QDRANT_IMAGE", "qdrant/qdrant:latest"));
+        // 默认按 digest 钉版保证可复现；本地镜像可用 -Dsmallrag.qdrant.image 或
+        // SMALL_RAG_QDRANT_IMAGE 覆盖（如 qdrant/qdrant:latest）。
+        // 懒解析：静态初始化会在覆盖参数生效前就读取钉版文件（工作目录不对时直接初始化失败）。
+        String image = System.getProperty("smallrag.qdrant.image");
+        if (image == null) {
+            image = System.getenv("SMALL_RAG_QDRANT_IMAGE");
+        }
+        if (image == null) {
+            image = pinnedQdrantImage();
+        }
         qdrant = new GenericContainer<>(DockerImageName.parse(image))
                 .withExposedPorts(6333, 6334)
                 .waitingFor(Wait.forHttp("/readyz").forPort(6333)
-                        .withStartupTimeout(java.time.Duration.ofSeconds(120)));
+                        .withStartupTimeout(Duration.ofSeconds(120)));
         qdrant.start();
 
         client = new QdrantClient(QdrantGrpcClient.newBuilder(
                 qdrant.getHost(), qdrant.getMappedPort(6334), false).build());
-        embeddingModel = new HashEmbeddingModel(DIMENSION);
+        embeddingModel = TestEmbeddingModels.hashing(DIMENSION);
         vectorStore = QdrantVectorStore.builder(client, embeddingModel)
                 .collectionName(COLLECTION)
                 .initializeSchema(true)
@@ -82,17 +99,20 @@ class RagQdrantContainerIT {
 
     @AfterAll
     static void stopQdrant() {
-        if (client != null) {
-            client.close();
-        }
-        if (qdrant != null) {
-            qdrant.stop();
+        try {
+            if (client != null) {
+                client.close();
+            }
+        } finally {
+            if (qdrant != null) {
+                qdrant.stop();
+            }
         }
     }
 
     @BeforeEach
     void setUp() throws Exception {
-        client.deleteAsync(COLLECTION, io.qdrant.client.grpc.Common.Filter.newBuilder().build())
+        client.deleteAsync(COLLECTION, Filter.getDefaultInstance())
                 .get(30, TimeUnit.SECONDS);
         RagProperties properties = new RagProperties();
         properties.setArchiveDir(archiveDir.toString());
@@ -102,21 +122,22 @@ class RagQdrantContainerIT {
         ragService = new RagService(vectorStore, properties, new QueryCircuitBreaker(properties),
                 qdrantProperties, () -> false,
                 new ChunkingService(properties, embeddingModel), archive,
-                new com.smallrag.ragmcp.rag.vectorstore.QdrantDocumentPointsPort(client, qdrantProperties),
-                embeddingModel);
+                new QdrantDocumentPointsPort(client, qdrantProperties),
+                embeddingModel, new IndexActivityGuard());
     }
 
     @Test
     void ingestThenQueryReturnsIndexedContent() {
+        // 唯一 token 只出现在入库文本里：命中错误片段或空上下文都无法通过断言
+        String token = "unique-token-" + UUID.randomUUID();
         String text = "Qdrant 是一个向量数据库，负责保存文本片段的向量。"
-                + "small-rag 通过 Embedding 模型把查询转换成向量，再在 Qdrant 中做相似度检索。";
+                + "small-rag 通过 Embedding 模型把查询转换成向量，再在 Qdrant 中做相似度检索。"
+                + "本段落的唯一标记是 " + token + "。";
         ragService.ingest(text, Map.of("source", "container-it"));
 
-        String answer = ragService.query("Qdrant 向量数据库如何做相似度检索？", 3);
+        String answer = ragService.query("Qdrant 向量数据库如何做相似度检索？", 3, null, null);
 
-        assertThat(answer)
-                .contains("Qdrant")
-                .contains("向量");
+        assertThat(answer).contains(token);
     }
 
     @Test
@@ -128,6 +149,8 @@ class RagQdrantContainerIT {
         long second = upsertAndCount(documentId, text);
         long third = upsertAndCount(documentId, text);
 
+        // 切分/写入回归导致一个 point 都没写时，0==0==0 不能真空通过
+        assertThat(first).isPositive();
         assertThat(second).isEqualTo(first);
         assertThat(third).isEqualTo(first);
     }
@@ -137,6 +160,12 @@ class RagQdrantContainerIT {
         String text = "# 标题\n\n" + "孤儿清理测试正文。".repeat(60);
         ragService.ingest(text, Map.of());
         long before = countPoints();
+        long parentsBefore = countParentPoints();
+        Set<UUID> liveParentsBefore = pointIds(parentFilter());
+        // 正数前提（F-11-3）：ingest 若回归为零写入，before+2/按 id 相等仍会真空通过
+        assertThat(before).isPositive();
+        assertThat(parentsBefore).isPositive();
+        assertThat(liveParentsBefore).isNotEmpty();
 
         UUID orphanParent = UUID.randomUUID();
         UUID legacy = UUID.randomUUID();
@@ -149,11 +178,57 @@ class RagQdrantContainerIT {
                         "doc_id", UUID.randomUUID().toString()))))
                 .get(30, TimeUnit.SECONDS);
         assertThat(countPoints()).isEqualTo(before + 2);
+        assertThat(countParentPoints()).isEqualTo(parentsBefore + 1);
 
         CleanupResult result = ragService.cleanupOrphans();
 
+        // 逐字段断言：误删别的点又漏删 legacy 时，总数相等不能掩盖
         assertThat(result.orphanParents()).isEqualTo(1);
+        assertThat(result.legacyPoints()).isEqualTo(1);
+        assertThat(result.parentPoints()).isEqualTo((int) (parentsBefore + 1));
         assertThat(countPoints()).isEqualTo(before);
+        assertThat(countParentPoints()).isEqualTo(parentsBefore);
+        // 按 id 断言：误删一个合法父块、放过孤儿时总数仍可能相等
+        assertThat(pointIds(parentFilter())).containsExactlyInAnyOrderElementsOf(liveParentsBefore);
+        assertThat(pointIds(Filter.getDefaultInstance())).doesNotContain(orphanParent, legacy);
+    }
+
+    private static String pinnedQdrantImage() {
+        Path file = Path.of("docker", "qdrant-image.txt");
+        try {
+            return Files.readString(file).strip();
+        } catch (Exception e) {
+            throw new IllegalStateException("读取 Qdrant 钉版镜像失败: " + file.toAbsolutePath(), e);
+        }
+    }
+
+    private static Set<UUID> pointIds(Filter filter) throws Exception {
+        Set<UUID> ids = new HashSet<>();
+        ScrollPoints request = ScrollPoints.newBuilder()
+                .setCollectionName(COLLECTION)
+                .setFilter(filter)
+                .setLimit(QdrantScrolls.DEFAULT_PAGE_SIZE)
+                .build();
+        // 复用生产分页循环：单页读取在集合超过一页时会静默截断，集合比较就失去意义
+        boolean complete = QdrantScrolls.paginate(request,
+                r -> client.scrollAsync(r).get(30, TimeUnit.SECONDS),
+                response -> response.getResultList().forEach(
+                        point -> ids.add(UUID.fromString(point.getId().getUuid()))));
+        assertThat(complete).as("scroll 分页不得出现重复 offset 环").isTrue();
+        return ids;
+    }
+
+    private static Filter parentFilter() {
+        return Filter.newBuilder()
+                .addMust(Condition.newBuilder()
+                        .setField(FieldCondition.newBuilder()
+                                .setKey("chunk_type")
+                                .setMatch(Match.newBuilder().setKeyword("parent"))))
+                .build();
+    }
+
+    private long countParentPoints() throws Exception {
+        return client.countAsync(COLLECTION, parentFilter(), true).get(30, TimeUnit.SECONDS);
     }
 
     private long upsertAndCount(String documentId, String text) throws Exception {
@@ -172,74 +247,16 @@ class RagQdrantContainerIT {
                         .setVector(Vector.newBuilder().addAllData(vector("orphan")))
                         .build());
         payload.forEach((key, value) -> point.putPayload(key,
-                io.qdrant.client.grpc.JsonWithInt.Value.newBuilder().setStringValue(value).build()));
+                Value.newBuilder().setStringValue(value).build()));
         return point.build();
     }
 
     private static List<Float> vector(String text) {
-        float[] embedding = HashEmbeddingModel.embed(text, DIMENSION);
+        float[] embedding = TestEmbeddingModels.hashingEmbedding(text, DIMENSION);
         List<Float> values = new ArrayList<>(embedding.length);
         for (float value : embedding) {
             values.add(value);
         }
         return values;
-    }
-
-    /**
-     * 确定性哈希 Embedding：不依赖外部模型，只用于验证真实 Qdrant 的读写链路。
-     */
-    private static final class HashEmbeddingModel implements EmbeddingModel {
-
-        private final int dimension;
-
-        private HashEmbeddingModel(int dimension) {
-            this.dimension = dimension;
-        }
-
-        @Override
-        public EmbeddingResponse call(EmbeddingRequest request) {
-            List<Embedding> embeddings = new ArrayList<>();
-            List<String> inputs = request.getInstructions();
-            for (int i = 0; i < inputs.size(); i++) {
-                embeddings.add(new Embedding(embed(inputs.get(i), dimension), i));
-            }
-            return new EmbeddingResponse(embeddings);
-        }
-
-        @Override
-        public float[] embed(Document document) {
-            return embed(document.getText(), dimension);
-        }
-
-        @Override
-        public float[] embed(String text) {
-            return embed(text, dimension);
-        }
-
-        @Override
-        public int dimensions() {
-            return dimension;
-        }
-
-        private static float[] embed(String text, int dimension) {
-            float[] values = new float[dimension];
-            if (text == null) {
-                return values;
-            }
-            for (int i = 0; i < text.length(); i++) {
-                values[Math.floorMod(text.charAt(i) * 31 + i, dimension)] += 1f;
-            }
-            double norm = 0;
-            for (float value : values) {
-                norm += value * value;
-            }
-            if (norm > 0) {
-                float scale = (float) (1.0 / Math.sqrt(norm));
-                for (int i = 0; i < values.length; i++) {
-                    values[i] *= scale;
-                }
-            }
-            return values;
-        }
     }
 }

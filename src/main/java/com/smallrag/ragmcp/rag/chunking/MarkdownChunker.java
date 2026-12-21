@@ -1,18 +1,20 @@
 package com.smallrag.ragmcp.rag.chunking;
 
+import com.smallrag.ragmcp.rag.chunking.MarkdownDocumentParser.Block;
+import com.smallrag.ragmcp.rag.chunking.MarkdownDocumentParser.BlockType;
+import com.smallrag.ragmcp.rag.chunking.MarkdownDocumentParser.Section;
 import org.springframework.ai.embedding.EmbeddingModel;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -21,37 +23,33 @@ import java.util.stream.Collectors;
  * <p>目标输入是标准 Markdown 或 Obsidian 兼容 Markdown，支持中英文。实现重点：
  * <ul>
  * <li>按 ATX / Setext 标题分节，并把标题路径写入 metadata；</li>
- * <li>fenced code、缩进代码、表格、引用/标注块作为受保护块，不按字符切断；</li>
+ * <li>fenced code、缩进代码、表格、数学块作为受保护块，不按字符切断；
+ *     引用/标注块在语义切分中仍参与质心合并（只在超长时才回落拆分）；</li>
  * <li>支持 YAML frontmatter，并提取 title / tags / aliases / description 元数据；</li>
  * <li>识别 Obsidian callout、wikilink，并保留原文；</li>
  * <li>超长块才回落到递归字符切分或按行切分。</li>
  * </ul>
  *
+ * <p>结构解析（frontmatter、块、分节）委托给 {@link MarkdownDocumentParser}，
+ * 超长块拆分委托给 {@link OversizedBlockSplitter}；本类只负责编排与语义合并。
+ *
  * @author zjk
  */
 public final class MarkdownChunker {
 
-    public static final String FIELD_HEADING = "heading";
-    public static final String FIELD_HEADING_LEVEL = "heading_level";
-    public static final String FIELD_HEADING_PATH = "heading_path";
+    // 常量由结构层 MarkdownDocumentParser 拥有，这里保留公开别名供调用方使用
+    public static final String FIELD_HEADING = MarkdownDocumentParser.FIELD_HEADING;
+    public static final String FIELD_HEADING_LEVEL = MarkdownDocumentParser.FIELD_HEADING_LEVEL;
+    public static final String FIELD_HEADING_PATH = MarkdownDocumentParser.FIELD_HEADING_PATH;
 
-    private static final Pattern HEADING = Pattern.compile("^(#{1,6})\\s+(.+?)\\s*#*\\s*$");
-    private static final Pattern SETEXT_UNDERLINE = Pattern.compile("^\\s*(=+|-+)\\s*$");
-    private static final Pattern FENCE_START = Pattern.compile("^\\s*(`{3,}|~{3,})(.*)$");
-    private static final Pattern LIST_ITEM = Pattern.compile("^(\\s*)([-*+]|\\d+[.)])\\s+(.*)$");
-    private static final Pattern HORIZONTAL_RULE = Pattern.compile(
-            "^\\s*(?:(?:\\*\\s*){3,}|(?:-\\s*){3,}|(?:_\\s*){3,})$");
-    private static final Pattern TABLE_SEPARATOR = Pattern.compile(
-            "^\\s*\\|?\\s*:?-{3,}:?\\s*(?:\\|\\s*:?-{3,}:?\\s*)+\\|?\\s*$");
-    private static final Pattern WIKILINK = Pattern.compile("\\[\\[([^\\]|#]+)(?:[#|][^\\]]*)?]]");
-    private static final Pattern CALLOUT = Pattern.compile("^\\s*>\\s*\\[!.*");
-
-    /**
-     * 超长文本块回落到递归切分时使用的分隔符。
-     */
-    private static final List<String> TEXT_SEPARATORS = List.of(
-            "\n\n", "\n", "。", "！", "？", "；", "…",
-            ". ", "! ", "? ", "; ", "，", ", ", " ");
+    /** 片段正文格式标记。 */
+    public static final String FIELD_CONTENT_FORMAT = "content_format";
+    /** 片段包含的 Markdown 块类型（逗号分隔）。 */
+    public static final String FIELD_BLOCK_TYPES = "markdown_block_types";
+    /** 片段中的 wikilink 目标（字符串数组，与 links 一致）；无链接时不写入。 */
+    public static final String FIELD_WIKILINKS = "wikilinks";
+    /** 片段来自超长块的拆分。 */
+    public static final String FIELD_OVERSIZED_BLOCK = "oversized_block";
 
     private MarkdownChunker() {
     }
@@ -59,7 +57,7 @@ public final class MarkdownChunker {
     /**
      * @param markdown           Markdown 原文
      * @param maxChars           单块最大字符数
-     * @param overlap            相邻块重叠字符数（仅文本类块生效）
+     * @param overlap            相邻块重叠（全宽当量，仅文本类块生效）
      * @param headingSeparator   标题路径分隔符，例如 " > "
      * @param inheritedMetadata  从父块继承的元数据，可为空
      * @return 按原文顺序排列的片段
@@ -73,17 +71,15 @@ public final class MarkdownChunker {
             return List.of();
         }
 
-        int effectiveMax = Math.max(1, maxChars);
-        int effectiveOverlap = Math.max(0, Math.min(overlap, effectiveMax / 2));
-        String separator = (headingSeparator == null || headingSeparator.isBlank())
-                ? " > "
-                : headingSeparator;
+        // 本方法是窗口归一化的唯一入口：入参可以未归一化，重复归一化是幂等的。
+        // 服务层用同样的 ChunkWindow 规则只是为了签名与切分口径一致。
+        int effectiveMax = ChunkWindow.normalizeSize(maxChars);
+        int effectiveOverlap = ChunkWindow.normalizeOverlap(effectiveMax, overlap, effectiveMax / 2);
+        String separator = ChunkingSettings.effectiveHeadingSeparator(headingSeparator);
         Map<String, Object> inherited = inheritedMetadata == null ? Map.of() : inheritedMetadata;
 
-        String normalized = markdown.replace("\r\n", "\n").replace('\r', '\n').strip();
-        Parsed parsed = parseFrontMatter(normalized);
-        List<Block> blocks = parseBlocks(parsed.body());
-        List<Section> sections = buildSections(blocks, separator, inherited, parsed.metadata());
+        // F-7-11：生产路径只取 sections（parseSections），不经携带块列表的 ParsedDocument
+        List<Section> sections = MarkdownDocumentParser.parseSections(markdown, separator, inherited);
 
         List<TextChunk> chunks = new ArrayList<>();
         for (Section section : sections) {
@@ -92,6 +88,25 @@ public final class MarkdownChunker {
         return chunks;
     }
 
+    /**
+     * 语义切分参数对象（F-7-14）：收拢原九个位置参数中属于切分配置的六项，
+     * 相邻 double/int 不再靠位置区分，新增参数只改本记录与一处构造点。
+     *
+     * @param maxChars             单块最大字符数
+     * @param minChars             单块目标最小字符数，未达到时优先继续合并
+     * @param headingSeparator     标题路径分隔符，例如 " > "
+     * @param threshold            合并阈值：文本块向量与当前块质心的余弦相似度低于该值时断开
+     * @param breakpointPercentile 断点分位数（0~1）：&gt; 0 时忽略 threshold，改用节内相邻
+     *                             文本块相似度的该分位数作为断点阈值，对语言与模型分布差异更鲁棒
+     * @param batchSize            单次 Embedding 请求的文本块数，必须为正数
+     */
+    public record SemanticOptions(int maxChars,
+            int minChars,
+            String headingSeparator,
+            double threshold,
+            double breakpointPercentile,
+            int batchSize) {
+    }
 
     /**
      * 语义感知的 Markdown 切分：标题分节 + 文本块级质心比较。
@@ -103,50 +118,41 @@ public final class MarkdownChunker {
      * 回落到句子级语义切分（{@link SemanticTextChunker}）。
      *
      * @param markdown          Markdown 原文
-     * @param maxChars          单块最大字符数
-     * @param minChars          单块目标最小字符数，未达到时优先继续合并
-     * @param headingSeparator  标题路径分隔符，例如 " > "
      * @param inheritedMetadata 从上层继承的元数据，可为空
      * @param embeddingModel    用于计算文本块向量的模型
-     * @param threshold         合并阈值：文本块向量与当前块质心的余弦相似度低于该值时断开
-     * @param breakpointPercentile 断点分位数（0~1）：&gt; 0 时忽略 threshold，改用节内相邻
-     *                           文本块相似度的该分位数作为断点阈值，对语言与模型分布差异更鲁棒
-     * @param batchSize         单次 Embedding 请求的文本块数
+     * @param options           切分配置（见 {@link SemanticOptions}）
      * @return 按原文顺序排列的片段
+     * @throws IllegalArgumentException options 为 null，或 batchSize 小于 1（F-6-5）
      */
     public static List<TextChunk> chunkSemantic(String markdown,
-            int maxChars,
-            int minChars,
-            String headingSeparator,
             Map<String, Object> inheritedMetadata,
             EmbeddingModel embeddingModel,
-            double threshold,
-            double breakpointPercentile,
-            int batchSize) {
+            SemanticOptions options) {
         if (markdown == null || markdown.isBlank()) {
             return List.of();
         }
+        Objects.requireNonNull(options, "SemanticOptions 不能为 null");
+        if (options.batchSize() < 1) {
+            throw new IllegalArgumentException("batchSize 必须 >= 1，当前值: " + options.batchSize());
+        }
 
-        int effectiveMax = Math.max(1, maxChars);
-        int effectiveMin = Math.max(0, Math.min(minChars, effectiveMax));
-        String separator = (headingSeparator == null || headingSeparator.isBlank())
-                ? " > "
-                : headingSeparator;
+        int effectiveMax = ChunkWindow.normalizeSize(options.maxChars());
+        int effectiveMin = Math.max(0, Math.min(options.minChars(), effectiveMax));
+        String separator = ChunkingSettings.effectiveHeadingSeparator(options.headingSeparator());
         Map<String, Object> inherited = inheritedMetadata == null ? Map.of() : inheritedMetadata;
 
-        String normalized = markdown.replace("\r\n", "\n").replace('\r', '\n').strip();
-        Parsed parsed = parseFrontMatter(normalized);
-        List<Block> blocks = parseBlocks(parsed.body());
-        List<Section> sections = buildSections(blocks, separator, inherited, parsed.metadata());
-        Map<String, float[]> vectorByText = embedTextBlocks(sections, embeddingModel, batchSize, effectiveMax);
-        double effectiveThreshold = breakpointPercentile > 0d
-                ? breakpointThreshold(sections, vectorByText, threshold, breakpointPercentile)
-                : threshold;
+        List<Section> sections = MarkdownDocumentParser.parseSections(markdown, separator, inherited);
+        Map<String, float[]> vectorByText = embedTextBlocks(sections, embeddingModel,
+                options.batchSize(), effectiveMax);
+        double effectiveThreshold = options.breakpointPercentile() > 0d
+                ? breakpointThreshold(sections, vectorByText, options.threshold(),
+                        options.breakpointPercentile())
+                : options.threshold();
 
         List<TextChunk> chunks = new ArrayList<>();
         for (Section section : sections) {
             chunkSectionSemantic(section, effectiveMax, effectiveMin, effectiveThreshold,
-                    vectorByText, embeddingModel, batchSize, chunks);
+                    vectorByText, embeddingModel, options.batchSize(), chunks);
         }
         return chunks;
     }
@@ -171,7 +177,8 @@ public final class MarkdownChunker {
             return Map.of();
         }
         List<String> ordered = new ArrayList<>(texts);
-        List<float[]> vectors = SemanticTextChunker.embedAll(embeddingModel, ordered, Math.max(1, batchSize));
+        // F-6-5：不再本地钳制——batchSize 契约与 embedAll 一致（入口已校验，这里透传）
+        List<float[]> vectors = SemanticTextChunker.embedAll(embeddingModel, ordered, batchSize);
         Map<String, float[]> vectorByText = new HashMap<>();
         for (int i = 0; i < ordered.size(); i++) {
             vectorByText.put(ordered.get(i), vectors.get(i));
@@ -182,8 +189,10 @@ public final class MarkdownChunker {
     /**
      * 分位数断点阈值：取节内相邻文本块相似度的指定分位数。
      * 相似样本不足（无法形成相邻对）时回落到绝对阈值。
+     *
+     * <p>包级可见以便直接锁定“受保护块不参与相邻对”的行为。
      */
-    private static double breakpointThreshold(List<Section> sections,
+    static double breakpointThreshold(List<Section> sections,
             Map<String, float[]> vectorByText,
             double fallbackThreshold,
             double percentile) {
@@ -191,8 +200,14 @@ public final class MarkdownChunker {
         for (Section section : sections) {
             float[] previous = null;
             for (Block block : section.blocks()) {
+                if (!isTextLike(block)) {
+                    // 受保护/超长/标题块不参与分位样本：重置相邻基线，避免跨界对污染阈值
+                    previous = null;
+                    continue;
+                }
                 float[] vector = vectorByText.get(block.text());
                 if (vector == null) {
+                    previous = null;
                     continue;
                 }
                 if (previous != null) {
@@ -237,15 +252,14 @@ public final class MarkdownChunker {
             }
 
             if (TextWeights.weight(block.text()) > maxChars) {
-                merge.flush();
-                List<String> pieces = isTextLike(block)
-                        ? SemanticTextChunker.chunk(block.text(), embeddingModel,
-                                maxChars, minChars, threshold, batchSize)
-                        : splitOversized(block, maxChars, 0);
-                for (String piece : pieces) {
-                    chunks.add(toChunk(piece, section, List.of(block), true));
+                List<String> pieces = emitOversized(block, section, chunks, merge::flush,
+                        oversized -> isTextLike(oversized)
+                                ? SemanticTextChunker.chunk(oversized.text(), embeddingModel,
+                                        maxChars, minChars, threshold, batchSize)
+                                : OversizedBlockSplitter.split(oversized, maxChars, 0));
+                if (!pieces.isEmpty()) {
+                    merge.invalidateTail();
                 }
-                merge.invalidateTail();
                 continue;
             }
 
@@ -272,7 +286,7 @@ public final class MarkdownChunker {
     }
 
     /**
-     * 语义合并累积器：维护当前块缓冲与累积质心，并支持尾块回收。
+     * 语义合并累积器：维护当前块缓冲、运行权重与累积质心，并支持尾块回收。
      */
     private static final class SemanticMerge {
 
@@ -280,6 +294,7 @@ public final class MarkdownChunker {
         private final int maxChars;
         private final List<TextChunk> chunks;
         private final List<Block> buffer = new ArrayList<>();
+        private double weight;
         private float[] centroidSum;
         private String lastText;
         private List<Block> lastBlocks;
@@ -300,6 +315,7 @@ public final class MarkdownChunker {
             lastBlocks = new ArrayList<>(buffer);
             buffer.clear();
             centroidSum = null;
+            weight = 0d;
         }
 
         void invalidateTail() {
@@ -310,17 +326,21 @@ public final class MarkdownChunker {
         boolean shouldBreak(float[] vector, int minChars, double threshold) {
             return vector != null
                     && centroidSum != null
-                    && textLength(buffer) >= minChars
+                    && weight >= minChars
                     && SemanticTextChunker.cosine(centroidSum, vector) < threshold;
         }
 
         void add(Block block, float[] vector) {
-            if (!buffer.isEmpty()
-                    && textLength(buffer) + TextWeights.weight(separator(buffer.get(buffer.size() - 1), block))
-                            + TextWeights.weight(block.text()) > maxChars) {
+            double blockWeight = TextWeights.weight(block.text());
+            double separatorWeight = buffer.isEmpty()
+                    ? 0d
+                    : TextWeights.weight(separator(buffer.get(buffer.size() - 1), block));
+            if (!buffer.isEmpty() && weight + separatorWeight + blockWeight > maxChars) {
                 flush();
+                separatorWeight = 0d;
             }
             buffer.add(block);
+            weight += separatorWeight + blockWeight;
             if (vector != null) {
                 if (centroidSum == null) {
                     centroidSum = vector.clone();
@@ -334,405 +354,52 @@ public final class MarkdownChunker {
 
         /**
          * 收尾：最后一块低于 minChars 时回收到上一条普通文本块中，避免碎块。
+         * 合并文本用 {@link #joinBlocks} 生成，分隔符与权重检查都与正常合并一致。
          */
         void finish(int minChars) {
             if (buffer.isEmpty()) {
                 return;
             }
             String text = joinBlocks(buffer);
-            if (TextWeights.weight(text) < minChars && lastText != null
-                    && TextWeights.weight(lastText) + 0.5 + TextWeights.weight(text) <= maxChars) {
+            if (TextWeights.weight(text) < minChars && lastText != null) {
                 List<Block> combined = new ArrayList<>(lastBlocks);
                 combined.addAll(buffer);
-                chunks.set(chunks.size() - 1, toChunk(lastText + "\n\n" + text, section, combined, false));
-            } else {
-                chunks.add(toChunk(text, section, buffer, false));
+                String joined = joinBlocks(combined);
+                if (TextWeights.weight(joined) <= maxChars) {
+                    chunks.set(chunks.size() - 1, toChunk(joined, section, combined, false));
+                    buffer.clear();
+                    weight = 0d;
+                    return;
+                }
             }
+            chunks.add(toChunk(text, section, buffer, false));
             buffer.clear();
+            weight = 0d;
         }
     }
 
     /**
-     * 解析 YAML frontmatter，返回正文和可用的元数据。
+     * 超长块公共处理（F-7-15）：冲刷当前合并缓冲 → 按策略拆分 → 每片作为 oversized
+     * 片段输出。普通与语义两条循环只差拆分策略与冲刷动作，骨架在此共用。
+     *
+     * @param block   超长块
+     * @param section 所属 section
+     * @param chunks  输出列表
+     * @param flush   冲刷当前合并缓冲
+     * @param split   拆分策略（语义走句子级、普通走递归/按行）
+     * @return 拆出的片段（调用方据此更新 overlap/尾部状态）
      */
-    private static Parsed parseFrontMatter(String markdown) {
-        String[] lines = markdown.split("\n", -1);
-        if (lines.length < 3 || !"---".equals(lines[0].strip())) {
-            return new Parsed(markdown, Map.of());
+    private static List<String> emitOversized(Block block,
+            Section section,
+            List<TextChunk> chunks,
+            Runnable flush,
+            Function<Block, List<String>> split) {
+        flush.run();
+        List<String> pieces = split.apply(block);
+        for (String piece : pieces) {
+            chunks.add(toChunk(piece, section, List.of(block), true));
         }
-
-        int end = -1;
-        for (int i = 1; i < lines.length; i++) {
-            String line = lines[i].strip();
-            if ("---".equals(line) || "...".equals(line)) {
-                end = i;
-                break;
-            }
-        }
-        if (end < 0) {
-            return new Parsed(markdown, Map.of());
-        }
-
-        // 只有中间确实存在 YAML key 时才按 frontmatter 处理，避免把 "---\n正文\n---" 误判
-        boolean hasYamlKey = false;
-        for (int i = 1; i < end; i++) {
-            if (lines[i].matches("^[A-Za-z0-9_-]+\\s*:.*")) {
-                hasYamlKey = true;
-                break;
-            }
-        }
-        if (!hasYamlKey) {
-            return new Parsed(markdown, Map.of());
-        }
-
-        Map<String, Object> metadata = parseFrontMatterMetadata(
-                Arrays.asList(lines).subList(1, end));
-        String body = String.join("\n", Arrays.copyOfRange(lines, end + 1, lines.length)).strip();
-        return new Parsed(body, metadata);
-    }
-
-    /**
-     * 只提取对检索有用的常见 frontmatter 字段，避免把任意 YAML 塞进向量 payload。
-     */
-    private static Map<String, Object> parseFrontMatterMetadata(List<String> lines) {
-        Map<String, Object> metadata = new LinkedHashMap<>();
-        String currentKey = null;
-        List<String> currentValues = new ArrayList<>();
-
-        for (String rawLine : lines) {
-            String line = rawLine.strip();
-            if (line.isEmpty() || line.startsWith("#")) {
-                continue;
-            }
-            if (line.startsWith("- ") && currentKey != null) {
-                currentValues.add(unquote(line.substring(2).strip()));
-                continue;
-            }
-
-            int colon = line.indexOf(':');
-            if (colon <= 0) {
-                continue;
-            }
-            putFrontMatter(metadata, currentKey, currentValues);
-            currentKey = line.substring(0, colon).strip().toLowerCase(Locale.ROOT);
-            String value = line.substring(colon + 1).strip();
-            currentValues = new ArrayList<>();
-            if (!value.isEmpty()) {
-                currentValues.add(unquote(value));
-            }
-        }
-        putFrontMatter(metadata, currentKey, currentValues);
-        return metadata;
-    }
-
-    private static void putFrontMatter(Map<String, Object> metadata, String key, List<String> values) {
-        if (key == null || values.isEmpty()) {
-            return;
-        }
-        String value = String.join(", ", values);
-        if (value.startsWith("[") && value.endsWith("]")) {
-            value = value.substring(1, value.length() - 1).strip();
-        }
-        switch (key) {
-            case "title" -> metadata.put("frontmatter_title", value);
-            case "tags" -> metadata.put("frontmatter_tags", value);
-            case "aliases" -> metadata.put("frontmatter_aliases", value);
-            case "description" -> metadata.put("frontmatter_description", value);
-            default -> {
-                // 其它 frontmatter 字段暂不进入 payload
-            }
-        }
-    }
-
-    private static String unquote(String value) {
-        if (value.length() >= 2) {
-            char first = value.charAt(0);
-            char last = value.charAt(value.length() - 1);
-            if ((first == '"' && last == '"') || (first == '\'' && last == '\'')) {
-                return value.substring(1, value.length() - 1);
-            }
-        }
-        return value;
-    }
-
-    private static List<Block> parseBlocks(String body) {
-        List<Block> blocks = new ArrayList<>();
-        String[] lines = body.split("\n", -1);
-        int i = 0;
-
-        while (i < lines.length) {
-            String line = lines[i];
-            if (line.isBlank()) {
-                i++;
-                continue;
-            }
-
-            Matcher fence = FENCE_START.matcher(line);
-            if (fence.matches()) {
-                String marker = fence.group(1);
-                char fenceChar = marker.charAt(0);
-                int fenceLength = marker.length();
-                List<String> content = new ArrayList<>();
-                content.add(line.stripTrailing());
-                i++;
-                while (i < lines.length) {
-                    String current = lines[i];
-                    content.add(current.stripTrailing());
-                    i++;
-                    if (isFenceClose(current, fenceChar, fenceLength)) {
-                        break;
-                    }
-                }
-                blocks.add(new Block(BlockType.CODE, String.join("\n", content).strip(), 0, null));
-                continue;
-            }
-
-            String stripped = line.strip();
-            if (stripped.startsWith("$$")) {
-                List<String> content = new ArrayList<>();
-                content.add(line.stripTrailing());
-                i++;
-                if (!stripped.equals("$$")) {
-                    // 单行 $$...$$，不继续吞后续内容
-                    blocks.add(new Block(BlockType.MATH, content.get(0).strip(), 0, null));
-                    continue;
-                }
-                while (i < lines.length) {
-                    String current = lines[i];
-                    content.add(current.stripTrailing());
-                    i++;
-                    if ("$$".equals(current.strip())) {
-                        break;
-                    }
-                }
-                blocks.add(new Block(BlockType.MATH, String.join("\n", content).strip(), 0, null));
-                continue;
-            }
-
-            Matcher heading = HEADING.matcher(line);
-            if (heading.matches()) {
-                int level = heading.group(1).length();
-                String text = heading.group(2).strip();
-                blocks.add(new Block(BlockType.HEADING, line.strip(), level, text));
-                i++;
-                continue;
-            }
-
-            if (i + 1 < lines.length
-                    && !line.isBlank()
-                    && !LIST_ITEM.matcher(line).matches()
-                    && SETEXT_UNDERLINE.matcher(lines[i + 1]).matches()
-                    && !SETEXT_UNDERLINE.matcher(line).matches()) {
-                String underline = lines[i + 1].strip();
-                int level = underline.startsWith("=") ? 1 : 2;
-                blocks.add(new Block(BlockType.HEADING,
-                        line.strip() + "\n" + underline, level, line.strip()));
-                i += 2;
-                continue;
-            }
-
-            if (HORIZONTAL_RULE.matcher(line).matches()) {
-                blocks.add(new Block(BlockType.HR, line.strip(), 0, null));
-                i++;
-                continue;
-            }
-
-            if (isTableStart(lines, i)) {
-                List<String> content = new ArrayList<>();
-                while (i < lines.length && !lines[i].isBlank() && lines[i].contains("|")) {
-                    content.add(lines[i].stripTrailing());
-                    i++;
-                }
-                blocks.add(new Block(BlockType.TABLE, String.join("\n", content).strip(), 0, null));
-                continue;
-            }
-
-            if (line.stripLeading().startsWith(">")) {
-                List<String> content = new ArrayList<>();
-                boolean callout = false;
-                while (i < lines.length) {
-                    String current = lines[i];
-                    if (current.isBlank()) {
-                        if (i + 1 < lines.length && lines[i + 1].stripLeading().startsWith(">")) {
-                            content.add("");
-                            i++;
-                            continue;
-                        }
-                        break;
-                    }
-                    if (!current.stripLeading().startsWith(">")) {
-                        break;
-                    }
-                    if (CALLOUT.matcher(current).matches()) {
-                        callout = true;
-                    }
-                    content.add(current.stripTrailing());
-                    i++;
-                }
-                blocks.add(new Block(callout ? BlockType.CALLOUT : BlockType.QUOTE,
-                        String.join("\n", content).strip(), 0, null));
-                continue;
-            }
-
-            Matcher list = LIST_ITEM.matcher(line);
-            if (list.matches()) {
-                int indent = leadingSpaces(line);
-                List<String> content = new ArrayList<>();
-                content.add(line.stripTrailing());
-                i++;
-                while (i < lines.length) {
-                    String current = lines[i];
-                    if (current.isBlank()) {
-                        int next = i + 1;
-                        while (next < lines.length && lines[next].isBlank()) {
-                            next++;
-                        }
-                        if (next < lines.length
-                                && (leadingSpaces(lines[next]) > indent
-                                || LIST_ITEM.matcher(lines[next]).matches())) {
-                            content.add("");
-                            i++;
-                            continue;
-                        }
-                        break;
-                    }
-                    Matcher nextItem = LIST_ITEM.matcher(current);
-                    if (nextItem.matches() && leadingSpaces(current) <= indent) {
-                        break;
-                    }
-                    if (leadingSpaces(current) > indent) {
-                        content.add(current.stripTrailing());
-                        i++;
-                        continue;
-                    }
-                    break;
-                }
-                blocks.add(new Block(BlockType.LIST_ITEM, String.join("\n", content).strip(), 0, null));
-                continue;
-            }
-
-            if (line.startsWith("    ") || line.startsWith("\t")) {
-                List<String> content = new ArrayList<>();
-                while (i < lines.length
-                        && (lines[i].startsWith("    ") || lines[i].startsWith("\t") || lines[i].isBlank())) {
-                    content.add(lines[i]);
-                    i++;
-                }
-                blocks.add(new Block(BlockType.CODE, String.join("\n", content).strip(), 0, null));
-                continue;
-            }
-
-            List<String> content = new ArrayList<>();
-            while (i < lines.length && !lines[i].isBlank() && !isBlockStart(lines, i)) {
-                content.add(lines[i].stripTrailing());
-                i++;
-            }
-            if (content.isEmpty()) {
-                content.add(line.stripTrailing());
-                i++;
-            }
-            blocks.add(new Block(BlockType.PARAGRAPH, String.join("\n", content).strip(), 0, null));
-        }
-        return blocks;
-    }
-
-    private static boolean isFenceClose(String line, char fenceChar, int fenceLength) {
-        String stripped = line.strip();
-        if (stripped.isEmpty() || stripped.charAt(0) != fenceChar) {
-            return false;
-        }
-        int count = 0;
-        while (count < stripped.length() && stripped.charAt(count) == fenceChar) {
-            count++;
-        }
-        return count >= fenceLength && stripped.substring(count).isBlank();
-    }
-
-    private static boolean isTableStart(String[] lines, int index) {
-        return lines[index].contains("|")
-                && index + 1 < lines.length
-                && TABLE_SEPARATOR.matcher(lines[index + 1]).matches();
-    }
-
-    private static boolean isBlockStart(String[] lines, int index) {
-        String line = lines[index];
-        if (line.isBlank()) {
-            return true;
-        }
-        if (FENCE_START.matcher(line).matches() || HEADING.matcher(line).matches()) {
-            return true;
-        }
-        if (line.strip().startsWith("$$") || HORIZONTAL_RULE.matcher(line).matches()) {
-            return true;
-        }
-        if (isTableStart(lines, index)
-                || line.stripLeading().startsWith(">")
-                || LIST_ITEM.matcher(line).matches()) {
-            return true;
-        }
-        return index + 1 < lines.length
-                && !SETEXT_UNDERLINE.matcher(line).matches()
-                && SETEXT_UNDERLINE.matcher(lines[index + 1]).matches();
-    }
-
-    private static int leadingSpaces(String line) {
-        int count = 0;
-        while (count < line.length()) {
-            char value = line.charAt(count);
-            if (value == ' ') {
-                count++;
-            } else if (value == '\t') {
-                count += 4;
-            } else {
-                break;
-            }
-        }
-        return count;
-    }
-
-    /**
-     * 按标题构建 section；每个 section 继承 frontmatter 和标题路径元数据。
-     */
-    private static List<Section> buildSections(List<Block> blocks,
-            String headingSeparator,
-            Map<String, Object> inheritedMetadata,
-            Map<String, Object> frontMatterMetadata) {
-        Map<String, Object> base = new LinkedHashMap<>(inheritedMetadata);
-        base.putAll(frontMatterMetadata);
-
-        List<Section> sections = new ArrayList<>();
-        List<Heading> headingPath = new ArrayList<>();
-        List<Block> currentBlocks = new ArrayList<>();
-        Map<String, Object> currentMetadata = new LinkedHashMap<>(base);
-
-        for (Block block : blocks) {
-            if (block.type() == BlockType.HEADING) {
-                if (hasContent(currentBlocks)) {
-                    sections.add(new Section(new LinkedHashMap<>(currentMetadata), currentBlocks));
-                }
-                headingPath.removeIf(heading -> heading.level() >= block.headingLevel());
-                headingPath.add(new Heading(block.headingLevel(), block.headingText()));
-
-                currentMetadata = new LinkedHashMap<>(base);
-                currentMetadata.put(FIELD_HEADING, block.headingText());
-                currentMetadata.put(FIELD_HEADING_LEVEL, block.headingLevel());
-                currentMetadata.put(FIELD_HEADING_PATH, headingPath.stream()
-                        .map(Heading::text)
-                        .collect(Collectors.joining(headingSeparator)));
-                currentBlocks = new ArrayList<>();
-                currentBlocks.add(block);
-            } else {
-                currentBlocks.add(block);
-            }
-        }
-        if (hasContent(currentBlocks)) {
-            sections.add(new Section(currentMetadata, currentBlocks));
-        }
-        return sections;
-    }
-
-    private static boolean hasContent(List<Block> blocks) {
-        return blocks.stream().anyMatch(block -> block.type() != BlockType.HEADING);
+        return pieces;
     }
 
     /**
@@ -740,9 +407,7 @@ public final class MarkdownChunker {
      */
     private static List<TextChunk> chunkSection(Section section, int maxChars, int overlap) {
         List<TextChunk> chunks = new ArrayList<>();
-        List<Block> current = new ArrayList<>();
-        Block lastFlushedBlock = null;
-        String lastFlushedText = null;
+        BlockBuffer buffer = new BlockBuffer(section, chunks);
 
         for (Block block : section.blocks()) {
             if (block.text().isBlank()) {
@@ -751,192 +416,119 @@ public final class MarkdownChunker {
 
             double blockLength = TextWeights.weight(block.text());
             if (blockLength > maxChars) {
-                if (!current.isEmpty()) {
-                    String text = joinBlocks(current);
-                    chunks.add(toChunk(text, section, current, false));
-                    lastFlushedText = text;
-                    lastFlushedBlock = current.get(current.size() - 1);
-                    current = new ArrayList<>();
-                }
-                List<String> pieces = splitOversized(block, maxChars, overlap);
-                for (String piece : pieces) {
-                    chunks.add(toChunk(piece, section, List.of(block), true));
-                }
+                List<String> pieces = emitOversized(block, section, chunks, buffer::flush,
+                        oversized -> OversizedBlockSplitter.split(oversized, maxChars, overlap));
                 if (!pieces.isEmpty()) {
-                    lastFlushedText = pieces.get(pieces.size() - 1);
-                    lastFlushedBlock = block;
+                    buffer.markFlushed(pieces.get(pieces.size() - 1), block);
                 }
                 continue;
             }
 
-            if (!current.isEmpty() && textLength(current) + TextWeights.weight(separator(current.get(current.size() - 1), block))
-                    + blockLength > maxChars) {
-                String text = joinBlocks(current);
-                chunks.add(toChunk(text, section, current, false));
-                lastFlushedText = text;
-                lastFlushedBlock = current.get(current.size() - 1);
-                current = new ArrayList<>();
+            if (!buffer.isEmpty() && buffer.wouldOverflow(block, blockLength, maxChars)) {
+                buffer.flush();
             }
 
-            if (current.isEmpty()
-                    && lastFlushedText != null
+            if (buffer.isEmpty()
+                    && buffer.lastFlushedText() != null
                     && overlap > 0
-                    && isTextLike(lastFlushedBlock)
+                    && isTextLike(buffer.lastFlushedBlock())
                     && isTextLike(block)) {
-                String tail = overlapTail(lastFlushedText, overlap);
+                String tail = overlapTail(buffer.lastFlushedText(), overlap);
                 Block syntheticTail = new Block(BlockType.PARAGRAPH, tail, 0, null);
                 double allowed = maxChars - blockLength - TextWeights.weight(separator(syntheticTail, block));
-                if (allowed <= 0) {
-                    tail = "";
-                } else if (TextWeights.weight(tail) > allowed) {
-                    tail = tail.substring(TextWeights.fitCharsBefore(tail, tail.length(), allowed));
-                }
+                tail = boundedTail(tail, allowed);
                 if (!tail.isBlank()) {
-                    current.add(new Block(BlockType.PARAGRAPH, tail, 0, null));
+                    buffer.addTail(new Block(BlockType.PARAGRAPH, tail, 0, null));
                 }
             }
 
-            current.add(block);
+            buffer.add(block);
         }
 
-        if (!current.isEmpty()) {
-            chunks.add(toChunk(joinBlocks(current), section, current, false));
-        }
+        buffer.flush();
         return chunks;
     }
 
-    private static List<String> splitOversized(Block block, int maxChars, int overlap) {
-        if (TextWeights.weight(block.text()) <= maxChars) {
-            return List.of(block.text());
-        }
-        return switch (block.type()) {
-            case CODE -> splitFenced(block.text(), maxChars);
-            case MATH -> splitMath(block.text(), maxChars);
-            case TABLE -> splitTable(block.text(), maxChars);
-            default -> RecursiveTextChunker.chunk(block.text(), maxChars, overlap, TEXT_SEPARATORS);
-        };
-    }
-
     /**
-     * 表格按行切分；每个片段都重复表头（含分隔行），避免切片脱离列语义。
-     * 表头本身超长时回退到按行切分。
+     * 非语义合并的块缓冲：当前块、运行权重与最近一次冲刷的文本/末块。
+     *
+     * <p>“超长块前冲刷”和“容量不足时冲刷”是同一动作，统一由此处维护，
+     * 调整 overlap 记录方式时只需改一处。
      */
-    private static List<String> splitTable(String text, int maxChars) {
-        String[] lines = text.split("\n", -1);
-        if (lines.length < 3) {
-            return splitLines(text, maxChars);
-        }
-        String header = lines[0] + "\n" + lines[1];
-        double budget = maxChars - TextWeights.weight(header) - 1;
-        if (budget <= 0) {
-            return splitLines(text, maxChars);
-        }
-        List<String> groups = groupLines(Arrays.asList(lines).subList(2, lines.length), budget);
-        List<String> pieces = new ArrayList<>(groups.size());
-        for (String group : groups) {
-            pieces.add(header + "\n" + group);
-        }
-        return pieces;
-    }
+    private static final class BlockBuffer {
 
-    /**
-     * fenced code 按行切分；每个片段都补回围栏标记（含语言标注），
-     * 保持代码块语法完整。缩进代码或无围栏时回退到按行切分。
-     */
-    private static List<String> splitFenced(String text, int maxChars) {
-        String[] lines = text.split("\n", -1);
-        if (lines.length < 3) {
-            return splitLines(text, maxChars);
-        }
-        Matcher open = FENCE_START.matcher(lines[0]);
-        String last = lines[lines.length - 1];
-        if (!open.matches()
-                || !isFenceClose(last, open.group(1).charAt(0), open.group(1).length())) {
-            return splitLines(text, maxChars);
-        }
-        String fence = open.group(1);
-        String opening = fence + open.group(2);
-        double budget = maxChars - TextWeights.weight(opening) - TextWeights.weight(fence) - 0.5;
-        if (budget <= 0) {
-            return splitLines(text, maxChars);
-        }
-        List<String> groups = groupLines(
-                Arrays.asList(lines).subList(1, lines.length - 1), budget);
-        List<String> pieces = new ArrayList<>(groups.size());
-        for (String group : groups) {
-            pieces.add(wrapFence(opening, fence, group));
-        }
-        return pieces;
-    }
+        private final Section section;
+        private final List<TextChunk> chunks;
+        private final List<Block> current = new ArrayList<>();
+        /** current 开头的合成尾块数（F-7-10）：只计入正文，不计入来源块类型。 */
+        private int syntheticTailCount;
+        private double currentWeight;
+        private String lastFlushedText;
+        private Block lastFlushedBlock;
 
-    private static String wrapFence(String opening, String fence, String content) {
-        return opening + "\n" + content + "\n" + fence;
-    }
-
-    /**
-     * 数学块按行切分；每个片段补回 $$ 围栏。单行或非围栏形态回退到按行切分。
-     */
-    private static List<String> splitMath(String text, int maxChars) {
-        String[] lines = text.split("\n", -1);
-        if (lines.length < 3
-                || !"$$".equals(lines[0].strip())
-                || !"$$".equals(lines[lines.length - 1].strip())) {
-            return splitLines(text, maxChars);
+        BlockBuffer(Section section, List<TextChunk> chunks) {
+            this.section = section;
+            this.chunks = chunks;
         }
-        double budget = maxChars - 1.5;
-        if (budget <= 0) {
-            return splitLines(text, maxChars);
-        }
-        List<String> groups = groupLines(
-                Arrays.asList(lines).subList(1, lines.length - 1), budget);
-        List<String> pieces = new ArrayList<>(groups.size());
-        for (String group : groups) {
-            pieces.add("$$\n" + group + "\n$$");
-        }
-        return pieces;
-    }
 
-    /**
-     * 通用按行切分：单行仍超长时再按字符硬切。
-     */
-    private static List<String> splitLines(String text, int maxChars) {
-        return groupLines(Arrays.asList(text.split("\n", -1)), maxChars);
-    }
+        boolean isEmpty() {
+            return current.isEmpty();
+        }
 
-    /**
-     * 把行列表按预算分组；单行超预算时按字符硬切，保证每片不超过预算。
-     */
-    private static List<String> groupLines(List<String> lines, double budget) {
-        List<String> groups = new ArrayList<>();
-        StringBuilder current = new StringBuilder();
-        double currentWeight = 0d;
-        for (String line : lines) {
-            double lineWeight = TextWeights.weight(line);
-            if (lineWeight > budget) {
-                if (!current.isEmpty()) {
-                    groups.add(current.toString());
-                    current = new StringBuilder();
-                    currentWeight = 0d;
-                }
-                groups.addAll(TextChunker.chunk(line, (int) budget, 0));
-                continue;
-            }
-            if (!current.isEmpty() && currentWeight + TextWeights.NARROW + lineWeight > budget) {
-                groups.add(current.toString());
-                current = new StringBuilder();
-                currentWeight = 0d;
-            }
+        boolean wouldOverflow(Block block, double blockLength, int maxChars) {
+            return currentWeight
+                    + TextWeights.weight(separator(current.get(current.size() - 1), block))
+                    + blockLength > maxChars;
+        }
+
+        void add(Block block) {
             if (!current.isEmpty()) {
-                current.append('\n');
-                currentWeight += TextWeights.NARROW;
+                currentWeight += TextWeights.weight(separator(current.get(current.size() - 1), block));
             }
-            current.append(line);
-            currentWeight += lineWeight;
+            current.add(block);
+            currentWeight += TextWeights.weight(block.text());
         }
-        if (!current.isEmpty()) {
-            groups.add(current.toString());
+
+        /** 在空缓冲上加入 overlap 尾部合成块。 */
+        void addTail(Block block) {
+            current.add(block);
+            syntheticTailCount++;
+            currentWeight = TextWeights.weight(block.text());
         }
-        return groups;
+
+        /** 冲刷当前块；为空时不做任何事。 */
+        void flush() {
+            if (current.isEmpty()) {
+                return;
+            }
+            String text = joinBlocks(current);
+            // F-7-10：来源块类型只统计真实块——合成尾块是上一块的重叠副本，
+            // 计入会多出一个不存在的 paragraph（wikilinks 仍从片段全文提取：尾部文本
+            // 确实在本块正文中，属实描述）
+            List<Block> sourceBlocks = syntheticTailCount > 0
+                    ? current.subList(syntheticTailCount, current.size())
+                    : current;
+            chunks.add(toChunk(text, section, sourceBlocks, false));
+            lastFlushedText = text;
+            lastFlushedBlock = current.get(current.size() - 1);
+            current.clear();
+            syntheticTailCount = 0;
+            currentWeight = 0d;
+        }
+
+        /** 记录超长块拆分出的最后一片，后续块仍可与它做 overlap。 */
+        void markFlushed(String text, Block block) {
+            lastFlushedText = text;
+            lastFlushedBlock = block;
+        }
+
+        String lastFlushedText() {
+            return lastFlushedText;
+        }
+
+        Block lastFlushedBlock() {
+            return lastFlushedBlock;
+        }
     }
 
     private static TextChunk toChunk(String text,
@@ -944,42 +536,23 @@ public final class MarkdownChunker {
             List<Block> blocks,
             boolean oversized) {
         Map<String, Object> metadata = new LinkedHashMap<>(section.metadata());
-        metadata.put("content_format", "markdown");
-        metadata.put("markdown_block_types", blocks.stream()
+        metadata.put(FIELD_CONTENT_FORMAT, "markdown");
+        metadata.put(FIELD_BLOCK_TYPES, blocks.stream()
                 .map(block -> block.type().name().toLowerCase(Locale.ROOT))
                 .distinct()
                 .collect(Collectors.joining(",")));
-        String wikilinks = extractWikilinks(text);
+        List<String> wikilinks = LinkExtractor.extractWikilinks(text);
         if (!wikilinks.isEmpty()) {
-            metadata.put("wikilinks", wikilinks);
+            // 数组而不是逗号串：[[a,b]] 与 [[a]] [[b]] 必须可区分
+            metadata.put(FIELD_WIKILINKS, wikilinks);
         }
         if (oversized) {
-            metadata.put("oversized_block", true);
+            metadata.put(FIELD_OVERSIZED_BLOCK, true);
         }
-        return new TextChunk(text.strip(), metadata);
-    }
-
-    private static String extractWikilinks(String text) {
-        Matcher matcher = WIKILINK.matcher(text);
-        Set<String> links = new LinkedHashSet<>();
-        while (matcher.find()) {
-            String target = matcher.group(1).strip();
-            if (!target.isEmpty()) {
-                links.add(target);
-            }
-        }
-        return String.join(",", links);
-    }
-
-    private static double textLength(List<Block> blocks) {
-        double length = 0;
-        for (int i = 0; i < blocks.size(); i++) {
-            if (i > 0) {
-                length += TextWeights.weight(separator(blocks.get(i - 1), blocks.get(i)));
-            }
-            length += TextWeights.weight(blocks.get(i).text());
-        }
-        return length;
+        // F-7-20：只去尾部空白；但末块为代码时整段保留——代码的空白（行尾空格等）
+        // 属于内容，解析层已承诺保留，输出层不得再静默改写
+        boolean lastIsCode = !blocks.isEmpty() && blocks.getLast().type() == BlockType.CODE;
+        return new TextChunk(lastIsCode ? text : text.stripTrailing(), metadata);
     }
 
     private static String joinBlocks(List<Block> blocks) {
@@ -1021,30 +594,26 @@ public final class MarkdownChunker {
         if (text == null || text.isEmpty() || overlap <= 0) {
             return "";
         }
-        return text.substring(Math.max(0, text.length() - overlap));
+        return text.substring(TextWeights.fitCharsBefore(text, text.length(), overlap));
     }
 
-    private enum BlockType {
-        HEADING,
-        PARAGRAPH,
-        LIST_ITEM,
-        CODE,
-        TABLE,
-        QUOTE,
-        CALLOUT,
-        MATH,
-        HR
-    }
-
-    private record Block(BlockType type, String text, int headingLevel, String headingText) {
-    }
-
-    private record Heading(int level, String text) {
-    }
-
-    private record Section(Map<String, Object> metadata, List<Block> blocks) {
-    }
-
-    private record Parsed(String body, Map<String, Object> metadata) {
+    /**
+     * 把候选 overlap 尾部裁剪到剩余预算内，保证合成块（尾部 + 分隔符 + 本块）不超过 maxChars。
+     *
+     * <p>{@link TextWeights#fitCharsBefore} 保证返回位置之后的后缀权重不超过预算；
+     * 但当预算连一个码点都放不下时它返回 endIndex（空后缀）。此时必须丢弃整个尾部：
+     * 不能为了“保留至少一个码点”的重叠而回退一个码点，否则块会超出上限、
+     * 在 Embedding 侧被截断。
+     *
+     * @param tail    候选尾部（来自上一块的 overlap 后缀）
+     * @param allowed 本块与分隔符之外剩余的权重预算，可为负
+     * @return 权重不超过 allowed 的后缀；放不下一个码点时为空串
+     */
+    private static String boundedTail(String tail, double allowed) {
+        if (tail.isEmpty() || allowed <= 0d) {
+            return "";
+        }
+        int start = TextWeights.fitCharsBefore(tail, tail.length(), allowed);
+        return start < tail.length() ? tail.substring(start) : "";
     }
 }

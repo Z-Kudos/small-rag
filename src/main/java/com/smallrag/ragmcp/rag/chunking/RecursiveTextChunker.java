@@ -21,7 +21,7 @@ public final class RecursiveTextChunker {
     /**
      * @param text       原文
      * @param size       目标分块大小（全宽字符当量）
-     * @param overlap    相邻分块重叠（字符）
+     * @param overlap    相邻分块重叠（全宽字符当量）：负值视为 0，不小于 size 时回落到 size/10
      * @param separators 分隔符优先级列表，从粗到细
      * @return 按原文顺序排列的分块；空文本返回空列表
      */
@@ -30,11 +30,8 @@ public final class RecursiveTextChunker {
             return List.of();
         }
 
-        int effectiveSize = Math.max(1, size);
-        int effectiveOverlap = overlap < 0 ? 0 : overlap;
-        if (effectiveOverlap >= effectiveSize) {
-            effectiveOverlap = effectiveSize / 10;
-        }
+        int effectiveSize = ChunkWindow.normalizeSize(size);
+        int effectiveOverlap = ChunkWindow.normalizeOverlap(effectiveSize, overlap);
 
         String normalized = text.strip();
         if (TextWeights.weight(normalized) <= effectiveSize) {
@@ -77,12 +74,13 @@ public final class RecursiveTextChunker {
             return result;
         }
 
-        // 所有分隔符都无法再拆：按字符数硬切，保证单块不超限
-        return TextChunker.chunk(text, size, 0);
+        // 所有分隔符都无法再拆：按字符数硬切并保留全部字符（含前导空白）
+        return hardSplitPreserving(text, size);
     }
 
     /**
      * 按字面量分隔符拆分，并把分隔符保留在前一个片段末尾，避免丢失换行/标点。
+     * 纯空白片段并入前一片段而不是丢弃，保证拼接后可还原原文（除 strip 归一化外）。
      */
     private static List<String> splitKeepingSeparator(String text, String separator) {
         List<String> parts = new ArrayList<>();
@@ -90,37 +88,36 @@ public final class RecursiveTextChunker {
         int index;
         while ((index = text.indexOf(separator, from)) >= 0) {
             int to = index + separator.length();
-            addIfNotBlank(parts, text.substring(from, to));
+            addPart(parts, text.substring(from, to));
             from = to;
         }
         if (from < text.length()) {
-            addIfNotBlank(parts, text.substring(from));
+            addPart(parts, text.substring(from));
         }
         return parts;
     }
 
     /**
-     * 把细碎片段合并到目标大小以内，并给相邻块保留 overlap 字符的重叠。
+     * 把细碎片段合并到目标大小以内，并给相邻块保留 overlap（全宽当量）的重叠。
+     *
+     * <p>纯空白片段先并入相邻非空片段（见 {@link #attachBlankPieces(List)}）：
+     * 既不丢弃字符，也不会产出纯空白块或让空白无条件撑破 size。
      */
     private static List<String> merge(List<String> pieces, int size, int overlap) {
         List<String> merged = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         double currentWeight = 0d;
 
-        for (String rawPiece : pieces) {
-            String piece = rawPiece == null ? "" : rawPiece;
-            if (piece.isBlank()) {
-                continue;
-            }
+        for (String piece : attachBlankPieces(pieces)) {
             double pieceWeight = TextWeights.weight(piece);
             if (pieceWeight > size) {
-                // 理论上 splitHierarchical 已保证不超限，这里兜底避免单块越界
+                // 空白前缀 + 片段超过 size（或上游兜底失败）：保留全部字符地硬切
                 if (!current.isEmpty()) {
                     merged.add(current.toString());
                     current = new StringBuilder();
                     currentWeight = 0d;
                 }
-                merged.addAll(TextChunker.chunk(piece, size, overlap));
+                merged.addAll(hardSplitPreserving(piece, size));
                 continue;
             }
 
@@ -136,9 +133,12 @@ public final class RecursiveTextChunker {
                 continue;
             }
 
-            merged.add(current.toString());
+            // F-6-6：断块时只做一次 toString()，落块与取 overlap 尾部共用同一文本
+            String currentText = current.toString();
+            merged.add(currentText);
             String tail = overlap > 0
-                    ? current.substring(Math.max(0, current.length() - overlap))
+                    ? currentText.substring(
+                            TextWeights.fitCharsBefore(currentText, currentText.length(), overlap))
                     : "";
             String next = tail + piece;
             if (TextWeights.weight(next) > size) {
@@ -154,9 +154,67 @@ public final class RecursiveTextChunker {
         return merged;
     }
 
-    private static void addIfNotBlank(List<String> parts, String value) {
-        if (value != null && !value.isBlank()) {
-            parts.add(value);
+    /**
+     * 把纯空白片段并入相邻非空片段：空白前置于下一个片段，尾部空白追加到最后一个。
+     *
+     * <p>拼接顺序与字符完全不变，但 merge 只需处理非空片段，空白不会单独成块，
+     * 也不会绕过大小检查。
+     */
+    private static List<String> attachBlankPieces(List<String> pieces) {
+        List<String> units = new ArrayList<>(pieces.size());
+        StringBuilder pendingBlank = new StringBuilder();
+        for (String rawPiece : pieces) {
+            String piece = rawPiece == null ? "" : rawPiece;
+            if (piece.isBlank()) {
+                pendingBlank.append(piece);
+                continue;
+            }
+            units.add(pendingBlank + piece);
+            pendingBlank.setLength(0);
         }
+        if (!pendingBlank.isEmpty()) {
+            if (units.isEmpty()) {
+                units.add(pendingBlank.toString());
+            } else {
+                int last = units.size() - 1;
+                units.set(last, units.get(last) + pendingBlank);
+            }
+        }
+        return units;
+    }
+
+    /**
+     * 按 size 硬切并保留全部字符（含空白）：{@link TextChunker#chunk} 会 strip，
+     * 不能用于携带前导空白的片段。
+     */
+    private static List<String> hardSplitPreserving(String text, int size) {
+        List<String> parts = new ArrayList<>();
+        int from = 0;
+        while (from < text.length()) {
+            int take = TextWeights.fitChars(text, from, size);
+            if (take <= 0) {
+                // 预算不足一个码点（size 至少为 1）：至少前进一个码点，避免死循环
+                take = Character.charCount(text.codePointAt(from));
+            }
+            parts.add(text.substring(from, from + take));
+            from += take;
+        }
+        return parts;
+    }
+
+    /**
+     * 加入片段；纯空白片段并入前一片段，避免丢弃分隔符。
+     * 没有前一片段时（理论上仅在文本以分隔符开头时出现）保留原样。
+     */
+    private static void addPart(List<String> parts, String value) {
+        if (value == null || value.isEmpty()) {
+            return;
+        }
+        if (!value.isBlank() || parts.isEmpty()) {
+            parts.add(value);
+            return;
+        }
+        int last = parts.size() - 1;
+        parts.set(last, parts.get(last) + value);
     }
 }

@@ -1,7 +1,5 @@
 package com.smallrag.ragmcp.rag.archive;
 
-import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -23,8 +21,6 @@ public record ArchivedDocument(
         String updatedAt) {
 
     public ArchivedDocument {
-        metadata = metadata == null
-                ? Map.of()
-                : Collections.unmodifiableMap(new LinkedHashMap<>(metadata));
+        metadata = ArchiveMetadata.filter(metadata);
     }
 }

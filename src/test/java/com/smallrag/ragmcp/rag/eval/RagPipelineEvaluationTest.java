@@ -2,19 +2,18 @@ package com.smallrag.ragmcp.rag.eval;
 
 import com.smallrag.ragmcp.config.QdrantProperties;
 import com.smallrag.ragmcp.config.RagProperties;
+import com.smallrag.ragmcp.rag.IndexActivityGuard;
 import com.smallrag.ragmcp.rag.QueryCircuitBreaker;
 import com.smallrag.ragmcp.rag.RagService;
 import com.smallrag.ragmcp.rag.archive.DocumentArchive;
 import com.smallrag.ragmcp.rag.chunking.ChunkingService;
 import com.smallrag.ragmcp.rag.chunking.ChunkingStrategy;
 import com.smallrag.ragmcp.rag.vectorstore.FakeDocumentPointsPort;
+import com.smallrag.ragmcp.rag.vectorstore.TestEmbeddingModels;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.ai.document.Document;
-import org.springframework.ai.embedding.Embedding;
 import org.springframework.ai.embedding.EmbeddingModel;
-import org.springframework.ai.embedding.EmbeddingRequest;
-import org.springframework.ai.embedding.EmbeddingResponse;
 import org.springframework.ai.vectorstore.SimpleVectorStore;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -23,7 +22,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -35,18 +33,21 @@ import static org.assertj.core.api.Assertions.within;
  *
  * <p>不依赖 Qdrant / Embedding 服务：用 {@link SimpleVectorStore} 与
  * 基于 token 哈希的 {@link EmbeddingModel} 跑通“入库 → 切分 → 向量化 →
- * 检索 → 文档级指标”。指标用于回归切分/检索/MMR 行为，不代表真实语义模型的效果；
- * 真实语料评测需另行接入 Embedding 服务。
+ * 检索 → 文档级指标”。指标用于回归切分/检索行为（纯相关排序；MMR 多样性由
+ * RagSearchServiceTest 覆盖），不代表真实语义模型的效果；真实语料评测需另行接入
+ * Embedding 服务。
  *
  * @author zjk
  */
 class RagPipelineEvaluationTest {
 
-    private static final List<String> STOPWORDS = List.of(
-            "the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with", "is", "are",
-            "be", "by", "as", "it", "this", "that", "these", "those", "which", "how", "does",
-            "do", "can", "while", "into", "over", "only", "one", "all", "any", "but", "not",
-            "from", "than", "then", "when", "where", "who", "what", "will", "should", "may");
+    // 让每篇语料都切成多块（最短的 mmr 语料约 66 当量，故窗口须小于该值），
+    // 同时给上下文留出完整展开空间；指标满分依赖这组取值（F-11-2 前提守卫逐篇验证）。
+    private static final int CHUNK_SIZE = 40;
+    private static final int CHUNK_OVERLAP = 10;
+    private static final int MAX_CHUNK_CHARS = 2_000;
+    private static final int MAX_CONTEXT_CHARS = 20_000;
+    private static final int EMBEDDING_DIMENSIONS = 64;
 
     private final ObjectMapper objectMapper = JsonMapper.builder().build();
 
@@ -55,70 +56,101 @@ class RagPipelineEvaluationTest {
 
     @Test
     void retrievesEveryTopicWithPerfectMetrics() {
-        EvalContext context = context(1.0d);
+        EvalContext context = context();
 
-        List<Double> recalls = new ArrayList<>();
+        List<Double> hits = new ArrayList<>();
         List<Double> rrs = new ArrayList<>();
         List<Double> ndcgs = new ArrayList<>();
-        for (Map.Entry<String, String> query : context.queries().entrySet()) {
+        for (Map.Entry<String, String> query : context.queryToTopic().entrySet()) {
             String expectedDocId = context.docIds().get(query.getValue());
-            List<String> ranked = rank(context.service().search(query.getKey(), 3, false));
+            List<String> ranked = rank(context.service().search(query.getKey(), 3, false, null, null));
 
-            recalls.add(EvalMetrics.recallAtK(ranked, Set.of(expectedDocId), 3));
-            rrs.add(EvalMetrics.reciprocalRank(ranked, Set.of(expectedDocId), 3));
-            ndcgs.add(EvalMetrics.ndcgAtK(ranked, Set.of(expectedDocId), 3));
+            double hit = EvalMetrics.hitAtK(ranked, Set.of(expectedDocId), 3);
+            double rr = EvalMetrics.reciprocalRank(ranked, Set.of(expectedDocId), 3);
+            double ndcg = EvalMetrics.ndcgAtK(ranked, Set.of(expectedDocId), 3);
+            // 单相关文档时 hit/rr/ndcg 等价于“期望文档排第 1”，三条断言不是三种独立信号
+            // （F-11-4）；指标语义的区分（排名折扣、多相关理想 DCG、k 越界）由
+            // EvalMetricsTest 覆盖，本评测只锁定管线产出的排名本身。
+            // 逐条断言并带上 query：均值只报 0.75 时无法知道是哪条退化
+            assertThat(hit).as("hit query=%s expected=%s ranked=%s", query.getKey(), expectedDocId, ranked)
+                    .isEqualTo(1d);
+            assertThat(rr).as("rr query=%s expected=%s ranked=%s", query.getKey(), expectedDocId, ranked)
+                    .isCloseTo(1d, within(1e-9));
+            assertThat(ndcg).as("ndcg query=%s expected=%s ranked=%s", query.getKey(), expectedDocId, ranked)
+                    .isCloseTo(1d, within(1e-9));
+            hits.add(hit);
+            rrs.add(rr);
+            ndcgs.add(ndcg);
         }
 
-        assertThat(EvalMetrics.mean(recalls)).isEqualTo(1d);
+        assertThat(EvalMetrics.mean(hits)).isEqualTo(1d);
         assertThat(EvalMetrics.mean(rrs)).isCloseTo(1d, within(1e-9));
         assertThat(EvalMetrics.mean(ndcgs)).isCloseTo(1d, within(1e-9));
     }
 
     @Test
     void queryReturnsContextFromTheRelevantDocument() {
-        EvalContext context = context(1.0d);
+        EvalContext context = context();
 
         String answer = context.service().query(
-                "How do Redis lease locks serialize indexing across replicas?", 3);
+                "How does IndexActivityGuard serialize indexing in a single instance?", 3, null, null);
 
-        assertThat(answer).contains("Redis").contains("lease");
+        // “released by the owning thread” 也含子串 lease：必须断言租约获取的原句
+        assertThat(answer).contains("IndexActivityGuard").contains("A lease is acquired");
     }
 
     @Test
-    void mmrKeepsTheRelevantDocumentFirst() {
-        EvalContext context = context(0.7d);
+    void searchReturnsDocumentsWithMetadataAndScoreContract() {
+        // 与 retrievesEveryTopicWithPerfectMetrics 分工（F-11-1）：评测循环只抽取
+        // doc_id 排名算指标、不看原始 Document；本用例锁定循环未覆盖的返回契约——
+        // 每条命中都带 doc_id 元数据与非空相似度分数，且首项为相关文档。
+        // MMR 的多样性选择仍由 RagSearchServiceTest 覆盖。
+        EvalContext context = context();
         String expectedDocId = context.docIds().get("chunking");
 
         List<Document> hits = context.service().search(
-                "How does parent child chunking expand child chunks?", 3, false);
+                "How does parent child chunking expand child chunks?", 3, false, null, null);
 
-        assertThat(hits).hasSize(3);
+        // 不绑定命中数：语料/阈值调整时只验证契约与首项
+        assertThat(hits).isNotEmpty();
         assertThat(hits.getFirst().getMetadata().get("doc_id")).isEqualTo(expectedDocId);
+        assertThat(hits).allSatisfy(hit -> {
+            assertThat(hit.getMetadata()).containsKey("doc_id");
+            assertThat(hit.getScore())
+                    .as("命中必须带相似度分数: text=%s", hit.getText())
+                    .isNotNull();
+        });
     }
 
-    private EvalContext context(double mmrLambda) {
+    private EvalContext context() {
         RagProperties properties = new RagProperties();
         properties.setArchiveDir(tempDir.resolve("archive").toString());
         properties.setMinScore(0d);
-        properties.setMaxContextChars(20_000);
-        properties.setMaxChunkChars(2_000);
-        properties.setMmrLambda(mmrLambda);
-        properties.setChunkSize(80);
-        properties.setChunkOverlap(20);
+        properties.setMaxContextChars(MAX_CONTEXT_CHARS);
+        properties.setMaxChunkChars(MAX_CHUNK_CHARS);
+        // 评测只覆盖纯相关排序；MMR 开启后的多样性行为不在本评测的声明范围内
+        properties.setMmrLambda(1.0d);
+        properties.setChunkSize(CHUNK_SIZE);
+        properties.setChunkOverlap(CHUNK_OVERLAP);
         properties.getChunking().setStrategy(ChunkingStrategy.RECURSIVE);
 
-        EmbeddingModel embeddingModel = new HashingEmbeddingModel(64);
+        EmbeddingModel embeddingModel = TestEmbeddingModels.hashing(EMBEDDING_DIMENSIONS);
         SimpleVectorStore vectorStore = SimpleVectorStore.builder(embeddingModel).build();
         ChunkingService chunkingService = new ChunkingService(properties, embeddingModel);
         DocumentArchive archive = new DocumentArchive(objectMapper, properties);
         RagService service = new RagService(vectorStore, properties,
                 new QueryCircuitBreaker(properties), new QdrantProperties(), () -> false,
-                chunkingService, archive, new FakeDocumentPointsPort(), embeddingModel);
+                chunkingService, archive, new FakeDocumentPointsPort(), embeddingModel, new IndexActivityGuard());
 
         Map<String, String> docIds = new LinkedHashMap<>();
         for (Map.Entry<String, String> doc : corpus().entrySet()) {
             RagService.IngestResult result = service.ingest(doc.getValue(), Map.of("topic", doc.getKey()));
             docIds.put(doc.getKey(), result.documentId());
+            // 前提守卫（F-11-2）：每篇语料必须切成多块，否则该篇的多块检索路径
+            // 不再被执行而指标仍可能满分；只看总块数会被“1 篇多块、其余单块”蒙混过关
+            assertThat(result.chunkCount())
+                    .as("doc=%s 必须切成多块（chunkSize=%s）", doc.getKey(), CHUNK_SIZE)
+                    .isGreaterThanOrEqualTo(2);
         }
         return new EvalContext(service, docIds, queries());
     }
@@ -155,12 +187,11 @@ class RagPipelineEvaluationTest {
                 A lambda of one disables MMR and keeps pure relevance ordering.
                 """);
         docs.put("locks", """
-                Redis lease locks serialize indexing across replicas. A replica acquires the lock with
-                SET NX PX and renews it in the background with a Lua script. If renewal fails, the
-                replica stops writing immediately.
+                IndexActivityGuard serializes indexing inside one JVM. A lease is acquired with tryAcquire
+                and released by the owning thread; nested writes on the lease-owning thread are re-entrant.
 
-                Directory scans run only on the elected leader, while manual synchronization can start
-                on any replica.
+                Directory scans and rebuild tasks compete for the same guard, so only one write activity
+                runs at a time in a single instance.
                 """);
         return docs;
     }
@@ -170,72 +201,11 @@ class RagPipelineEvaluationTest {
         queries.put("Which vector database stores embeddings and supports cosine similarity?", "vector-db");
         queries.put("How does parent child chunking expand child chunks?", "chunking");
         queries.put("How does MMR balance relevance and diversity with lambda?", "mmr");
-        queries.put("How do Redis lease locks serialize indexing across replicas?", "locks");
+        queries.put("How does IndexActivityGuard serialize indexing in a single instance?", "locks");
         return queries;
     }
 
     private record EvalContext(RagService service, Map<String, String> docIds,
-            Map<String, String> queries) {
-    }
-
-    /**
-     * 确定性哈希向量：按 token 哈希到固定维度，带符号累加并做 L2 归一化。
-     * 仅用于离线回归，不具备真实语义泛化能力。
-     */
-    private static final class HashingEmbeddingModel implements EmbeddingModel {
-
-        private final int dimensions;
-
-        private HashingEmbeddingModel(int dimensions) {
-            this.dimensions = dimensions;
-        }
-
-        @Override
-        public EmbeddingResponse call(EmbeddingRequest request) {
-            List<String> instructions = request.getInstructions();
-            List<Embedding> embeddings = new ArrayList<>(instructions.size());
-            for (int i = 0; i < instructions.size(); i++) {
-                embeddings.add(new Embedding(embedText(instructions.get(i)), i));
-            }
-            return new EmbeddingResponse(embeddings);
-        }
-
-        @Override
-        public float[] embed(Document document) {
-            return embedText(document.getText());
-        }
-
-        @Override
-        public int dimensions() {
-            return dimensions;
-        }
-
-        private float[] embedText(String text) {
-            float[] vector = new float[dimensions];
-            if (text == null || text.isBlank()) {
-                return vector;
-            }
-            for (String token : text.toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}]+")) {
-                if (token.length() < 2 || STOPWORDS.contains(token)) {
-                    continue;
-                }
-                int hash = token.hashCode();
-                int index = Math.floorMod(hash, dimensions);
-                float sign = ((hash >>> 1) & 1) == 0 ? 1f : -1f;
-                vector[index] += sign;
-            }
-            double norm = 0d;
-            for (float value : vector) {
-                norm += value * value;
-            }
-            if (norm == 0d) {
-                return vector;
-            }
-            float scale = (float) (1d / Math.sqrt(norm));
-            for (int i = 0; i < vector.length; i++) {
-                vector[i] *= scale;
-            }
-            return vector;
-        }
+            Map<String, String> queryToTopic) {
     }
 }

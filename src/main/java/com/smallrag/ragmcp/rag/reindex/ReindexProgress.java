@@ -10,11 +10,12 @@ import com.smallrag.ragmcp.rag.RagService;
  *
  * @param stage             当前阶段
  * @param total             待重切文档总数；清空阶段可能为 0
- * @param processed         已处理文档数（成功 + 失败）
- * @param succeeded         成功数
+ * @param processed         已处理文档数（成功 + 失败；续接跳过计入已处理）
+ * @param succeeded         成功数；重启续接时包含上次已完成而本次跳过的文档
  * @param failed            失败数
  * @param currentDocumentId 当前/最近处理的文档 id，可为 null
- * @param aborted           是否因连续失败而中止
+ * @param aborted           是否因连续失败而中止；与 {@link Stage#ABORTED} 冗余，
+ *                          监听器应以 stage 为准（字段仅为兼容保留）
  *
  * @author zjk
  */

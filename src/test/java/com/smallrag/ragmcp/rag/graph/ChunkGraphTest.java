@@ -5,103 +5,147 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
-import java.util.UUID;
 
+import static com.smallrag.ragmcp.rag.graph.GraphTestSupport.catalogOf;
+import static com.smallrag.ragmcp.rag.graph.GraphTestSupport.chunk;
+import static com.smallrag.ragmcp.rag.graph.GraphTestSupport.edgesOf;
+import static com.smallrag.ragmcp.rag.graph.GraphTestSupport.graphSample;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * {@link ChunkGraph} 的单元测试：建图、子图扩展、种子解析。
+ * {@link ChunkGraph} 门面组合测试：全量建图 / 无向扩展 / 按需扩展三条路径的等价性。
  *
  * @author zjk
  */
 class ChunkGraphTest {
 
-    private static ChunkSummary chunk(String pointId, String docId, String chunkType,
-            String parentId, String parentIndex, String chunkIndex, String text,
-            String sourcePath, List<String> links) {
-        Map<String, Object> metadata = new java.util.LinkedHashMap<>();
-        metadata.put("doc_id", docId);
-        metadata.put("chunk_type", chunkType);
-        if (parentId != null) {
-            metadata.put("parent_id", parentId);
-        }
-        if (parentIndex != null) {
-            metadata.put("parent_index", parentIndex);
-        }
-        if (chunkIndex != null) {
-            metadata.put("chunk_index", chunkIndex);
-        }
-        metadata.put("source_path", sourcePath);
-        if (links != null) {
-            metadata.put("links", links);
-        }
-        return new ChunkSummary(pointId, text, metadata);
-    }
+    @Test
+    void expandFromCatalogMatchesFullBuildForDocumentSeed() {
+        List<ChunkSummary> chunks = graphSample();
+        ChunkGraph.BuildResult full = ChunkGraph.build(chunks);
 
-    private static List<ChunkSummary> sample() {
-        UUID parentPoint = com.smallrag.ragmcp.rag.vectorstore.PointIds.parentPointUuid("docA#p0");
-        UUID child1 = UUID.randomUUID();
-        UUID child2 = UUID.randomUUID();
-        return List.of(
-                chunk(parentPoint.toString(), "docA", "parent", "docA#p0", "0", null,
-                        "父块正文", "/data/notes/a.md", null),
-                chunk(child1.toString(), "docA", "child", "docA#p0", "0", "0",
-                        "子块一，参见 [[b.md]]", "/data/notes/a.md", List.of("b.md")),
-                chunk(child2.toString(), "docA", "child", "docA#p0", "0", "1",
-                        "子块二", "/data/notes/a.md", null),
-                chunk(UUID.randomUUID().toString(), "docB", "chunk", null, null, "0",
-                        "另一篇文档", "/data/notes/b.md", null));
+        ChunkGraph.BuildResult fromFull = FullGraphExpander.expand(full, "doc:docA", 2, 100).orElseThrow();
+        ChunkGraph.BuildResult fromCatalog =
+                ChunkGraph.expandFromCatalog(catalogOf(chunks), "doc:docA", 2, 100).orElseThrow();
+
+        assertThat(fromCatalog.nodes()).extracting(ChunkGraph.GraphNode::id)
+                .containsExactlyInAnyOrderElementsOf(
+                        fromFull.nodes().stream().map(ChunkGraph.GraphNode::id).toList());
+        // 正向 links_to 也参与等价：懒建 source_path 索引后两条路径必须给出同一批边
+        for (String type : List.of("contains", "section", "parent_of", "links_to")) {
+            assertThat(edgesOf(fromCatalog, type))
+                    .containsExactlyInAnyOrderElementsOf(edgesOf(fromFull, type));
+        }
     }
 
     @Test
-    void buildsDocumentChunkSectionAndParentEdges() {
-        ChunkGraph.BuildResult result = ChunkGraph.build(sample());
+    void expandFromCatalogKeepsFrontierLinksToEdgesAtDepthOne() {
+        List<ChunkSummary> chunks = List.of(
+                chunk("a1", "docA", "chunk", null, null, "0", "A 篇",
+                        "/data/notes/a.md", List.of("a.md")));
+        ChunkGraph.BuildResult full = ChunkGraph.build(chunks);
 
-        assertThat(result.nodes()).extracting(ChunkGraph.GraphNode::type)
-                .contains("document", "chunk");
-        assertThat(result.edges()).extracting(ChunkGraph.GraphEdge::type)
-                .contains("contains", "parent_of");
-        assertThat(result.warnings()).isEmpty();
+        ChunkGraph.BuildResult fromFull = FullGraphExpander.expand(full, "doc:docA", 1, 100).orElseThrow();
+        ChunkGraph.BuildResult fromCatalog =
+                ChunkGraph.expandFromCatalog(catalogOf(chunks), "doc:docA", 1, 100).orElseThrow();
 
-        // parent → child edges reference the deterministic parent point id
-        String parentPoint = com.smallrag.ragmcp.rag.vectorstore.PointIds.parentPointUuid("docA#p0").toString();
-        assertThat(result.edges().stream()
-                .filter(edge -> "parent_of".equals(edge.type()))
-                .allMatch(edge -> edge.from().equals(parentPoint))).isTrue();
+        // a1 在 depth=1 是 frontier 不再展开，但链接两端（a1 与 document:docA）都已访问：
+        // 诱导子图有的 links_to 边，按需路径也必须补上
+        assertThat(edgesOf(fromFull, "links_to")).hasSize(1);
+        assertThat(edgesOf(fromCatalog, "links_to"))
+                .containsExactlyInAnyOrderElementsOf(edgesOf(fromFull, "links_to"));
     }
 
     @Test
-    void emitsLinksToEdgesAcrossDocuments() {
-        ChunkGraph.BuildResult result = ChunkGraph.build(sample());
+    void chunkTreeOrderPlacesParentBeforeItsChildren() {
+        // 父块没有 chunk_index：若 chunk_index 是首键，父块会永远排在子块之后
+        List<ChunkSummary> chunks = List.of(
+                chunk("child", "docA", "child", "docA#p0", "0", "0",
+                        "子块", "/data/a.md", null),
+                chunk("parent", "docA", "parent", "docA#p0", "0", null,
+                        "父块", "/data/a.md", null));
 
-        assertThat(result.edges()).filteredOn(edge -> "links_to".equals(edge.type()))
-                .hasSize(1);
-        assertThat(result.edges().stream()
-                .filter(edge -> "links_to".equals(edge.type()))
-                .findFirst().orElseThrow().to()).isEqualTo("document:docB");
+        assertThat(ChunkGraph.orderedChunks(chunks))
+                .extracting(ChunkSummary::pointId)
+                .containsExactly("parent", "child");
     }
 
     @Test
-    void resolveSeedFindsDocumentChunkAndSection() {
-        ChunkGraph.BuildResult result = ChunkGraph.build(sample());
+    void linksAmbiguousWarningIsIdenticalForBuildAndCatalogExpansion() {
+        List<ChunkSummary> chunks = List.of(
+                chunk("a1", "docA", "chunk", null, null, "0", "A 篇",
+                        "/data/a.md", List.of("same.md")),
+                chunk("x1", "docX", "chunk", null, null, "0", "X 篇",
+                        "/x/same.md", null),
+                chunk("y1", "docY", "chunk", null, null, "0", "Y 篇",
+                        "/y/same.md", null));
 
-        assertThat(ChunkGraph.resolveSeed(result, "docA")).isEqualTo("document:docA");
-        assertThat(ChunkGraph.resolveSeed(result, "doc:docA")).isEqualTo("document:docA");
-        Optional<ChunkGraph.BuildResult> expanded = ChunkGraph.expand(result, "docA", 1, 100);
-        assertThat(expanded).isPresent();
-        assertThat(expanded.get().nodes()).hasSizeGreaterThan(1);
+        ChunkGraph.BuildResult full = ChunkGraph.build(chunks);
+        ChunkGraph.BuildResult fromCatalog =
+                ChunkGraph.expandFromCatalog(catalogOf(chunks), "doc:docA", 2, 100).orElseThrow();
+
+        // 两个入口共用同一解析助手，warning 文本必须逐字一致（filterWarnings 依赖该格式）
+        String expected = "links_ambiguous: chunk=a1 target=same.md candidates=[docX, docY]";
+        assertThat(full.warnings()).containsExactly(expected);
+        assertThat(fromCatalog.warnings()).containsExactly(expected);
     }
 
     @Test
-    void expandFromSeedNeighborhood() {
-        ChunkGraph.BuildResult result = ChunkGraph.build(sample());
-        String parentPoint = com.smallrag.ragmcp.rag.vectorstore.PointIds.parentPointUuid("docA#p0").toString();
+    void expandFromCatalogKeepsFrontierParentEdgesAtDepthOne() {
+        List<ChunkSummary> chunks = graphSample();
+        ChunkGraph.BuildResult full = ChunkGraph.build(chunks);
 
-        Optional<ChunkGraph.BuildResult> expanded = ChunkGraph.expand(result, parentPoint, 1, 100);
+        ChunkGraph.BuildResult fromFull = FullGraphExpander.expand(full, "doc:docA", 1, 100).orElseThrow();
+        ChunkGraph.BuildResult fromCatalog =
+                ChunkGraph.expandFromCatalog(catalogOf(chunks), "doc:docA", 1, 100).orElseThrow();
 
-        assertThat(expanded).isPresent();
-        assertThat(expanded.get().nodes()).extracting(ChunkGraph.GraphNode::id)
-                .contains(parentPoint);
+        // depth=1 时 chunk 处于 frontier 不再展开，父块 ↔ 子块的边仍需与诱导子图一致
+        assertThat(edgesOf(fromCatalog, "parent_of"))
+                .containsExactlyInAnyOrderElementsOf(edgesOf(fromFull, "parent_of"));
+    }
+
+    @Test
+    void linksMetaAcceptsListAndLegacyCommaString() {
+        // 旧 payload 的字符串形态：逗号拆分、strip、丢弃空项
+        assertThat(ChunkGraph.linksMeta(Map.of("links", " b.md ,, c.md ")))
+                .containsExactly("b.md", "c.md");
+        // 已知限制（Javadoc 已记录）：目标本身含逗号时无法与多项区分
+        assertThat(ChunkGraph.linksMeta(Map.of("links", "a,b.md"))).containsExactly("a", "b.md");
+        // 新写入的列表形态原样使用
+        assertThat(ChunkGraph.linksMeta(Map.of("links", List.of("a.md")))).containsExactly("a.md");
+        assertThat(ChunkGraph.linksMeta(Map.of())).isEmpty();
+        assertThat(ChunkGraph.linksMeta(Map.of("links", "   "))).isEmpty();
+    }
+
+    @Test
+    void expandFromCatalogMatchesFullBuildExceptReverseLinksTo() {
+        List<ChunkSummary> chunks = graphSample();
+        ChunkGraph.BuildResult full = ChunkGraph.build(chunks);
+        String docBChunk = chunks.get(3).pointId();
+        String docAChildWithLink = chunks.get(1).pointId();
+
+        // 以链接目标文档的 chunk 为种子：只有全量 expand 的无向邻接能反向到达链接源 chunk
+        ChunkGraph.BuildResult fromFull =
+                FullGraphExpander.expand(full, "chunk:" + docBChunk, 2, 100).orElseThrow();
+        ChunkGraph.BuildResult fromCatalog =
+                ChunkGraph.expandFromCatalog(catalogOf(chunks), "chunk:" + docBChunk, 2, 100).orElseThrow();
+
+        java.util.Set<String> fullIds = fromFull.nodes().stream()
+                .map(ChunkGraph.GraphNode::id).collect(java.util.stream.Collectors.toSet());
+        java.util.Set<String> catalogIds = fromCatalog.nodes().stream()
+                .map(ChunkGraph.GraphNode::id).collect(java.util.stream.Collectors.toSet());
+        // 差异方向固定且只由反向 links_to 造成：按需路径不多出任何节点
+        assertThat(catalogIds).isSubsetOf(fullIds);
+        assertThat(fullIds).contains(docAChildWithLink);
+        assertThat(catalogIds).doesNotContain(docAChildWithLink);
+        java.util.Set<String> onlyInFull = new java.util.HashSet<>(fullIds);
+        onlyInFull.removeAll(catalogIds);
+        assertThat(onlyInFull).containsExactly(docAChildWithLink);
+        // 边同理：除反向 links_to 边外逐项一致
+        assertThat(fromFull.edges()).containsAll(fromCatalog.edges());
+        List<ChunkGraph.GraphEdge> onlyInFullEdges = new java.util.ArrayList<>(fromFull.edges());
+        onlyInFullEdges.removeAll(fromCatalog.edges());
+        assertThat(onlyInFullEdges).containsExactly(new ChunkGraph.GraphEdge(
+                docAChildWithLink, "document:docB", "links_to"));
     }
 }

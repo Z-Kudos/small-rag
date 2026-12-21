@@ -1,9 +1,13 @@
 target/
+__pycache__/
+*.py[cod]
 .idea/
 *.iml
 .vscode/
 *.log
 data/
 .workbuddy/
+frontend/node_modules/
+src/main/resources/static/
 
 .agents/

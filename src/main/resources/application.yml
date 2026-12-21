@@ -9,8 +9,8 @@ management:
         include: health
   endpoint:
     health:
-      show-details: always
-      show-components: always
+      show-details: never
+      show-components: never
 
 spring:
   application:
@@ -19,7 +19,7 @@ spring:
     # 与 rag.vector-store.type 保持一致：sqlite 模式下关闭 Spring AI Qdrant 自动装配
     vectorstore:
       type: ${VECTOR_STORE_TYPE:qdrant}
-    # 仅使用向量（Embedding）模型，不装配 Chat / 生成模型
+    # 默认只用向量（Embedding）模型；可选 Chat 不走自动装配，由 ChatConfig 在 rag.chat.enabled=true 时显式构建
     model:
       chat: none
       embedding: openai
@@ -32,7 +32,7 @@ spring:
     mcp:
       server:
         name: small-rag
-        version: 0.0.5
+        version: 0.0.6
         protocol: STREAMABLE
         instructions: |
           基于纯文本知识库的 RAG 检索服务（不调用生成模型）。
@@ -51,8 +51,29 @@ spring:
           想看跨文档结构：rag_graph（seed: doc:<id> / chunk:<pointId> / section|<docId>|<headingPath> / 裸 heading_path），
           或 rag_graph_export 导出完整图 JSON 供外部可视化。
           编辑后建议用 rag_search 验证；整篇重切会重算 chunk 的 pointId。
+          分类与标签：rag_list_tags 查看全部标签/分类；rag_set_tags(documentId, tags, category) 设置后整篇重切；
+          rag_search / rag_query 可传 tags（命中任一）与 category 做过滤。
+          向量数据有效期：RAG_RETENTION_* 配置定时清理（默认关闭）；rag_cleanup_expired 默认预演，真删需 dryRun=false 且 confirm=true；rag_retention_status 查询配置与上次清理结果。
 
 rag:
+  # Web 控制台：单用户 JWT 认证（Spring Security，无状态，无权限模型）
+  web:
+    username: ${SMALL_RAG_USERNAME:admin}
+    # 空白时启动生成本次运行的一次性随机密码并打印日志；生产必须显式设置
+    password: ${SMALL_RAG_PASSWORD:}
+    # JWT HMAC 密钥（至少 32 字节）；空白时启动生成随机密钥，重启后旧令牌失效
+    jwt-secret: ${SMALL_RAG_JWT_SECRET:}
+    # 轮换期间仍接受校验的旧密钥（逗号分隔，至少 32 字节）
+    jwt-previous-secrets: ${SMALL_RAG_JWT_PREVIOUS_SECRETS:}
+    # 访问令牌有效期（秒），默认 15 分钟；过期后用刷新令牌续期
+    access-ttl-seconds: ${SMALL_RAG_ACCESS_TTL_SECONDS:900}
+    # 刷新令牌有效期（秒），默认 30 天；一次一换，可撤销
+    refresh-ttl-seconds: ${SMALL_RAG_REFRESH_TTL_SECONDS:2592000}
+    # 刷新令牌 / 永久令牌登记表（只存 jti 与元数据，不存令牌原文）
+    token-store-file: ${SMALL_RAG_TOKEN_STORE_FILE:./data/auth-tokens.json}
+    # 登录失败限速：窗口内失败次数超过阈值后返回 429；<= 0 关闭
+    login-max-failures: ${SMALL_RAG_LOGIN_MAX_FAILURES:5}
+    login-window-seconds: ${SMALL_RAG_LOGIN_WINDOW_SECONDS:900}
   # 原始文档归档目录：自动重切的原文来源；目录不可写时降级为只入库
   archive-dir: ${SMALL_RAG_ARCHIVE_DIR:./data/documents}
   # 多目录 Markdown 自动导入：逗号分隔，支持 label=/path；enabled=true 才生效
@@ -73,11 +94,53 @@ rag:
     delete-orphan-roots: ${SMALL_RAG_SOURCES_DELETE_ORPHAN_ROOTS:false}
     # 留空 = <archive-dir>/.sources/state.json
     state-file: ${SMALL_RAG_SOURCES_STATE_FILE:}
+  # 向量数据有效期（TTL）：默认关闭；开启后按归档 updatedAt 判定过期并清理向量与归档
+  retention:
+    enabled: ${RAG_RETENTION_ENABLED:false}
+    # 有效期（秒），默认 90 天；<= 0 表示永不过期
+    ttl-seconds: ${RAG_RETENTION_TTL_SECONDS:7776000}
+    # 定时清理间隔（秒），默认 24 小时
+    scan-interval-seconds: ${RAG_RETENTION_SCAN_INTERVAL_SECONDS:86400}
+    # 启动后延迟（秒）执行首次清理，避开启动重切 / 目录导入
+    startup-delay-seconds: ${RAG_RETENTION_STARTUP_DELAY_SECONDS:120}
+    # 单轮最多清理的文档数，<= 0 不限制
+    max-documents-per-run: ${RAG_RETENTION_MAX_DOCUMENTS_PER_RUN:200}
+    # 是否同时删除原文归档；false 时只删向量
+    delete-archive: ${RAG_RETENTION_DELETE_ARCHIVE:true}
   # Embedding（OpenAI 兼容）HTTP 超时：防止服务假死时重建线程被永久占用
   embedding:
+    # 与 spring.ai.openai.base-url 同源：切端点同样改变 semantic 切分签名
+    base-url: ${EMBEDDING_BASE_URL:${OPENAI_BASE_URL:https://api.openai.com/v1}}
+    # 切模型请走 EMBEDDING_MODEL 单一来源，签名据此判定重切
+    model: ${EMBEDDING_MODEL:${OPENAI_EMBEDDING_MODEL:text-embedding-3-small}}
     connect-timeout-ms: ${EMBEDDING_CONNECT_TIMEOUT_MS:10000}
-    # 单次请求 read/write/总超时；本地 llama.cpp 大批量可能较慢
+    # 读取/写入超时（毫秒）；单次请求总超时 = read + connect；本地 llama.cpp 大批量可能较慢
     read-timeout-ms: ${EMBEDDING_READ_TIMEOUT_MS:120000}
+  # 可选 Chat 对话（rag_chat 工具）：默认关闭，独立于 Embedding 端点与密钥，无回退
+  chat:
+    enabled: ${CHAT_ENABLED:false}
+    # OpenAI 兼容 Chat 端点，通常以 /v1 结尾；启用时必填
+    base-url: ${CHAT_BASE_URL:}
+    # 仅经环境变量注入，不写明文；启用时必填
+    api-key: ${CHAT_API_KEY:}
+    model: ${CHAT_MODEL:}
+    temperature: ${CHAT_TEMPERATURE:0.3}
+    # Chat HTTP 超时独立于 Embedding：生成式响应通常更慢，互不牵制（最小生效 1000ms）
+    connect-timeout-ms: ${CHAT_CONNECT_TIMEOUT_MS:10000}
+    read-timeout-ms: ${CHAT_READ_TIMEOUT_MS:120000}
+    # 每会话历史消息累计字符上限：超出后成对丢弃最早的问答；单条先截断到 4000 字符
+    max-history-chars: ${CHAT_MAX_HISTORY_CHARS:20000}
+    # 对话模型调用熔断：连续失败时快速失败，避免请求线程被慢调用占满
+    breaker:
+      enabled: ${CHAT_BREAKER_ENABLED:true}
+      sliding-window-size: ${CHAT_BREAKER_WINDOW:20}
+      minimum-number-of-calls: ${CHAT_BREAKER_MIN_CALLS:10}
+      failure-rate-threshold: ${CHAT_BREAKER_FAILURE_RATE:50}
+      wait-duration-in-open-state: ${CHAT_BREAKER_OPEN_WAIT:30s}
+      permitted-number-of-calls-in-half-open-state: ${CHAT_BREAKER_HALF_OPEN_CALLS:3}
+      # 慢调用阈值与检索熔断默认同值（design §3.5）；模型确实较慢时再显式调大
+      slow-call-duration-threshold: ${CHAT_BREAKER_SLOW_CALL:10s}
+      slow-call-rate-threshold: ${CHAT_BREAKER_SLOW_RATE:100}
   # 检索熔断（仅 rag_search / rag_query）：Embedding/Qdrant 连续失败时快速失败
   query-breaker:
     enabled: ${RAG_QUERY_BREAKER_ENABLED:true}

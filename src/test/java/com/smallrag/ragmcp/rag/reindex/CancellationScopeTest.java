@@ -99,4 +99,64 @@ class CancellationScopeTest {
 
         verify(chain).proceed(REQUEST);
     }
+
+    @Test
+    void closeClearsThreadLocalBinding() throws Exception {
+        CancellationScope.open().close();
+        Interceptor.Chain chain = mock(Interceptor.Chain.class);
+        when(chain.request()).thenReturn(REQUEST);
+
+        // 关闭后线程不得再绑定该作用域：普通调用应直接放行
+        CancellationScope.interceptor().intercept(chain);
+
+        verify(chain).proceed(REQUEST);
+    }
+
+    @Test
+    void outOfOrderCloseDoesNotLeaveThreadBoundToClosedScope() throws Exception {
+        CancellationScope outer = CancellationScope.open();
+        CancellationScope inner = CancellationScope.open();
+        // 乱序关闭：外层先关，内层随后关时必须跳过已关闭的外层并清理绑定
+        outer.close();
+        inner.close();
+
+        Interceptor.Chain chain = mock(Interceptor.Chain.class);
+        when(chain.request()).thenReturn(REQUEST);
+        CancellationScope.interceptor().intercept(chain);
+
+        verify(chain).proceed(REQUEST);
+    }
+
+    @Test
+    void nestedOpenCancelsPreviousScope() {
+        CancellationScope outer = CancellationScope.open();
+        try {
+            CancellationScope inner = CancellationScope.open();
+            try {
+                // 同线程嵌套 open 必须先取消旧作用域，避免旧作用域的在途调用失管
+                assertThat(outer.isCancelled()).isTrue();
+            } finally {
+                inner.close();
+            }
+        } finally {
+            outer.close();
+        }
+    }
+
+    @Test
+    void nestedCloseRestoresOuterScopeBinding() throws Exception {
+        Interceptor.Chain chain = mock(Interceptor.Chain.class);
+        when(chain.request()).thenReturn(REQUEST);
+        try (CancellationScope outer = CancellationScope.open()) {
+            try (CancellationScope inner = CancellationScope.open()) {
+                assertThat(inner.isCancelled()).isFalse();
+            }
+            // 内层 close 后必须恢复外层绑定：外层已被取消，拦截器应拒绝新调用，
+            // 而不是因绑定丢失“无作用域直接放行”
+            assertThatThrownBy(() -> CancellationScope.interceptor().intercept(chain))
+                    .isInstanceOf(IOException.class)
+                    .hasMessageContaining("撤销");
+            verify(chain, never()).proceed(any());
+        }
+    }
 }

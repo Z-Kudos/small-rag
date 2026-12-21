@@ -1,12 +1,10 @@
 package com.smallrag.ragmcp.rag.reindex;
 
-import com.smallrag.ragmcp.rag.RagService;
-
 /**
  * 重建进度回调。
  *
- * <p>同步重切（{@link RagService#reindexAll()}、{@link RagService#rebuild()}）使用
- * {@link #NOOP}；异步任务由 {@link ReindexTaskService} 注入实现，把事件转成可查询快照。
+ * <p>同步重切（归档重建的 {@code NOOP} 路径）使用 {@link #NOOP}；
+ * 异步任务由 {@link ReindexTaskService} 注入实现，把事件转成可查询快照。
  *
  * @author zjk
  */
@@ -20,7 +18,9 @@ public interface ReindexListener {
     };
 
     /**
-     * 接收一次进度事件；实现必须足够轻量，且不能抛异常。
+     * 接收一次进度事件；实现不得抛异常。
+     *
+     * <p>允许有界的同步工作（如更新快照），但不得长时间阻塞重建循环。
      *
      * @param progress 当前进度
      */
@@ -54,7 +54,8 @@ public interface ReindexListener {
     /**
      * 单篇文档重建结束（成功或失败）；用于持久化检查点，重启续接时跳过已成功的文档。
      *
-     * <p>实现必须足够轻量，不能阻塞重建循环太久。
+     * <p>实现允许执行有界的同步持久化（检查点落盘可能包含一次状态后端 IO），
+     * 但不得抛异常、不得长时间阻塞重建循环。
      *
      * @param documentId 文档 id
      * @param success    是否重建成功

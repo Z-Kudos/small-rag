@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * 按配置选择切分策略，把纯文本转成待入库的片段。
@@ -27,16 +28,102 @@ import java.util.Map;
 @Slf4j
 public class ChunkingService {
 
+    // ---- metadata 键与取值：字段名与 chunk_type 取值分组，跨类引用只走常量 ----
+
+    /** 片段类型字段。 */
     public static final String FIELD_CHUNK_TYPE = "chunk_type";
-    public static final String CHUNK_TYPE_CHUNK = "chunk";
-    public static final String FIELD_LINKS = "links";
-    public static final String CHUNK_TYPE_CHILD = "child";
+    /** 父块 id 字段（子块与父块 point 共用）。 */
     public static final String FIELD_PARENT_ID = "parent_id";
+    /** 父块序号字段。 */
     public static final String FIELD_PARENT_INDEX = "parent_index";
+    /** 片段内 Markdown 链接目标（JSON array）。 */
+    public static final String FIELD_LINKS = "links";
+
+    /** 普通片段。 */
+    public static final String CHUNK_TYPE_CHUNK = "chunk";
+    /** Parent-Child 子块。 */
+    public static final String CHUNK_TYPE_CHILD = "child";
+    /** Parent-Child 父块（独立 point）。 */
     public static final String CHUNK_TYPE_PARENT = "parent";
+
+    /** Markdown 标题行：前置 heading_path 时用来判断首行是否已是标题。 */
+    private static final Pattern HEADING_LINE = Pattern.compile("^#{1,6}\\s.*");
 
     private final RagProperties properties;
     private final EmbeddingModel embeddingModel;
+
+    /**
+     * 默认标题路径分隔符：未配置或空白时使用。
+     * 实现在 {@link ChunkingSettings}（F-7-16：纯解析层），此处仅保留公开常量入口。
+     */
+    public static final String DEFAULT_HEADING_SEPARATOR = ChunkingSettings.DEFAULT_HEADING_SEPARATOR;
+
+    /**
+     * 有效分隔符：null 或空列表回落到内置默认值。
+     *
+     * <p>委托 {@link ChunkingSettings}（F-7-16），切分器与 {@link ChunkingSignature}
+     * 共用同一函数，保证“显式配置默认列表”与“未配置”产生相同签名（不触发多余重切），
+     * 而真实变化仍会改变签名。
+     *
+     * @param configured 配置的分隔符列表，可为 null
+     * @return 实际参与切分的分隔符列表
+     */
+    public static List<String> effectiveSeparators(List<String> configured) {
+        return ChunkingSettings.effectiveSeparators(configured);
+    }
+
+    /**
+     * 有效切分策略：null 回落到 {@link ChunkingStrategy#PARENT_CHILD}。
+     *
+     * <p>委托 {@link ChunkingSettings}，是切分器与签名唯一来源，避免两处默认值漂移。
+     *
+     * @param properties 当前 RAG 配置
+     * @return 实际参与切分的策略
+     */
+    public static ChunkingStrategy effectiveStrategy(RagProperties properties) {
+        return ChunkingSettings.effectiveStrategy(properties);
+    }
+
+    /**
+     * 有效语义切分上限：委托 {@link ChunkingSettings}。
+     *
+     * @param properties 当前 RAG 配置
+     * @return 实际参与语义切分的单块上限
+     */
+    public static int effectiveSemanticMaxChars(RagProperties properties) {
+        return ChunkingSettings.effectiveSemanticMaxChars(properties);
+    }
+
+    /**
+     * 有效语义切分下限：委托 {@link ChunkingSettings}，
+     * 避免“下限大于上限”这种实际等价配置产生不同签名。
+     *
+     * @param properties 当前 RAG 配置
+     * @return 实际参与语义切分的单块目标最小长度
+     */
+    public static int effectiveSemanticMinChars(RagProperties properties) {
+        return ChunkingSettings.effectiveSemanticMinChars(properties);
+    }
+
+    /**
+     * 有效标题路径分隔符：委托 {@link ChunkingSettings}。
+     *
+     * @param properties 当前 RAG 配置
+     * @return 实际参与 heading_path 拼接的分隔符
+     */
+    public static String effectiveHeadingSeparator(RagProperties properties) {
+        return ChunkingSettings.effectiveHeadingSeparator(properties);
+    }
+
+    /**
+     * 有效标题路径分隔符：委托 {@link ChunkingSettings}。
+     *
+     * @param configured 配置的分隔符，可为 null
+     * @return 实际参与 heading_path 拼接的分隔符
+     */
+    public static String effectiveHeadingSeparator(String configured) {
+        return ChunkingSettings.effectiveHeadingSeparator(configured);
+    }
 
     /**
      * @param text       原文
@@ -49,19 +136,20 @@ public class ChunkingService {
                 strategy, text == null ? 0 : text.length(), documentId);
 
         return switch (strategy) {
-            case FIXED -> new ChunkingResult(withLinks(fixed(text)), List.of(), 0);
-            case RECURSIVE -> new ChunkingResult(withLinks(recursive(text)), List.of(), 0);
-            case SEMANTIC -> new ChunkingResult(withLinks(semantic(text)), List.of(), 0);
+            case FIXED -> new ChunkingResult(withLinks(fixed(text)), List.of());
+            case RECURSIVE -> new ChunkingResult(withLinks(recursive(text)), List.of());
+            case SEMANTIC -> new ChunkingResult(withLinks(semantic(text)), List.of());
             case PARENT_CHILD -> parentChild(text, documentId);
         };
     }
 
     /**
      * 当前配置的切分策略，空值回落到 PARENT_CHILD。
+     *
+     * @return 实际参与切分的策略
      */
     public ChunkingStrategy strategy() {
-        ChunkingStrategy strategy = properties.getChunking().getStrategy();
-        return strategy == null ? ChunkingStrategy.PARENT_CHILD : strategy;
+        return effectiveStrategy(properties);
     }
 
     private List<TextChunk> fixed(String text) {
@@ -83,28 +171,32 @@ public class ChunkingService {
      */
     private List<TextChunk> semantic(String text) {
         RagProperties.Semantic config = properties.getChunking().getSemantic();
-        int maxChars = config.getMaxChunkChars() > 0
-                ? config.getMaxChunkChars()
-                : properties.getChunkSize();
         return withChunkType(prependHeadingPath(MarkdownChunker.chunkSemantic(
                 text,
-                maxChars,
-                config.getMinChunkChars(),
-                headingSeparator(),
                 Map.of(),
                 embeddingModel,
-                config.getSimilarityThreshold(),
-                config.getBreakpointPercentile(),
-                config.getBatchSize())));
+                new MarkdownChunker.SemanticOptions(
+                        effectiveSemanticMaxChars(properties),
+                        effectiveSemanticMinChars(properties),
+                        effectiveHeadingSeparator(properties),
+                        config.getSimilarityThreshold(),
+                        config.getBreakpointPercentile(),
+                        config.getBatchSize()))));
     }
 
     private ChunkingResult parentChild(String text, String documentId) {
-        RagProperties.ParentChild config = properties.getChunking().getParentChild();
-        String separator = headingSeparator();
+        if (documentId == null || documentId.isBlank()) {
+            // 否则 parent_id 会变成字面量 "null#p0" / " #p0"，父块与子块无法按文档归属
+            throw new IllegalArgumentException(
+                    "Parent-Child 切分需要非空的 documentId（用于生成 parent_id）");
+        }
+        String separator = effectiveHeadingSeparator(properties);
+        ChunkingSettings.Window parentWindow = ChunkingSettings.effectiveParentWindow(properties);
+        ChunkingSettings.Window childWindow = ChunkingSettings.effectiveChildWindow(properties);
         List<TextChunk> parents = MarkdownChunker.chunk(
                 text,
-                config.getParentSize(),
-                config.getParentOverlap(),
+                parentWindow.size(),
+                parentWindow.overlap(),
                 separator,
                 Map.of());
 
@@ -128,12 +220,12 @@ public class ChunkingService {
             childBase.remove(MarkdownChunker.FIELD_HEADING);
             childBase.remove(MarkdownChunker.FIELD_HEADING_LEVEL);
             childBase.remove(MarkdownChunker.FIELD_HEADING_PATH);
-            childBase.remove("wikilinks");
-            childBase.remove("oversized_block");
+            childBase.remove(MarkdownChunker.FIELD_WIKILINKS);
+            childBase.remove(MarkdownChunker.FIELD_OVERSIZED_BLOCK);
             List<TextChunk> children = MarkdownChunker.chunk(
                     parentText,
-                    config.getChildSize(),
-                    config.getChildOverlap(),
+                    childWindow.size(),
+                    childWindow.overlap(),
                     separator,
                     childBase);
 
@@ -154,7 +246,7 @@ public class ChunkingService {
             }
         }
         log.debug("Parent-Child 切分完成: parents={}, children={}", parents.size(), chunks.size());
-        return new ChunkingResult(withLinks(chunks), withLinks(parentChunks), parents.size());
+        return new ChunkingResult(withLinks(chunks), withLinks(parentChunks));
     }
 
     /**
@@ -208,8 +300,10 @@ public class ChunkingService {
             return chunk;
         }
         String text = chunk.text();
-        if (text.startsWith("#")) {
-            // 片段以标题行开头，标题已在正文中，不重复前置
+        int lineEnd = text.indexOf('\n');
+        String firstLine = lineEnd < 0 ? text : text.substring(0, lineEnd);
+        if (HEADING_LINE.matcher(firstLine).matches()) {
+            // 片段以标题行开头，标题已在正文中，不重复前置；#include / #tag 不是标题
             return chunk;
         }
         return new TextChunk(headingPath + "\n" + text, chunk.metadata());
@@ -225,17 +319,8 @@ public class ChunkingService {
         return result;
     }
 
-    private String headingSeparator() {
-        String separator = properties.getChunking().getMarkdown().getHeadingSeparator();
-        return (separator == null || separator.isBlank()) ? " > " : separator;
-    }
-
     private List<String> separators() {
-        List<String> configured = properties.getChunking().getRecursive().getSeparators();
-        if (configured == null || configured.isEmpty()) {
-            return List.of("\n\n", "\n", "。", "！", "？", "；", "，", " ");
-        }
-        return configured;
+        return effectiveSeparators(properties.getChunking().getRecursive().getSeparators());
     }
 
     public static String strategyName(ChunkingStrategy strategy) {
@@ -245,10 +330,16 @@ public class ChunkingService {
     /**
      * 切分结果。
      *
-     * @param chunks      待写入向量库的片段；Parent-Child 下为子块
-     * @param parents     父块片段（独立 point 写入）；非 Parent-Child 策略为空
-     * @param parentCount 父块数量；非 Parent-Child 策略为 0
+     * @param chunks  待写入向量库的片段；Parent-Child 下为子块
+     * @param parents 父块片段（独立 point 写入）；非 Parent-Child 策略为空
      */
-    public record ChunkingResult(List<TextChunk> chunks, List<TextChunk> parents, int parentCount) {
+    public record ChunkingResult(List<TextChunk> chunks, List<TextChunk> parents) {
+
+        /**
+         * @return 父块数量；非 Parent-Child 策略为 0
+         */
+        public int parentCount() {
+            return parents.size();
+        }
     }
 }
