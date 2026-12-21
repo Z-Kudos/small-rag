@@ -23,7 +23,7 @@ export function setChatTransport(value) {
  * 返回 { close() }，用于停止生成。
  */
 export async function streamChat(payload, handlers) {
-  let token = ''
+  let token
   try {
     token = await ensureFreshToken()
   } catch {
@@ -43,7 +43,9 @@ export async function streamChat(payload, handlers) {
 function streamWebSocket(payload, handlers, fallbackToSse, token) {
   const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws'
   // 浏览器 WebSocket 不能自定义请求头：令牌走查询参数，仅 /ws/** 接受
-  const socket = new WebSocket(`${protocol}://${window.location.host}/ws/chat?access_token=${encodeURIComponent(token)}`)
+  const socket = new WebSocket(
+    `${protocol}://${window.location.host}/ws/chat?access_token=${encodeURIComponent(token)}`,
+  )
   let finished = false
   let started = false
 
@@ -86,7 +88,12 @@ function streamWebSocket(payload, handlers, fallbackToSse, token) {
   }
   socket.onerror = () => fail('WebSocket 连接失败')
   socket.onclose = () => fail('WebSocket 连接中断')
-  return { close: () => { finished = true; socket.close() } }
+  return {
+    close: () => {
+      finished = true
+      socket.close()
+    },
+  }
 }
 
 function streamSse(payload, handlers, token) {

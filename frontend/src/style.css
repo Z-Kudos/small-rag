@@ -40,7 +40,12 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 15px/1.6 system-ui, -apple-system, 'Segoe UI', 'Noto Sans SC', sans-serif;
+  font:
+    15px/1.6 system-ui,
+    -apple-system,
+    'Segoe UI',
+    'Noto Sans SC',
+    sans-serif;
 }
 
 h1,

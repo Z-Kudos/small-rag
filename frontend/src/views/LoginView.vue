@@ -38,7 +38,9 @@ async function submit() {
         <input v-model="password" type="password" autocomplete="current-password" required />
       </label>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <button class="primary" type="submit" :disabled="busy">{{ busy ? '登录中…' : '登录' }}</button>
+      <button class="primary" type="submit" :disabled="busy">
+        {{ busy ? '登录中…' : '登录' }}
+      </button>
       <p class="hint muted">
         凭据由 SMALL_RAG_USERNAME / SMALL_RAG_PASSWORD 配置；未设置密码时见启动日志。
       </p>

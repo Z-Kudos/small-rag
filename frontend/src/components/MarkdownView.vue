@@ -14,5 +14,6 @@ const html = computed(() => DOMPurify.sanitize(marked.parse(props.source || ''))
 </script>
 
 <template>
+  <!-- eslint-disable-next-line vue/no-v-html -- html 已经 DOMPurify 清洗 -->
   <div class="markdown" v-html="html" />
 </template>

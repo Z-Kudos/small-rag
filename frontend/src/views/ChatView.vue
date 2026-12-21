@@ -38,8 +38,13 @@ async function send() {
   const controller = await streamChat(
     { message: text, sessionId: sessionId.value || undefined },
     {
-      onSources: (sources) => { assistant.sources = sources },
-      onDelta: (delta) => { assistant.content += delta; scrollToBottom() },
+      onSources: (sources) => {
+        assistant.sources = sources
+      },
+      onDelta: (delta) => {
+        assistant.content += delta
+        scrollToBottom()
+      },
       onDone: (id) => {
         if (id) {
           sessionId.value = id
@@ -47,7 +52,10 @@ async function send() {
         }
         finish()
       },
-      onError: (message) => { error.value = message; finish() },
+      onError: (message) => {
+        error.value = message
+        finish()
+      },
     },
   )
   // 等待期间用户可能已点“停止”或流已结束：只在仍进行中时保留控制器
@@ -95,7 +103,10 @@ function newSession() {
       </div>
       <div v-for="(message, index) in messages" :key="index" :class="['bubble', message.role]">
         <div class="bubble-role">{{ message.role === 'user' ? '你' : '助手' }}</div>
-        <MarkdownView v-if="message.role === 'assistant'" :source="message.content || (busy ? '…' : '')" />
+        <MarkdownView
+          v-if="message.role === 'assistant'"
+          :source="message.content || (busy ? '…' : '')"
+        />
         <p v-else class="plain">{{ message.content }}</p>
         <div v-if="message.sources?.length" class="sources">
           <span class="muted">来源</span>

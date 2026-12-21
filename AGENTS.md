@@ -22,7 +22,7 @@
 - **不要**同时引入 STDIO 的 `spring-ai-starter-mcp-server` 与 webmvc starter——自动配置冲突。只用 webmvc，`protocol=STREAMABLE`。
 - **不要**引入 Redis / Redisson / Consul / Gateway / Config Server；单实例互斥使用进程内锁。
 - **JDK 23+ 默认不自动发现注解处理器**：必须 `<maven.compiler.proc>full</maven.compiler.proc>`，否则 Lombok "找不到符号"。
-- 本机构建：`JAVA_HOME=/opt/jdk/jdk25 mvn clean package`；单测 `mvn test`；容器 E2E `mvn verify -Pcontainer-it`。前端：`cd frontend && npm ci && npm run build`（产物写入 `src/main/resources/static`，已 gitignore；Dockerfile 用 Node 阶段构建）。
+- 本机构建：`JAVA_HOME=/opt/jdk/jdk25 mvn clean package`；单测 `mvn test`；容器 E2E `mvn verify -Pcontainer-it`。前端：`cd frontend && npm ci && npm run lint && npm run format:check && npm run build`（ESLint + Prettier；产物写入 `src/main/resources/static`，已 gitignore；Dockerfile 用 Node 阶段构建）。
 - **依赖源**：`pom.xml` 的 `<repositories>` 首位是 `aliyun-public`、其后是 `spring-milestones`；`<pluginRepositories>` 仅 `aliyun-public`（插件构件均在中央仓）；容器构建额外用 `docker/maven-settings.xml`（`mirrorOf=*,!spring-milestones`）。
 
 ## 容器化

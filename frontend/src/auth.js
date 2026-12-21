@@ -27,16 +27,25 @@ function bootstrap() {
 
 function deviceLabel() {
   const ua = navigator.userAgent
-  const browser = /Edg\//.test(ua) ? 'Edge'
-    : /Firefox\//.test(ua) ? 'Firefox'
-      : /Chrome\//.test(ua) ? 'Chrome'
-        : /Safari\//.test(ua) ? 'Safari'
+  const browser = /Edg\//.test(ua)
+    ? 'Edge'
+    : /Firefox\//.test(ua)
+      ? 'Firefox'
+      : /Chrome\//.test(ua)
+        ? 'Chrome'
+        : /Safari\//.test(ua)
+          ? 'Safari'
           : 'Browser'
-  const os = /Windows/.test(ua) ? 'Windows'
-    : /Mac OS X/.test(ua) ? 'macOS'
-      : /Android/.test(ua) ? 'Android'
-        : /iPhone|iPad/.test(ua) ? 'iOS'
-          : /Linux/.test(ua) ? 'Linux'
+  const os = /Windows/.test(ua)
+    ? 'Windows'
+    : /Mac OS X/.test(ua)
+      ? 'macOS'
+      : /Android/.test(ua)
+        ? 'Android'
+        : /iPhone|iPad/.test(ua)
+          ? 'iOS'
+          : /Linux/.test(ua)
+            ? 'Linux'
             : 'Unknown'
   return `${browser} · ${os}`
 }

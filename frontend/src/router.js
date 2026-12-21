@@ -3,7 +3,12 @@ import { refreshUser } from './auth'
 
 const routes = [
   { path: '/', redirect: '/chat' },
-  { path: '/login', name: 'login', component: () => import('./views/LoginView.vue'), meta: { public: true } },
+  {
+    path: '/login',
+    name: 'login',
+    component: () => import('./views/LoginView.vue'),
+    meta: { public: true },
+  },
   { path: '/chat', name: 'chat', component: () => import('./views/ChatView.vue') },
   { path: '/wiki', name: 'wiki', component: () => import('./views/WikiView.vue') },
   { path: '/config', name: 'config', component: () => import('./views/ConfigView.vue') },

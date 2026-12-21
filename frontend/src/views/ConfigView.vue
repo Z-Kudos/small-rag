@@ -119,17 +119,25 @@ onMounted(() => {
       <section class="card">
         <h3>模型连接</h3>
         <dl class="kv">
-          <dt>Embedding 端点</dt><dd>{{ config.embedding.baseUrl }}</dd>
-          <dt>Embedding 模型</dt><dd>{{ config.embedding.model }}</dd>
-          <dt>向量维度</dt><dd>{{ config.embedding.dimension }}</dd>
+          <dt>Embedding 端点</dt>
+          <dd>{{ config.embedding.baseUrl }}</dd>
+          <dt>Embedding 模型</dt>
+          <dd>{{ config.embedding.model }}</dd>
+          <dt>向量维度</dt>
+          <dd>{{ config.embedding.dimension }}</dd>
           <dt>Embedding 密钥</dt>
           <dd>{{ config.embedding.apiKeyConfigured ? '已配置' : '未配置' }}</dd>
-          <dt>Chat</dt><dd>{{ config.chat.enabled ? '已启用' : '未启用' }}</dd>
+          <dt>Chat</dt>
+          <dd>{{ config.chat.enabled ? '已启用' : '未启用' }}</dd>
           <template v-if="config.chat.enabled">
-            <dt>Chat 端点</dt><dd>{{ config.chat.baseUrl }}</dd>
-            <dt>Chat 模型</dt><dd>{{ config.chat.model }}</dd>
-            <dt>温度</dt><dd>{{ config.chat.temperature }}</dd>
-            <dt>Chat 密钥</dt><dd>{{ config.chat.apiKeyConfigured ? '已配置' : '未配置' }}</dd>
+            <dt>Chat 端点</dt>
+            <dd>{{ config.chat.baseUrl }}</dd>
+            <dt>Chat 模型</dt>
+            <dd>{{ config.chat.model }}</dd>
+            <dt>温度</dt>
+            <dd>{{ config.chat.temperature }}</dd>
+            <dt>Chat 密钥</dt>
+            <dd>{{ config.chat.apiKeyConfigured ? '已配置' : '未配置' }}</dd>
           </template>
         </dl>
         <button class="primary" type="button" :disabled="testing" @click="testConnections">
@@ -166,7 +174,11 @@ onMounted(() => {
           令牌原文只在创建时显示一次，服务端只保存 id。
         </p>
         <div class="token-create">
-          <input v-model="tokenName" placeholder="名称，例如 MCP 客户端" @keydown.enter.prevent="createToken" />
+          <input
+            v-model="tokenName"
+            placeholder="名称，例如 MCP 客户端"
+            @keydown.enter.prevent="createToken"
+          />
           <button class="primary" type="button" @click="createToken">创建永久令牌</button>
         </div>
         <p v-if="tokenError" class="error" role="alert">{{ tokenError }}</p>
@@ -194,23 +206,34 @@ onMounted(() => {
       <section class="card">
         <h3>检索与切分</h3>
         <dl class="kv">
-          <dt>向量库</dt><dd>{{ config.vectorStoreType }}</dd>
-          <dt>切分策略</dt><dd>{{ config.chunking.strategy }}</dd>
-          <dt>块大小 / 重叠</dt><dd>{{ config.chunking.chunkSize }} / {{ config.chunking.chunkOverlap }}</dd>
-          <dt>默认 / 最大 topK</dt><dd>{{ config.retrieval.defaultTopK }} / {{ config.retrieval.maxTopK }}</dd>
-          <dt>相似度阈值</dt><dd>{{ config.retrieval.minScore }}</dd>
-          <dt>MMR λ</dt><dd>{{ config.retrieval.mmrLambda }}</dd>
+          <dt>向量库</dt>
+          <dd>{{ config.vectorStoreType }}</dd>
+          <dt>切分策略</dt>
+          <dd>{{ config.chunking.strategy }}</dd>
+          <dt>块大小 / 重叠</dt>
+          <dd>{{ config.chunking.chunkSize }} / {{ config.chunking.chunkOverlap }}</dd>
+          <dt>默认 / 最大 topK</dt>
+          <dd>{{ config.retrieval.defaultTopK }} / {{ config.retrieval.maxTopK }}</dd>
+          <dt>相似度阈值</dt>
+          <dd>{{ config.retrieval.minScore }}</dd>
+          <dt>MMR λ</dt>
+          <dd>{{ config.retrieval.mmrLambda }}</dd>
         </dl>
       </section>
 
       <section class="card">
         <h3>访问与版本</h3>
         <dl class="kv">
-          <dt>登录用户</dt><dd>{{ config.security.username }}</dd>
-          <dt>访问令牌有效期</dt><dd>{{ config.security.accessTtlSeconds }} 秒</dd>
-          <dt>刷新令牌有效期</dt><dd>{{ config.security.refreshTtlSeconds }} 秒</dd>
-          <dt>MCP 端点</dt><dd>需要同一枚 JWT</dd>
-          <dt>版本</dt><dd>{{ config.version }}</dd>
+          <dt>登录用户</dt>
+          <dd>{{ config.security.username }}</dd>
+          <dt>访问令牌有效期</dt>
+          <dd>{{ config.security.accessTtlSeconds }} 秒</dd>
+          <dt>刷新令牌有效期</dt>
+          <dd>{{ config.security.refreshTtlSeconds }} 秒</dd>
+          <dt>MCP 端点</dt>
+          <dd>需要同一枚 JWT</dd>
+          <dt>版本</dt>
+          <dd>{{ config.version }}</dd>
         </dl>
       </section>
     </template>
