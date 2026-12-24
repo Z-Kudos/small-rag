@@ -7,7 +7,6 @@ __pycache__/
 *.log
 data/
 .workbuddy/
+.agents/
 frontend/node_modules/
 src/main/resources/static/
-
-.agents/
