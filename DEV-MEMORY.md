@@ -2,7 +2,7 @@
 title: DEV-MEMORY
 status: done
 version: 0.0.6
-updated: 2026-12-21
+updated: 2026-12-24
 owners: [zjk]
 related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 ---
@@ -21,6 +21,7 @@ related: [AGENTS.md, ROADMAP.md, docs/v0.0.6/plan.md]
 - 提交与推送：`feature/web-console` 经 `release/0.0.6` 合入 `main` 并打 tag `v0.0.6`，已推送 Gitee `origin` 与 GitHub `github`；`develop` 已同步。
 - 文档：`README.md`（简体中文）/ `README.en.md`（English）；当前开发文档在 `docs/v0.0.7/`，`docs/v0.0.6/` 及更早版本已冻结。
 - 历史：v0.0.6 的架构、审计与设计优化记录见 `docs/v0.0.6/` 与 `git log`，本文件不再复述。
+- Git 卫生（2026-12-24）：`.agents/` 已从**所有分支与 tag 的全部历史**中移除并加入 `.gitignore`；`skills-lock.json` 保持/改为受 git 跟踪。使用 `git filter-branch --tree-filter` 重写历史，所有分支与 tag 已 force-push 到 Gitee `origin` 与 GitHub `github`（协作方需重新 clone 或硬重置本地）。备份：`/tmp/opencode/small-rag-backup-20261224-113411.tar.gz`。
 
 ## 2. 构建与验证
 
